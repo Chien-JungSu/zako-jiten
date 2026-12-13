@@ -1,0 +1,231 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: 檢查（型別、單元測試）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: 安裝 Tauri 的 Linux 相依套件
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libssl-dev libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: npm run build
+      - run: npm run check:furigana
+      - run: cargo test --lib
+        working-directory: src-tauri
+
+  windows:
+    name: Windows ${{ matrix.arch }}
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 兩個架構都在對應的原生機器上編譯
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
+      - run: npm ci
+      - run: cargo test --lib --target ${{ matrix.target }}
+        working-directory: src-tauri
+      - name: 建置安裝檔
+        shell: pwsh
+        run: |
+          # 私人 repo 建的是開發版（App 名稱、執行檔、identifier、資料夾都和正式版不同，可以並存），見 RELEASING.md
+          if ("${{ github.event.repository.private }}" -eq "true") {
+            npx tauri build --target ${{ matrix.target }} --config src-tauri/tauri.dev.conf.json
+          } else {
+            npx tauri build --target ${{ matrix.target }}
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 確認執行檔架構
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "src-tauri/target/${{ matrix.target }}/release/zako-jiten*.exe" | Select-Object -First 1
+          $bytes = [System.IO.File]::ReadAllBytes($exe.FullName)
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
+          $expected = @{ "x64" = 0x8664; "arm64" = 0xAA64 }["${{ matrix.arch }}"]
+          "Machine: 0x{0:X4}" -f $machine
+          if ($machine -ne $expected) { throw "執行檔架構不符" }
+      - name: 確認版本號與 tag 一致
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: node scripts/check-version.mjs "${{ github.ref_name }}"
+      - name: 整理安裝檔
+        shell: pwsh
+        run: |
+          # 檔名規則見 RELEASING.md：私人 repo 一律加註 (dev)；公開 repo 的 tag 用 zako-jiten-<版本>-<架構>
+          $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $sha = "${{ github.sha }}".Substring(0, 7)
+          $arch = "${{ matrix.arch }}"
+          $private = "${{ github.event.repository.private }}" -eq "true"
+          $isTag = "${{ github.ref_type }}" -eq "tag"
+          if ($private) {
+            $base = "zako-jiten (dev)-$ver-$sha-$arch"
+            $artifact = "zako-jiten (dev)-$arch"
+          } elseif ($isTag) {
+            $base = "zako-jiten-$ver-$arch"
+            $artifact = $base
+          } else {
+            $base = "zako-jiten-$ver-$sha-$arch"
+            $artifact = "zako-jiten-snapshot-$arch"
+          }
+          New-Item -ItemType Directory -Force out, pkg | Out-Null
+          $exe = Get-ChildItem "src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe" | Select-Object -First 1
+          Copy-Item $exe.FullName (Join-Path pkg "$base-setup.exe")
+          # SHA256，讓下載的人自行比對檔案沒被換過
+          Get-ChildItem pkg/*.exe | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content -Encoding utf8 "pkg/SHA256SUMS.txt"
+          # 公開版的發佈檔是 zip（zako-jiten-<版本>-<架構>.zip），裡面放安裝檔與雜湊
+          Compress-Archive -Path pkg/* -DestinationPath (Join-Path out "$base.zip")
+          Get-Content pkg/SHA256SUMS.txt
+          Get-ChildItem out
+          "ARTIFACT=$artifact" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: 量測安裝大小與執行時資源（README 參考資訊）
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = Get-ChildItem pkg/*-setup.exe | Select-Object -First 1
+          $r = [ordered]@{ arch = "${{ matrix.arch }}"; installer_bytes = $setup.Length }
+          # 靜默安裝（目前使用者），找安裝位置
+          Start-Process $setup.FullName -ArgumentList "/S" -Wait
+          $key = Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall | Get-ItemProperty | Where-Object { $_.DisplayName -like "ZAKO*" } | Select-Object -First 1
+          $dir = if ($key.InstallLocation) { $key.InstallLocation.Trim('"') } else { Split-Path (Get-ChildItem $env:LOCALAPPDATA -Recurse -Filter "zako-jiten*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
+          $r.install_dir = $dir
+          $r.installed_bytes = (Get-ChildItem $dir -Recurse -File | Measure-Object Length -Sum).Sum
+          $r.webview2 = [bool](Get-ItemProperty "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" -ErrorAction SilentlyContinue)
+          # 啟動後閒置 20 秒，量主程式＋它的 WebView2 程序
+          $mainExe = Get-ChildItem $dir -Filter "zako-jiten*.exe" | Select-Object -First 1
+          $app = Start-Process $mainExe.FullName -PassThru
+          Start-Sleep 20
+          function Procs { $ids = @($app.Id); $all = Get-CimInstance Win32_Process; $added = $true
+            while ($added) { $added = $false; foreach ($p in $all) { if ($ids -contains $p.ParentProcessId -and -not ($ids -contains $p.ProcessId)) { $ids += $p.ProcessId; $added = $true } } }
+            $ids | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue } }
+          $p1 = Procs
+          $cpu1 = ($p1 | ForEach-Object { $_.TotalProcessorTime.TotalMilliseconds } | Measure-Object -Sum).Sum
+          Start-Sleep 10
+          $p2 = Procs
+          $cpu2 = ($p2 | ForEach-Object { $_.TotalProcessorTime.TotalMilliseconds } | Measure-Object -Sum).Sum
+          $r.process_count = @($p2).Count
+          $r.working_set_bytes = ($p2 | Measure-Object WorkingSet64 -Sum).Sum
+          $r.private_bytes = ($p2 | Measure-Object PrivateMemorySize64 -Sum).Sum
+          $r.idle_cpu_percent = [math]::Round(($cpu2 - $cpu1) / 10000 / [Environment]::ProcessorCount * 100, 2)
+          $r.cpu_count = [Environment]::ProcessorCount
+          $id = if ("${{ github.event.repository.private }}" -eq "true") { "tw.su.jpsmartdict" } else { "tw.su.zakojiten" }
+          $data = Join-Path $env:APPDATA $id
+          $local = Join-Path $env:LOCALAPPDATA $id
+          $r.appdata_bytes = ((Get-ChildItem $data, $local -Recurse -File -ErrorAction SilentlyContinue) | Measure-Object Length -Sum).Sum
+          $app | Stop-Process -Force -ErrorAction SilentlyContinue
+          # VOICEVOX 引擎（選用）的下載大小
+          try {
+            $rel = Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } https://api.github.com/repos/VOICEVOX/voicevox_engine/releases/latest
+            $a = $rel.assets | Where-Object { $_.name -like "voicevox_engine-windows-cpu-*.vvpp" } | Select-Object -First 1
+            $r.voicevox_tag = $rel.tag_name; $r.voicevox_vvpp_bytes = $a.size
+          } catch { $r.voicevox_error = "$_" }
+          $json = $r | ConvertTo-Json
+          $json
+          "### 量測（${{ matrix.arch }}）`n``````json`n$json`n``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+      - name: 確認解除安裝會刪掉資料、key，並把 VOICEVOX 引擎留給另一版
+        shell: pwsh
+        run: |
+          $private = "${{ github.event.repository.private }}" -eq "true"
+          $id = if ($private) { "tw.su.jpsmartdict" } else { "tw.su.zakojiten" }
+          $other = if ($private) { "tw.su.zakojiten" } else { "tw.su.jpsmartdict" }
+          $svc = if ($private) { "jp-smart-dictionary" } else { "zako-jiten" }
+          $setup = Get-ChildItem pkg/*-setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList "/S" -Wait
+          $key = Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall | Get-ItemProperty | Where-Object { $_.DisplayName -like "ZAKO*" } | Select-Object -First 1
+          $dir = $key.InstallLocation.Trim('"')
+          # 準備：這一版的資料、一把假的 key、自己下載的引擎；另一版只有資料夾、沒有引擎
+          $data = Join-Path $env:APPDATA $id; $local = Join-Path $env:LOCALAPPDATA $id
+          New-Item -ItemType Directory -Force (Join-Path $data "voicevox-engine"), $local, (Join-Path $env:APPDATA $other) | Out-Null
+          Set-Content (Join-Path $data "voicevox-engine/run.exe") "fake"
+          Set-Content (Join-Path $local "debug.log") "log"
+          cmdkey /generic:"api-key-tavily.$svc" /user:api-key-tavily /pass:test | Out-Null
+          if (-not ((cmdkey /list:"api-key-tavily.$svc" | Out-String) -match "Target:\s*\S*api-key-tavily")) { throw "測試用的 key 沒有建立成功" }
+          Start-Process (Join-Path $dir "uninstall.exe") -ArgumentList "/S" -Wait
+          # 解除安裝程式會複製到暫存資料夾再執行，等它跑完
+          for ($i = 0; $i -lt 60 -and ((Test-Path $data) -or (Test-Path $dir)); $i++) { Start-Sleep 1 }
+          $fail = @()
+          if (Test-Path $data) { $fail += "APPDATA 資料夾還在" }
+          if (Test-Path $local) { $fail += "LOCALAPPDATA 資料夾還在" }
+          if (Test-Path (Join-Path $dir "zako-jiten*.exe")) { $fail += "執行檔還在" }
+          if ((cmdkey /list:"api-key-tavily.$svc" | Out-String) -match "Target:\s*\S*api-key-tavily") { $fail += "認證管理員的 key 還在" }
+          if (-not (Test-Path (Join-Path $env:APPDATA "$other/voicevox-engine/run.exe"))) { $fail += "VOICEVOX 引擎沒有交給另一版" }
+          if ($fail.Count) { throw ($fail -join "；") }
+          "解除安裝檢查通過"
+      # Actions 下載 artifact 時會再包一層 zip，所以 artifact 裡直接放安裝檔，下載到的就是「<artifact 名稱>.zip」
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: pkg/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: release-${{ matrix.arch }}
+          path: out/*.zip
+          if-no-files-found: error
+
+  release:
+    name: 發布草稿
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: 產生 SHA256SUMS.txt
+        run: cd dist && sha256sum *.zip | tee SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          # v1.2.0-beta.1 這類有連字號的版本標成預先發行版
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS.txt

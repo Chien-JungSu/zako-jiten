@@ -1,0 +1,35 @@
+name: 回報問題
+description: App 出現錯誤、畫面異常或結果不對
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        謝謝回報！請不要貼上 API key、密碼或其他個人資料。
+  - type: textarea
+    id: what
+    attributes:
+      label: 發生了什麼事
+      description: 你做了什麼、看到什麼，和你預期的有什麼不同
+      placeholder: 例如：查「晚餐歌」時，作品名稱說明寫「查無出處」
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 重現步驟
+      placeholder: |
+        1. 在查辭典輸入…
+        2. 按查詢…
+  - type: textarea
+    id: environment
+    attributes:
+      label: 診斷資訊
+      description: 從 App「設定 › 回報問題與建議」自動帶入（不含 API key 與對話內容）
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: 除錯記錄（選填）
+      description: 可在 App 按「複製除錯記錄」後貼上，key、email 與使用者資料夾名稱已遮罩；貼上前請再確認一次
+      render: text

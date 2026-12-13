@@ -1,0 +1,409 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, Entry, notifyHistoryChanged, onDataChanged, onHistoryChanged, parseJson, streamAI } from "../lib/api";
+import { Core, GrammarCore, lookupCore, patternKey, SEARCH_MODES, SearchMode } from "../lib/lookup";
+import { Dropdown } from "./Dropdown";
+import { RECOMMEND_SYSTEM } from "../lib/prompts";
+import { Dots } from "./Markdown";
+import { ResultView, toggleGrammarEntry } from "./ResultView";
+import { Icon } from "./Icons";
+import { toTrad } from "../lib/zh";
+import { tokenLimit } from "../lib/settings";
+import { blockedMessage, filterQuery } from "../lib/inputFilter";
+
+interface Reco {
+  sig: string;
+  words: string[];
+}
+
+const today = () => new Date().toLocaleDateString("sv");
+
+/** 這次開 App 是否已經檢查過推薦（開 App 時才依紀錄更新一次）。 */
+let checkedThisLaunch = false;
+
+/**
+ * 推薦依查詢紀錄與生字本產生。已有推薦時直接顯示，不主動更新；
+ * 只有按「換一批」或重新開啟程式（紀錄有變動時）才重新產生。
+ */
+function useRecommendations(history: Entry[], version: number) {
+  const [reco, setReco] = useState<string[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const sig = `${today()}|${history.slice(0, 20).map((h) => `${h.id}${h.favorite ? "f" : ""}`).join(",")}`;
+
+  const generate = useCallback(
+    async (force: boolean) => {
+      if (!history.length) return setReco(null);
+      if (!force) {
+        const raw = await api.kvGet("reco");
+        if (raw) {
+          const r: Reco = JSON.parse(raw);
+          setReco(r.words); // 先顯示舊的，避免閃爍
+          if (r.sig === sig || checkedThisLaunch) {
+            checkedThisLaunch = true;
+            return;
+          }
+        }
+      }
+      checkedThisLaunch = true;
+      setLoading(true);
+      try {
+        const seen = history.map((h) => h.title);
+        const favs = history.filter((h) => h.favorite).map((h) => h.title);
+        const text = await streamAI({
+          system: RECOMMEND_SYSTEM,
+          json: true,
+          maxTokens: tokenLimit("reco"),
+          label: "reco",
+          messages: [
+            {
+              role: "user",
+              content: `查詢紀錄（新到舊）：${seen.slice(0, 40).join("、")}\n生字本：${favs.join("、") || "（空）"}${
+                force ? `\n上次推薦過：${(reco ?? []).join("、")}，請換一批不同的。` : ""
+              }`,
+            },
+          ],
+        });
+        const seenSet = new Set(seen);
+        const words = parseJson<{ words: string[] }>(text).words.filter((w) => !seenSet.has(w)).slice(0, 8);
+        setReco(words);
+        await api.kvSet("reco", JSON.stringify({ sig, words }));
+      } catch {
+        /* 推薦失敗不影響查詢 */
+      } finally {
+        setLoading(false);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sig, version],
+  );
+
+  useEffect(() => {
+    generate(false);
+  }, [generate]);
+
+  return { reco, loading, refresh: () => generate(true) };
+}
+
+/** 從其他頁（例如文法頁）要求查一個詞或句型；n 每次遞增。 */
+export interface LookupRequest {
+  q: string;
+  force: boolean | "grammar";
+  hint?: string;
+  n: number;
+}
+
+export function Home({
+  entry,
+  setEntry,
+  resetSignal,
+  request,
+}: {
+  entry: Entry<Core> | null;
+  setEntry: (e: Entry<Core> | null) => void;
+  resetSignal: number;
+  request?: LookupRequest | null;
+}) {
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // 輸入了不允許的字元時的提示（幾秒後自動消失）
+  const [blockedHint, setBlockedHint] = useState<string | null>(null);
+  useEffect(() => {
+    if (!blockedHint) return;
+    const t = setTimeout(() => setBlockedHint(null), 6000);
+    return () => clearTimeout(t);
+  }, [blockedHint]);
+  const changeInput = (v: string) => {
+    const { text, blocked } = filterQuery(v);
+    setInput(text);
+    if (blocked.length) setBlockedHint(blockedMessage(blocked));
+  };
+  const [history, setHistory] = useState<Entry[]>([]);
+  const [version, setVersion] = useState(0);
+  const refreshHistory = useCallback(() => {
+    api.list(false, 100).then(setHistory);
+    setVersion((v) => v + 1);
+  }, []);
+  const { reco, loading, refresh } = useRecommendations(history, version);
+
+  useEffect(refreshHistory, [refreshHistory]);
+  useEffect(() => onDataChanged(refreshHistory), [refreshHistory]);
+  useEffect(() => onHistoryChanged(refreshHistory), [refreshHistory]);
+  useEffect(() => {
+    setInput("");
+    setError(null);
+    setBlockedHint(null);
+  }, [resetSignal]);
+
+  const [searching, setSearching] = useState<string | null>(null);
+  // 搜尋模式（自動／日→中／中→日／人名・地名），記住上次的選擇
+  const [mode, setModeState] = useState<SearchMode>(() => {
+    const v = localStorage.getItem("searchMode");
+    return SEARCH_MODES.some((m) => m.value === v) ? (v as SearchMode) : "auto";
+  });
+  const setMode = (m: SearchMode) => {
+    setModeState(m);
+    localStorage.setItem("searchMode", m);
+  };
+  const search = async (q: string, force: boolean | "grammar" = false, hint?: string, m: SearchMode = "auto") => {
+    q = q.trim();
+    if (!q || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setSearching(null);
+      const e = await lookupCore(q, force, (s) => setSearching(s || q), hint, m);
+      setEntry(e);
+      refreshHistory();
+    } catch (e: any) {
+      setError(String(e?.message ?? e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!request) return;
+    setEntry(null);
+    setInput(request.q);
+    search(request.q, request.force, request.hint);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request?.n]);
+
+  const open = async (e: Entry) => {
+    await api.touch(e.id);
+    const fresh = await api.get(e.id);
+    if (fresh) setEntry(fresh as Entry<Core>);
+    refreshHistory();
+  };
+
+  const back = () => {
+    setEntry(null);
+    setInput("");
+    refreshHistory();
+  };
+
+  return (
+    <div className="home">
+      <form
+        className="search"
+        onSubmit={(e) => {
+          e.preventDefault();
+          search(input, false, undefined, mode);
+        }}
+      >
+        <div className="search-box">
+          <input
+            value={input}
+            onChange={(e) => changeInput(e.target.value)}
+            aria-describedby={blockedHint ? "blocked-hint" : undefined}
+            placeholder={PLACEHOLDER[mode]}
+            autoFocus
+          />
+          {input && (
+            <button type="button" className="clear" onClick={() => { setInput(""); setBlockedHint(null); }} title="清除"><Icon name="x" size={17} /></button>
+          )}
+        </div>
+        <Dropdown
+          className={`mode-dd${mode !== "auto" ? " picked" : ""}`}
+          title="搜尋模式"
+          value={mode}
+          options={SEARCH_MODES.map((m) => ({ value: m.value, label: m.label, hint: m.hint }))}
+          onChange={(v) => setMode(v as SearchMode)}
+        />
+        <button className={`btn primary search-btn${busy ? " busy" : ""}`} disabled={busy} title={busy ? "查詢中…" : "查詢（Enter）"} aria-label={busy ? "查詢中" : "查詢"}>
+          <Icon name="search" size={18} />
+          <span className="sr-only">{busy ? "查詢中…" : "查詢"}</span>
+        </button>
+      </form>
+
+      {blockedHint && (
+        <div className="blocked-hint" id="blocked-hint" role="status">
+          <Icon name="info" size={15} />
+          <span>{blockedHint}</span>
+          <button type="button" className="x" onClick={() => setBlockedHint(null)} title="關閉" aria-label="關閉"><Icon name="x" size={14} /></button>
+        </div>
+      )}
+      {error && <div className="error-box"><span>{error}</span></div>}
+
+      {busy && !entry && (
+        <div className="card loading-card">
+          <div className="skeleton tall" />
+          <div className="skeleton" />
+          {searching && <div className="search-status"><Icon name="search" size={14} /> 正在網路搜尋：{searching}</div>}
+          <Dots />
+        </div>
+      )}
+
+      {entry ? (
+        <ResultView
+          key={entry.id}
+          entry={entry}
+          onBack={back}
+          onOpen={(e) => setEntry(e)}
+          onChanged={refreshHistory}
+        />
+      ) : (
+        !busy && (
+          <>
+            <p className="intro">
+              單字、句型或整句都丟進來就好，AI 會自己判斷怎麼展示：單字會拆音讀、訓讀、近義詞與反義詞，句型（例如「〜てもいい」）會講接續與例句，整句會給譯文、逐段拆解與文法重點。
+            </p>
+            <section className="panel">
+              <div className="panel-head">
+                <h2>依你的查詢紀錄推薦</h2>
+                {history.length > 0 && (
+                  <button className="link-btn" onClick={refresh} disabled={loading}><Icon name="refresh" size={14} /> 換一批</button>
+                )}
+              </div>
+              {!history.length ? (
+                <p className="muted">查過幾個詞之後，這裡會依你的紀錄推薦新單字。</p>
+              ) : reco?.length ? (
+                <div className="pills">
+                  {reco.map((w) => (
+                    <button key={w} className="pill" onClick={() => search(w, true)}>{w}</button>
+                  ))}
+                </div>
+              ) : loading ? (
+                <Dots />
+              ) : (
+                <p className="muted">暫時無法產生推薦，請確認 AI 設定。</p>
+              )}
+            </section>
+            <section className="panel">
+              <h2>最近查過</h2>
+              <EntryList entries={history.slice(0, 12)} onOpen={open} onChanged={refreshHistory} />
+            </section>
+          </>
+        )
+      )}
+    </div>
+  );
+}
+
+const PLACEHOLDER: Record<SearchMode, string> = {
+  auto: "輸入單字、句型或整句，中日都可以",
+  ja: "輸入日文單字、句型或整句",
+  zh: "輸入中文，查對應的日文",
+  work: "輸入作品名、歌名、遊戲或流行語",
+  loan: "輸入英文單字，例如 computer",
+  name: "輸入日本的人名或地名",
+};
+
+const KIND_LABEL: Record<string, string> = { word: "單字", sentence: "句子", grammar: "句型" };
+
+/** 列表用的 JLPT 簡稱，例如「N5」。 */
+function jlptOf(e: Entry): string | null {
+  const j = e.kind !== "sentence" ? (e.core as any)?.jlpt : null;
+  const m = typeof j === "string" ? j.match(/N[1-5]/i) : null;
+  return m ? m[0].toUpperCase() : null;
+}
+
+export function EntryList({
+  entries,
+  onOpen,
+  onChanged,
+  allowDelete,
+  empty = "還沒有紀錄。",
+}: {
+  entries: Entry[];
+  onOpen: (e: Entry) => void;
+  onChanged: () => void;
+  allowDelete?: boolean;
+  empty?: string;
+}) {
+  const [confirmId, setConfirmId] = useState<number | null>(null);
+  // 句型列的愛心＝是否收藏在「文法」頁（grammar 表），不是生字本
+  const [gSaved, setGSaved] = useState<Record<string, boolean>>({});
+  const gPatterns = entries.filter((e) => e.kind === "grammar").map((e) => (e.core as GrammarCore).pattern ?? e.title);
+  const gSig = gPatterns.join("\u0001");
+  const loadG = useCallback(() => {
+    if (!gPatterns.length) return;
+    api.grammarSaved(gPatterns)
+      .then((r) => setGSaved(Object.fromEntries(gPatterns.map((p, i) => [patternKey(p), !!r[i]]))))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gSig]);
+  useEffect(() => {
+    loadG();
+    return onDataChanged(loadG);
+  }, [loadG]);
+  if (!entries.length) return <p className="muted">{empty}</p>;
+  return (
+    <ul className="entry-list">
+      {entries.map((e) => (
+        <li key={e.id} onClick={() => onOpen(e)}>
+          {/* JLPT 等級固定在最左側、同寬，沒有等級也留空位，各列才對齊 */}
+          <span className="jlpt-slot">{jlptOf(e) && <span className="jlpt-mini">{jlptOf(e)}</span>}</span>
+          <div className="entry-main">
+            <span className="entry-title-row">
+              <span className="entry-title">{e.title}</span>
+            </span>
+            <span className="entry-sub">{toTrad(e.summary)}</span>
+          </div>
+          <span className={`tag kind ${e.kind}`}>{KIND_LABEL[e.kind] ?? "單字"}</span>
+          {e.kind === "grammar" ? (() => {
+            // 句型收藏在「文法」頁（同句型卡上的愛心），不進生字本
+            const k = patternKey((e.core as GrammarCore).pattern ?? e.title);
+            const on = !!gSaved[k];
+            return (
+              <button
+                className={`icon-btn${on ? " fav" : ""}`}
+                title={on ? "從文法取消收藏" : "收藏到文法"}
+                onClick={async (ev) => {
+                  ev.stopPropagation();
+                  const saved = on ? (await api.grammarList()).find((g) => patternKey(g.pattern) === k) : null;
+                  const now = await toggleGrammarEntry(e as Entry<Core>, saved);
+                  setGSaved((m) => ({ ...m, [k]: now }));
+                  onChanged();
+                }}
+              >
+                <Icon name="heart" size={18} filled={on} />
+              </button>
+            );
+          })() : (
+          <button
+            className={`icon-btn${e.favorite ? " fav" : ""}`}
+            title={e.favorite ? "取消收藏" : "收藏"}
+            onClick={async (ev) => {
+              ev.stopPropagation();
+              await api.toggleFavorite(e.id);
+              onChanged();
+            }}
+          >
+            <Icon name="heart" size={18} filled={e.favorite} />
+          </button>
+          )}
+          {allowDelete && confirmId !== e.id && (
+            <button
+              className="icon-btn"
+              title="刪除紀錄"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                setConfirmId(e.id);
+              }}
+            >
+              <Icon name="x" size={17} />
+            </button>
+          )}
+          {allowDelete && confirmId === e.id && (
+            <span className="row-confirm" onClick={(ev) => ev.stopPropagation()}>
+              <span className="muted small">{e.favorite || e.kind === "grammar" ? "收藏會保留，只從紀錄移除" : "從紀錄刪除？"}</span>
+              <button className="btn small" onClick={() => setConfirmId(null)}>取消</button>
+              <button
+                className="btn small danger"
+                onClick={async () => {
+                  setConfirmId(null);
+                  await api.removeFromHistory(e.id);
+                  onChanged();
+                  notifyHistoryChanged();
+                }}
+              >
+                刪除
+              </button>
+            </span>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}

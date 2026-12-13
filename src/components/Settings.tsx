@@ -1,0 +1,819 @@
+import { ComboInput } from "./Dropdown";
+import { ReactNode, useEffect, useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { diagnostics, issueUrl } from "../lib/feedback";
+import { useDevBuild } from "../lib/channel";
+import { api, CliStatus, ClearOptions, DataSizes, isCli, notifyDataChanged, Provider, providerName, PROVIDERS, resetUsageStats, usageStats } from "../lib/api";
+import { DEFAULT_TOKEN_LIMITS, getSettings, saveSettings, TOKEN_FEATURES, TOKEN_MAX, TOKEN_MIN, useSettings } from "../lib/settings";
+import { voicevoxAvailable, speak } from "../lib/tts";
+import { ensureEngine, progressText, refreshEngine, useEngine } from "../lib/engine";
+import { Icon, IconName } from "./Icons";
+import { Info } from "./Info";
+import { VoicevoxDialog } from "./VoicevoxDialog";
+import { THEME_OPTIONS } from "../lib/theme";
+
+// ---------- 版面元件：分組卡片、左標籤右內容的設定列、開關 ----------
+
+export function Card({ icon, title, info, children }: { icon: IconName; title: string; info?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="set-card">
+      <header className="set-head">
+        <span className="set-icon"><Icon name={icon} size={18} /></span>
+        <h2>{title}</h2>
+        {info && <Info>{info}</Info>}
+      </header>
+      <div className="set-body">{children}</div>
+    </section>
+  );
+}
+
+export function Row({ label, info, hint, children }: { label: string; info?: ReactNode; hint?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="set-row">
+      <div className="set-label">
+        {label}
+        {info && <Info>{info}</Info>}
+      </div>
+      <div className="set-ctrl">
+        <div className="set-line">{children}</div>
+        {hint && <div className="set-hint">{hint}</div>}
+      </div>
+    </div>
+  );
+}
+
+export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <label className="toggle">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span className="toggle-track"><span className="toggle-knob" /></span>
+      <span>{label}</span>
+    </label>
+  );
+}
+
+export function Link({ href, children }: { href: string; children: ReactNode }) {
+  return <button className="link-btn" onClick={() => openUrl(href)}>{children}</button>;
+}
+
+/** API key 欄位：狀態標籤＋輸入＋儲存／移除。key 存在 Windows 認證管理員。 */
+function KeyInput({ has, placeholder, onSave, onDelete }: {
+  has: boolean;
+  placeholder: string;
+  onSave: (k: string) => Promise<void>;
+  onDelete: () => Promise<void>;
+}) {
+  const [val, setVal] = useState("");
+  return (
+    <>
+      <span className={`badge${has ? " ok" : ""}`}>{has ? "已設定" : "未設定"}</span>
+      <input
+        type="password"
+        placeholder={has ? "輸入新的 key 可取代" : placeholder}
+        value={val}
+        onChange={(e) => setVal(e.target.value)}
+      />
+      <button
+        className="btn"
+        disabled={!val.trim()}
+        onClick={async () => {
+          await onSave(val.trim());
+          setVal("");
+        }}
+      >
+        儲存
+      </button>
+      {has && <button className="btn ghost" onClick={onDelete}>移除</button>}
+    </>
+  );
+}
+
+// ---------- AI 供應商 ----------
+
+export function ProviderPanel({ id, keyUrl, hasKey, onKeyChanged, cli }: {
+  id: Provider;
+  keyUrl: string;
+  hasKey: boolean;
+  onKeyChanged: () => void;
+  /** 本機 CLI 的偵測結果（API 供應商為 undefined） */
+  cli?: CliStatus;
+}) {
+  const meta = PROVIDERS.find((p) => p.id === id);
+  const s = useSettings();
+  const [models, setModels] = useState<string[]>([]);
+  const [msg, setMsg] = useState<string | null>(null);
+  const picked = s.models[id] ?? "";
+  const [confirmInstall, setConfirmInstall] = useState(false);
+  const [installMsg, setInstallMsg] = useState<string | null>(null);
+  useEffect(() => {
+    setConfirmInstall(false);
+    setInstallMsg(null);
+  }, [id]);
+
+  const loadModels = async () => {
+    setMsg("讀取模型清單中…");
+    try {
+      const list = await api.listModels(id);
+      setModels(list);
+      setMsg(list.length ? null : "沒有取得任何模型");
+      const model = picked || list[0];
+      if (model) {
+        const cur = getSettings();
+        // 第一次設定時，自動把挑好的模型當主要模型
+        await saveSettings({
+          models: { ...cur.models, [id]: model },
+          ...(cur.chain.length ? {} : { chain: [{ provider: id, model }] }),
+        });
+      }
+    } catch (e) {
+      setMsg(String(e));
+    }
+  };
+
+  useEffect(() => {
+    setModels([]);
+    setMsg(null);
+    if (hasKey) loadModels();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, hasKey]);
+
+  const inChain = s.chain.some((m) => m.provider === id && m.model === picked.trim());
+  const add = () => {
+    const model = picked.trim();
+    if (!model || inChain) return;
+    saveSettings({ chain: [...s.chain, { provider: id, model }] });
+  };
+
+  return (
+    <>
+      {meta?.cli ? (
+        <Row
+          label="狀態"
+          info={`在背景執行電腦上已登入的 ${meta.name}，用它自己的登入與額度，不需要 API key。第一次使用前請先在終端機執行一次「${meta.exe}」完成登入。${meta.note ? meta.note : ""}`}
+          hint={cli?.path ? cli.path : undefined}
+        >
+          {cli?.path ? (
+            <span className="cli-ok">已找到{cli.version ? `（${cli.version}）` : ""}</span>
+          ) : (
+            <>
+              <span className="cli-missing">找不到 {meta.exe}</span>
+              <Link href={keyUrl}>安裝說明</Link>
+              {meta.install && !confirmInstall && (
+                <button className="btn ghost install-btn" onClick={() => { setConfirmInstall(true); setInstallMsg(null); }}>
+                  <Icon name="download" size={15} /> 快速安裝
+                </button>
+              )}
+            </>
+          )}
+          <button className="btn ghost" onClick={onKeyChanged}>重新偵測</button>
+        </Row>
+      ) : null}
+      {meta?.cli && confirmInstall && !cli?.path && (
+        <div className="install-confirm" role="alertdialog" aria-label={`安裝 ${meta.name}`}>
+          <div className="ic-title">要安裝 {meta.name} 嗎？</div>
+          <p>會開啟 PowerShell 視窗執行官方安裝指令：</p>
+          <code className="ic-cmd">{meta.install}</code>
+          <p className="muted small">
+            {meta.installNote ?? ""}安裝完成後，在同一個視窗輸入「{meta.exe}」登入，再回來按「重新偵測」。
+          </p>
+          <div className="ic-btns">
+            <button className="btn" onClick={() => setConfirmInstall(false)}>取消</button>
+            <button
+              className="btn primary"
+              onClick={async () => {
+                setConfirmInstall(false);
+                try {
+                  await api.cliInstall(id);
+                  setInstallMsg("已開啟 PowerShell 安裝視窗。完成並登入後請按「重新偵測」。");
+                } catch (e) {
+                  setInstallMsg(String(e));
+                }
+              }}
+            >
+              開啟 PowerShell 安裝
+            </button>
+          </div>
+        </div>
+      )}
+      {meta?.cli && installMsg && !cli?.path && <p className="set-hint install-msg">{installMsg}</p>}
+      {!meta?.cli && (
+      <Row label="API key" info="存在 Windows 認證管理員，不會寫進設定檔。">
+        <KeyInput
+          has={hasKey}
+          placeholder="貼上 API key"
+          onSave={async (k) => {
+            await api.setKey(id, k);
+            onKeyChanged();
+          }}
+          onDelete={async () => {
+            await api.deleteKey(id);
+            onKeyChanged();
+          }}
+        />
+        {!hasKey && <Link href={keyUrl}>取得 key</Link>}
+      </Row>
+      )}
+      <Row
+        label="模型"
+        info={
+          meta?.cli
+            ? "「default」使用 CLI 自己的預設模型；也可以輸入別名或完整模型名稱。"
+            : "清單向供應商即時查詢，只列出文字輸出的模型；找不到時也可以直接輸入名稱。"
+        }
+        hint={msg}
+      >
+        <ComboInput
+          value={picked}
+          options={models}
+          placeholder="選擇或輸入模型名稱"
+          onChange={(v) => saveSettings({ models: { ...s.models, [id]: v } })}
+          onEnter={add}
+        />
+        <button className="btn primary" disabled={!picked.trim() || inChain} onClick={add} title="加到下方的使用順序">
+          <Icon name="plus" size={15} /> {inChain ? "已新增" : "新增模型"}
+        </button>
+        <button className="icon-btn" disabled={!hasKey} onClick={loadModels} title="重新讀取模型清單">
+          <Icon name="refresh" size={16} />
+        </button>
+      </Row>
+    </>
+  );
+}
+
+/** 使用順序：第一個是主要模型，失敗時依序改用下一個（可跨供應商）。 */
+export function ChainList({ keys }: { keys: Record<string, boolean> }) {
+  const s = useSettings();
+  const move = (i: number, d: number) => {
+    const c = [...s.chain];
+    [c[i], c[i + d]] = [c[i + d], c[i]];
+    saveSettings({ chain: c });
+  };
+  return (
+    <Row label="使用順序" info="由上到下使用。上面的模型在開始回答前失敗（沒 key、額度用完、服務異常）就自動改用下一個，可以跨供應商。">
+      {s.chain.length === 0 ? (
+        <span className="set-text muted">還沒有模型。在上面選好模型後按「新增模型」。</span>
+      ) : (
+        <ol className="chain-list">
+          {s.chain.map((m, i) => (
+            <li key={`${m.provider}|${m.model}`}>
+              <span className="chain-no">{i + 1}</span>
+              <span className="chain-name">
+                <b>{m.model}</b>
+                <span className="muted">{providerName(m.provider)}{keys[m.provider] ? "" : isCli(m.provider) ? "・找不到 CLI" : "・未設定 key"}</span>
+              </span>
+              {i === 0 && <span className="badge ok">主要</span>}
+              <button className="icon-btn" disabled={i === 0} onClick={() => move(i, -1)} title="往上移"><Icon name="up" size={16} /></button>
+              <button className="icon-btn" disabled={i === s.chain.length - 1} onClick={() => move(i, 1)} title="往下移"><Icon name="down" size={16} /></button>
+              <button
+                className="icon-btn"
+                onClick={() => saveSettings({ chain: s.chain.filter((_, j) => j !== i) })}
+                title="移除"
+              >
+                <Icon name="x" size={16} />
+              </button>
+            </li>
+          ))}
+        </ol>
+      )}
+    </Row>
+  );
+}
+
+// ---------- 網路搜尋 ----------
+
+export function TavilyRow() {
+  const [has, setHas] = useState(false);
+  const refresh = () => api.searchKeyStatus().then(setHas).catch(() => setHas(false));
+  useEffect(() => {
+    refresh();
+  }, []);
+  return (
+    <Row label="Tavily key" info="選填。DuckDuckGo 查不到或被擋時改用 Tavily，再不行才用維基百科。Tavily 免費註冊，每月 1,000 次、不需信用卡。">
+      <KeyInput
+        has={has}
+        placeholder="貼上 Tavily API key"
+        onSave={async (k) => {
+          await api.setSearchKey(k);
+          refresh();
+        }}
+        onDelete={async () => {
+          await api.deleteSearchKey();
+          refresh();
+        }}
+      />
+      {!has && <Link href="https://app.tavily.com/">取得 key</Link>}
+    </Row>
+  );
+}
+
+// ---------- 朗讀 ----------
+
+function EngineRow() {
+  const v = useEngine();
+  const [owned, setOwned] = useState(false);
+  const [dialog, setDialog] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const refresh = () => {
+    refreshEngine();
+    api.voicevoxInstallInfo().then((i) => setOwned(i.owned)).catch(() => {});
+  };
+  useEffect(refresh, [v.busy]);
+  const st = v.status;
+  const text = v.busy
+    ? progressText(v)
+    : !st
+      ? "檢查中…"
+      : st.state === "running"
+        ? `執行中（${st.version}${st.managed ? "" : "，使用電腦上的 VOICEVOX"}）`
+        : st.state === "installed"
+          ? "已安裝，尚未啟動"
+          : st.state === "unsupported"
+            ? "此平台不支援"
+            : "尚未安裝";
+  const running = st?.state === "running";
+  return (
+    <>
+      <Row
+        label="VOICEVOX"
+        info="用 VOICEVOX（ずんだもん）朗讀；沒安裝或還沒就緒時用 Windows 內建日文語音。Windows ARM 電腦沒有官方原生版，會以 x64 模擬執行，速度較慢。"
+        hint={(v.error && !v.busy && <span className="error-text">{v.error}</span>) || msg}
+      >
+        <span className={`badge${running ? " ok" : ""}`}>{running ? "就緒" : v.busy ? "處理中" : "未就緒"}</span>
+        <span className="set-text">{text}</span>
+        {!v.busy && st?.state === "not_installed" && (
+          <button className="btn primary" onClick={() => setDialog(true)}>安裝</button>
+        )}
+        {!v.busy && st?.state === "installed" && (
+          <button className="btn" onClick={() => ensureEngine(false)}>啟動</button>
+        )}
+        {!v.busy && owned && !confirm && (
+          <button className="btn ghost" onClick={() => { setMsg(null); setConfirm(true); }}>解除安裝</button>
+        )}
+      </Row>
+      {confirm && (
+        <div className="confirm-bar">
+          <span>確定解除安裝 VOICEVOX？會關閉引擎並刪除下載的引擎檔案，之後朗讀改用 Windows 內建語音。</span>
+          <div className="data-btns">
+            <button
+              className="btn danger"
+              onClick={async () => {
+                setConfirm(false);
+                try {
+                  await api.voicevoxUninstall();
+                  await saveSettings({ voicevoxConsent: "declined" });
+                  setMsg("已解除安裝。");
+                } catch (e: any) {
+                  setMsg(String(e?.message ?? e));
+                }
+                refresh();
+              }}
+            >
+              確定解除安裝
+            </button>
+            <button className="btn" onClick={() => setConfirm(false)}>取消</button>
+          </div>
+        </div>
+      )}
+      {dialog && <VoicevoxDialog firstRun={false} onClose={() => setDialog(false)} />}
+    </>
+  );
+}
+
+// ---------- 資料 ----------
+
+/** 回報問題與建議：開 GitHub issue（預填診斷資訊）、複製診斷資訊、除錯記錄。 */
+function FeedbackRows() {
+  const devBuild = useDevBuild();
+  const [diag, setDiag] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+  useEffect(() => {
+    diagnostics().then(setDiag);
+  }, []);
+  const copy = async (text: string, what: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setMsg(`已複製${what}`);
+    } catch {
+      setMsg("無法複製，請手動選取");
+    }
+  };
+  return (
+    <>
+      <Row label="回報" info="問題會附上下方的診斷資訊；建議不附。">
+        <div className="set-line">
+          <button className="btn" onClick={() => openUrl(issueUrl("bug", diag, devBuild))}>
+            <Icon name="info" size={15} /> 回報問題
+          </button>
+          <button className="btn" onClick={() => openUrl(issueUrl("idea", diag, devBuild))}>
+            <Icon name="sparkles" size={15} /> 提供建議
+          </button>
+        </div>
+      </Row>
+      <Row label="診斷資訊" info="App 版本、系統與架構、使用中的供應商類型與功能開關。不含 API key、對話內容或查詢紀錄。">
+        <pre className="diag-box">{diag || "讀取中…"}</pre>
+        <div className="set-line">
+          <button className="btn ghost" disabled={!diag} onClick={() => copy(diag, "診斷資訊")}>
+            <Icon name="copy" size={15} /> 複製診斷資訊
+          </button>
+        </div>
+      </Row>
+      <Row label="除錯記錄" info="記錄每次網路搜尋用的關鍵字與結果筆數（debug.log），不含 API key 與對話內容。複製時會再遮罩 key、email 與使用者資料夾名稱；貼到回報前請再確認一次。">
+        <div className="set-line">
+          <button className="btn ghost" onClick={() => api.debugLogTail(200).then((t) => (t.trim() ? copy(t, "最近 200 行除錯記錄（已遮罩）") : setMsg("目前沒有除錯記錄")))}>
+            <Icon name="copy" size={15} /> 複製除錯記錄
+          </button>
+          <button className="btn ghost" onClick={() => api.openDebugLog().then((d) => setMsg(`記錄資料夾：${d}`)).catch((e) => setMsg(String(e)))}>
+            <Icon name="book" size={15} /> 開啟記錄資料夾
+          </button>
+        </div>
+      </Row>
+      {msg && <p className="muted small set-msg">{msg}</p>}
+    </>
+  );
+}
+
+const CLEAR_ITEMS: { key: keyof ClearOptions; label: string; unit: string; group: "快取" | "資料" }[] = [
+  { key: "details", label: "AI 生成的詳細內容", unit: "筆", group: "快取" },
+  { key: "reco", label: "推薦單字", unit: "組", group: "快取" },
+  { key: "audio", label: "朗讀音檔", unit: "個檔案", group: "快取" },
+  { key: "history", label: "查詢紀錄（生字本以外）", unit: "筆", group: "資料" },
+  { key: "favorites", label: "生字本", unit: "個詞", group: "資料" },
+  { key: "grammar", label: "文法收藏", unit: "個句型", group: "資料" },
+  { key: "chats", label: "所有對話紀錄", unit: "段", group: "資料" },
+];
+
+/** 位元組 → 「12.4 MB」。 */
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+
+function ClearData() {
+  const [sel, setSel] = useState<ClearOptions>({});
+  const [sizes, setSizes] = useState<DataSizes | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const loadSizes = () => api.dataSizes().then(setSizes).catch(() => setSizes(null));
+  useEffect(() => {
+    loadSizes();
+  }, []);
+  const picked = CLEAR_ITEMS.filter((i) => sel[i.key]);
+  const sum = (items: typeof CLEAR_ITEMS) => items.reduce((n, i) => n + (sizes?.[i.key]?.bytes ?? 0), 0);
+  const toggle = (k: keyof ClearOptions) => {
+    setAsking(false);
+    setSel((s) => ({ ...s, [k]: !s[k] }));
+  };
+  const run = async () => {
+    setBusy(true);
+    try {
+      const r = await api.clear(sel);
+      const parts = [
+        sel.details && `${r.details} 筆詳細內容`,
+        (sel.history || sel.favorites) && `${r.entries} 筆詞條`,
+        sel.grammar && `${r.grammar} 筆文法`,
+        sel.chats && `${r.chats} 段對話`,
+        sel.audio && `${r.audio_files} 個音檔`,
+        sel.reco && "推薦",
+      ].filter(Boolean);
+      setMsg(`已刪除 ${parts.join("、")}，釋出約 ${formatBytes(sum(picked))}。`);
+      setSel({});
+      notifyDataChanged();
+    } catch (e: any) {
+      setMsg(`刪除失敗：${e?.message ?? e}`);
+    } finally {
+      setBusy(false);
+      setAsking(false);
+      loadSizes();
+    }
+  };
+  return (
+    <>
+      {(["快取", "資料"] as const).map((g) => {
+        const items = CLEAR_ITEMS.filter((i) => i.group === g);
+        return (
+          <Row
+            key={g}
+            label={g === "快取" ? "清除快取" : "清除資料"}
+            info={
+              g === "快取"
+                ? "詞條本身保留，之後打開會重新生成。"
+                : "無法復原。核心意思有誤時刪除查詢紀錄，就能整個重新查。詞條的大小不含詳細內容（算在快取），刪除詞條時它的詳細內容也會一起刪掉。"
+            }
+          >
+            <div className="pick-list" role="group" aria-label={g === "快取" ? "清除快取" : "清除資料"}>
+              {items.map((i) => {
+                const z = sizes?.[i.key];
+                const on = !!sel[i.key];
+                return (
+                  <button
+                    key={i.key}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={on}
+                    className={"pick-item" + (on ? " on" : "")}
+                    onClick={() => toggle(i.key)}
+                  >
+                    <span className="pick-box" aria-hidden>
+                      {on && <Icon name="check" size={13} />}
+                    </span>
+                    <span className="pick-label">{i.label}</span>
+                    <span className="pick-meta">
+                      {z ? (
+                        <>
+                          {z.count > 0 && <span className="pick-count">{z.count} {i.unit}</span>}
+                          <span className={"pick-size" + (z.bytes > 0 ? "" : " empty")}>{z.bytes > 0 ? formatBytes(z.bytes) : "沒有資料"}</span>
+                        </>
+                      ) : (
+                        <span className="pick-count">計算中…</span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+              {sizes && <div className="pick-sum">小計 {formatBytes(sum(items))}</div>}
+            </div>
+          </Row>
+        );
+      })}
+      <div className="data-row">
+        {msg ? (
+          <span className="data-msg">{msg}</span>
+        ) : (
+          <span className="data-total">
+            {sizes && <>共佔用約 <b>{formatBytes(sum(CLEAR_ITEMS))}</b>{picked.length > 0 && <>，已選 <b>{formatBytes(sum(picked))}</b></>}{sizes.free != null && <span className="data-free">・磁碟可用 <b>{formatBytes(sizes.free)}</b></span>}</>}
+          </span>
+        )}
+        {asking ? (
+          <div className="data-confirm">
+            <span>確定刪除：{picked.map((i) => i.label).join("、")}？</span>
+            <div className="data-btns">
+              <button className="btn danger" disabled={busy} onClick={run}>確定刪除</button>
+              <button className="btn" onClick={() => setAsking(false)}>取消</button>
+            </div>
+          </div>
+        ) : (
+          <button className="btn danger" disabled={!picked.length} onClick={() => { setMsg(null); setAsking(true); }}>
+            <Icon name="trash" size={15} /> 刪除所選
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+
+// ---------- 頁面 ----------
+
+/** 各供應商是否可用：API 有 key、本機 CLI 找得到執行檔。 */
+export function useProviderReady() {
+  const [keys, setKeys] = useState<Record<string, boolean>>({});
+  const [clis, setClis] = useState<CliStatus[]>([]);
+  const refreshKeys = () => api.keyStatus().then(setKeys).catch(() => {});
+  const refreshCli = () => api.cliStatus().then(setClis).catch(() => setClis([]));
+  useEffect(() => {
+    refreshKeys();
+    refreshCli();
+  }, []);
+  const ready: Record<string, boolean> = { ...keys };
+  for (const c of clis) ready[c.provider] = !!c.path;
+  return { ready, clis, refreshKeys, refreshCli };
+}
+
+/** AI 供應商：API／本機 CLI 分頁＋目前供應商的 key 與模型（設定頁與首次導覽共用）。 */
+export function ProviderSection({ pr }: { pr: ReturnType<typeof useProviderReady> }) {
+  const s = useSettings();
+  const { ready, clis, refreshKeys, refreshCli } = pr;
+  const current = PROVIDERS.find((p) => p.id === s.provider) ?? PROVIDERS[0];
+  const tab = (p: (typeof PROVIDERS)[number]) => (
+    <button
+      key={p.id}
+      role="tab"
+      aria-selected={s.provider === p.id}
+      className={`seg-btn${s.provider === p.id ? " on" : ""}`}
+      onClick={() => saveSettings({ provider: p.id })}
+    >
+      <span
+        className={`dot${ready[p.id] ? " ok" : ""}`}
+        title={p.cli ? (ready[p.id] ? "已找到 CLI" : "找不到 CLI") : ready[p.id] ? "已設定 key" : "未設定 key"}
+      />
+      <span>{p.name}</span>
+      {p.vendor && <span className="seg-vendor">{p.vendor}</span>}
+    </button>
+  );
+  return (
+    <>
+      <Row label="API" info="使用自己的 API key，依供應商的用量計費。">
+        <div className="seg" role="tablist">{PROVIDERS.filter((p) => !p.cli).map(tab)}</div>
+      </Row>
+      <Row label="本機 CLI" info="在背景執行電腦上已登入的 CLI，用它自己的登入與額度，不需要 API key。">
+        <div className="seg" role="tablist">{PROVIDERS.filter((p) => p.cli).map(tab)}</div>
+      </Row>
+      <ProviderPanel
+        id={current.id}
+        keyUrl={current.keyUrl}
+        hasKey={!!ready[current.id]}
+        onKeyChanged={current.cli ? refreshCli : refreshKeys}
+        cli={clis.find((c) => c.provider === current.id)}
+      />
+    </>
+  );
+}
+
+/** 外觀：跟隨系統／亮色／暗色。 */
+/** AI 用量：各功能每次呼叫的輸出 token 上限，旁邊顯示這台電腦實際用過的平均值。 */
+function TokenLimitRows() {
+  const s = useSettings();
+  const [stats, setStats] = useState(usageStats);
+  useEffect(() => {
+    const f = () => setStats(usageStats());
+    window.addEventListener("ai-usage-changed", f);
+    return () => window.removeEventListener("ai-usage-changed", f);
+  }, []);
+  const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
+  const anyStats = Object.values(stats).some((x) => x.calls > 0);
+  return (
+    <>
+      {TOKEN_FEATURES.map((f) => {
+        const st = stats[f.id];
+        const v = s.tokenLimits?.[f.id] ?? DEFAULT_TOKEN_LIMITS[f.id];
+        const low = v < TOKEN_MIN;
+        const hint = low
+          ? `最少 ${fmt(TOKEN_MIN)}，太低時內容會被截斷。`
+          : st?.calls
+            ? `最近 ${st.calls} 次：平均輸入 ${fmt(st.input / st.calls)}、輸出 ${fmt((st.output + st.thinking) / st.calls)}${st.thinking ? `（含思考 ${fmt(st.thinking / st.calls)}）` : ""}、最多 ${fmt(st.maxOut)}${st.truncated ? `，被截斷 ${st.truncated} 次，建議調高` : ""}`
+            : undefined;
+        return (
+          <Row key={f.id} label={f.label} info={f.info} hint={hint}>
+            <input
+              className="narrow tok-input"
+              type="number"
+              min={TOKEN_MIN}
+              max={TOKEN_MAX}
+              step={500}
+              value={v}
+              aria-label={`${f.label}輸出上限`}
+              onChange={(e) => saveSettings({ tokenLimits: { ...s.tokenLimits, [f.id]: Number(e.target.value) || 0 } })}
+            />
+            <span className="muted small">tokens</span>
+            {v !== DEFAULT_TOKEN_LIMITS[f.id] && (
+              <button className="link-btn" onClick={() => saveSettings({ tokenLimits: { ...s.tokenLimits, [f.id]: DEFAULT_TOKEN_LIMITS[f.id] } })}>
+                預設 {fmt(DEFAULT_TOKEN_LIMITS[f.id])}
+              </button>
+            )}
+          </Row>
+        );
+      })}
+      {anyStats && (
+        <p className="set-foot">
+          用量是供應商回報的數字，只存在這台電腦。<button className="link-btn" onClick={resetUsageStats}>清除統計</button>
+        </p>
+      )}
+    </>
+  );
+}
+
+/** ZAKO先生回覆的日文版與朗讀稿：設定頁與首次導覽共用。 */
+export function ZakoJaRow() {
+  const s = useSettings();
+  return (
+    <Row
+      label="日文版與朗讀"
+      info="開啟後，ZAKO先生每則回覆完成時會在背景多呼叫一次 AI，產生內容相同的日文版和口語朗讀稿，回覆下方出現「朗讀」「日本語」按鈕。每則約多 2,300～4,700 tokens。關閉時不產生，也不顯示這兩個按鈕。"
+    >
+      <Toggle checked={s.zakoJa} onChange={(v) => saveSettings({ zakoJa: v })} label="回覆附日文版與朗讀" />
+    </Row>
+  );
+}
+
+export function ThemeRow() {
+  const s = useSettings();
+  return (
+    <Row label="配色" info="只換顏色，不改版面。「跟隨系統」會隨 Windows 的深淺色設定即時切換。">
+      <div className="seg" role="radiogroup" aria-label="配色">
+        {THEME_OPTIONS.map((o) => (
+          <button
+            key={o.id}
+            role="radio"
+            aria-checked={s.theme === o.id}
+            className={`seg-btn${s.theme === o.id ? " on" : ""}`}
+            onClick={() => saveSettings({ theme: o.id })}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </Row>
+  );
+}
+
+/** 打開首次啟動導覽（App 監聽這個事件）。 */
+export const openOnboarding = () => window.dispatchEvent(new Event("open-onboarding"));
+
+export function SettingsPage() {
+  const s = useSettings();
+  const pr = useProviderReady();
+  const [vv, setVv] = useState<string | null>(null);
+  const checkVv = async () => {
+    setVv("檢查中…");
+    const ok = await voicevoxAvailable(true);
+    setVv(ok ? "已連上 VOICEVOX。" : "連不到 VOICEVOX，將改用 Windows 內建日文語音。");
+  };
+
+  return (
+    <div className="settings">
+      <div className="set-title-row">
+        <h1 className="set-title">設定</h1>
+        <button className="btn ghost" onClick={openOnboarding}>
+          <Icon name="sparkles" size={15} /> 重新開啟導覽
+        </button>
+      </div>
+
+      <Card icon="sun" title="外觀">
+        <ThemeRow />
+      </Card>
+
+      <Card icon="sparkles" title="AI 模型" info="查詞、推薦與問ZAKO先生都用這裡設定的模型。">
+        <ProviderSection pr={pr} />
+        <ChainList keys={pr.ready} />
+      </Card>
+
+      <Card
+        icon="filter"
+        title="AI 用量"
+        info="每次呼叫 AI 時，回覆最多能有多少 tokens（輸出上限）。上限越高，長內容越不會被切掉，但不會多花錢：只照實際輸出的量計費。上限設太低時，內容可能被截斷（例句、表格只寫一半，或整段沒出來）；思考型模型（例如 Gemini 2.5、OpenAI o 系列）的思考過程也算在上限裡，更容易不夠。本機 CLI 不受這個設定影響。"
+      >
+        <TokenLimitRows />
+      </Card>
+
+      <Card icon="search" title="網路搜尋" info="遇到作品名稱、流行用法或沒把握的資訊時，讓 AI 先上網查證再回答。">
+        <Row label="查證" info="優先用供應商內建的搜尋（各家另收搜尋費用）。">
+          <Toggle checked={s.webSearch} onChange={(v) => saveSettings({ webSearch: v })} label="AI 沒把握時先上網查證" />
+        </Row>
+        {s.webSearch && (
+          <>
+            <Row label="備用搜尋" info="內建搜尋不能用時（例如 Gemini 免費方案）自動改用，依序嘗試。">
+              <span className="chain">
+                <span className="badge">DuckDuckGo</span>
+                <span className="arrow">›</span>
+                <span className="badge">Tavily（有 key 時）</span>
+                <span className="arrow">›</span>
+                <span className="badge">維基百科</span>
+              </span>
+            </Row>
+            <TavilyRow />
+          </>
+        )}
+      </Card>
+
+      <Card icon="volume" title="朗讀">
+        <EngineRow />
+        <Row label="聲音" info="style ID 5 是ずんだもん（セクシー）。" hint={vv}>
+          <input
+            className="narrow"
+            type="number"
+            value={s.voicevoxStyle}
+            onChange={(e) => saveSettings({ voicevoxStyle: Number(e.target.value) || 0 })}
+          />
+          <button className="btn ghost" onClick={() => speak("めいちょう", 0)}>
+            <Icon name="volume" size={15} /> 試聽
+          </button>
+          <button className="btn ghost" onClick={checkVv}>測試連線</button>
+        </Row>
+        <p className="set-foot">
+          <Link href="https://voicevox.hiroshiba.jp/term/">VOICEVOX 使用規約</Link>・
+          <Link href="https://voicevox.hiroshiba.jp/product/zundamon/">ずんだもん規約</Link>
+        </p>
+      </Card>
+
+      <Card icon="chat" title="ZAKO先生">
+        <Row label="打招呼" info="打開詞條時，ZAKO先生會在右下角按鈕上方說一句話，約 5 秒後消失；一分鐘內最多一次。">
+          <Toggle checked={s.zakoGreeting} onChange={(v) => saveSettings({ zakoGreeting: v })} label="打開詞條時打招呼" />
+        </Row>
+        <ZakoJaRow />
+      </Card>
+
+      <Card icon="book" title="資料">
+        <ClearData />
+      </Card>
+
+      <Card icon="chat" title="回報問題與建議" info="透過 GitHub Issues 回報（需要 GitHub 帳號）。App 不會自動上傳任何資料：按鈕只會打開填好分類與診斷資訊的頁面，送出前你可以檢查、修改內容。">
+        <FeedbackRows />
+      </Card>
+
+      <p className="set-about">
+        發音：VOICEVOX:ずんだもん（使用 VOICEVOX 時）。詞條內容由 AI 生成，可能有誤。
+        振假名檢查使用 <Link href="https://www.edrdg.org/edrdg/licence.html">KANJIDIC2</Link>（EDRDG，CC BY-SA 4.0）。
+        重音資料：The pitch accent notation, verb particle data, phonetics, homonyms and other additions or modifications to EDICT, KANJIDIC or KRADFILE were provided by Uros O. through his free database（
+        <Link href="https://github.com/mifunetoshiro/kanjium">Kanjium</Link>，CC BY-SA 4.0；底稿為 EDRDG 的 EDICT）。
+      </p>
+    </div>
+  );
+}

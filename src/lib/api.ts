@@ -1,0 +1,428 @@
+import { SEARCH_PLAN_SYSTEM } from "./prompts";
+import { invoke } from "@tauri-apps/api/core";
+import { listen, UnlistenFn } from "@tauri-apps/api/event";
+
+export type Provider = "anthropic" | "openai" | "gemini" | "deepseek" | "claude-cli" | "codex-cli" | "gemini-cli" | "agy-cli";
+
+/** cli：在背景執行電腦上已登入的 CLI（不需要 API key）；keyUrl 對 CLI 來說是安裝說明。 */
+/** vendor：公司名，介面上以小字顯示在名稱旁（不用全形括號，避免中英混排的大間距）。 */
+export const PROVIDERS: {
+  id: Provider;
+  name: string;
+  vendor?: string;
+  keyUrl: string;
+  cli?: boolean;
+  exe?: string;
+  note?: string;
+  /** 快速安裝會執行的官方指令（只用來顯示給使用者確認，實際指令在後端 cli.rs） */
+  install?: string;
+  installNote?: string;
+}[] = [
+  { id: "anthropic", name: "Claude", vendor: "Anthropic", keyUrl: "https://console.anthropic.com/settings/keys" },
+  { id: "openai", name: "OpenAI", keyUrl: "https://platform.openai.com/api-keys" },
+  { id: "gemini", name: "Gemini", vendor: "Google", keyUrl: "https://aistudio.google.com/apikey" },
+  { id: "deepseek", name: "DeepSeek", vendor: "深度求索", keyUrl: "https://platform.deepseek.com/api_keys" },
+  { id: "claude-cli", name: "Claude Code", keyUrl: "https://code.claude.com/docs/en/setup", cli: true, exe: "claude", install: "winget install --id Anthropic.ClaudeCode -e", installNote: "用 Windows 內建的 winget 安裝。" },
+  { id: "codex-cli", name: "Codex CLI", keyUrl: "https://developers.openai.com/codex/cli", cli: true, exe: "codex", install: "npm install -g @openai/codex", installNote: "需要先安裝 Node.js（nodejs.org）。" },
+  {
+    id: "gemini-cli",
+    name: "Gemini CLI",
+    keyUrl: "https://github.com/google-gemini/gemini-cli",
+    cli: true,
+    exe: "gemini",
+    install: "npm install -g @google/gemini-cli",
+    installNote: "需要先安裝 Node.js（nodejs.org）。",
+    note: "Google 個人帳號登入自 2026-06-18 起已停止服務，需改用付費 API key 或企業方案登入。",
+  },
+  {
+    id: "agy-cli",
+    name: "Antigravity",
+    vendor: "agy",
+    keyUrl: "https://antigravity.google/docs/cli/install",
+    cli: true,
+    exe: "agy",
+    note: "Google 個人帳號（免費、Pro、Ultra）可登入。較舊版本在背景執行時可能沒有輸出，請先執行「agy update」更新。",
+  },
+];
+
+export const isCli = (p: Provider) => !!PROVIDERS.find((x) => x.id === p)?.cli;
+
+export interface CliStatus {
+  provider: Provider;
+  name: string;
+  path: string | null;
+  version: string | null;
+}
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+  /** ZAKO先生回覆的日文版（內容相同），朗讀與切換顯示用；只存在本機，不送回給 AI */
+  ja?: { text: string; speech: string[]; terms: { ja: string; reading: string }[] } | null;
+}
+
+export interface Entry<C = any> {
+  id: number;
+  key: string;
+  kind: "word" | "sentence" | "grammar";
+  title: string;
+  summary: string;
+  core: C;
+  detail: string | null;
+  favorite: boolean;
+  created_at: number;
+  last_viewed: number;
+}
+
+/** 收藏的文法句型（來自句子卡的文法重點）。 */
+export interface Grammar {
+  id: number;
+  pattern: string;
+  explain: string;
+  terms: { ja: string; reading: string }[];
+  example_ja: string;
+  example_reading: string;
+  example_zh: string;
+  /** 例句分詞（同句子卡），用來標振假名與點單字 */
+  example_tokens: { text: string; lemma: string | null; reading: string }[];
+  /** 句型 JLPT 等級（N5～N1），舊資料為空字串 */
+  jlpt: string;
+  entry_id: number | null;
+  created_at: number;
+}
+
+/** 問ZAKO先生的一段對話（存在本機 SQLite）。 */
+export interface Chat {
+  id: number;
+  title: string;
+  context: string | null;
+  entry_id: number | null;
+  messages: ChatMessage[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ClearOptions {
+  details?: boolean;
+  reco?: boolean;
+  audio?: boolean;
+  history?: boolean;
+  favorites?: boolean;
+  grammar?: boolean;
+  chats?: boolean;
+}
+
+export interface DataSize {
+  bytes: number;
+  count: number;
+}
+export type DataSizes = Record<keyof ClearOptions, DataSize> & {
+  /** 資料所在磁碟的可用空間（位元組） */
+  free?: number | null;
+};
+
+export interface Cleared {
+  details: number;
+  entries: number;
+  grammar: number;
+  chats: number;
+  audio_files: number;
+}
+
+export interface InstallInfo {
+  download_bytes: number;
+  install_bytes: number;
+  peak_bytes: number;
+  free_bytes: number | null;
+  estimated: boolean;
+  owned: boolean;
+  version: string | null;
+}
+
+/**
+ * 單字的重音以重音辭典為準（AI 常把平板型說成頭高型等）：查得到就覆寫並標 accent_src = "dict"，
+ * 查不到就保留 AI 的重音並標 "ai"（畫面上顯示「未經查證」）。舊條目打開時也會套用。
+ */
+async function withDictAccent<T extends Entry | null>(e: T): Promise<T> {
+  const c: any = e?.core;
+  if (!e || !c || c.kind !== "word" || !c.headword || !c.reading) return e;
+  const a = await api.accentLookup(c.headword, c.reading, c.pos);
+  if (a != null) {
+    c.accent = a;
+    c.accent_src = "dict";
+  } else if (c.accent != null) c.accent_src = "ai";
+  return e;
+}
+
+// ---------- 串流 ----------
+
+let seq = 0;
+const handlers = new Map<string, { onDelta: (t: string) => void; onSearch: (q: string) => void; resolve: (t: string) => void; reject: (e: Error) => void; label: string }>();
+
+/** 供應商回報的 token 用量（本機 CLI 不回報）。 */
+export interface Usage {
+  input: number;
+  output: number;
+  thinking: number;
+  truncated: boolean;
+}
+
+/** 各功能的累計用量，存在 localStorage（只有數字），設定頁顯示平均值。 */
+export interface UsageStat {
+  calls: number;
+  input: number;
+  output: number;
+  thinking: number;
+  maxOut: number;
+  truncated: number;
+}
+const USAGE_KEY = "aiUsage";
+
+export function usageStats(): Record<string, UsageStat> {
+  try {
+    return JSON.parse(localStorage.getItem(USAGE_KEY) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+}
+
+export function resetUsageStats() {
+  localStorage.removeItem(USAGE_KEY);
+  window.dispatchEvent(new Event("ai-usage-changed"));
+}
+
+function recordUsage(label: string, u: Usage) {
+  if (!label) return;
+  const all = usageStats();
+  const s = all[label] ?? { calls: 0, input: 0, output: 0, thinking: 0, maxOut: 0, truncated: 0 };
+  s.calls++;
+  s.input += u.input;
+  s.output += u.output;
+  s.thinking += u.thinking;
+  s.maxOut = Math.max(s.maxOut, u.output + u.thinking);
+  if (u.truncated) s.truncated++;
+  all[label] = s;
+  localStorage.setItem(USAGE_KEY, JSON.stringify(all));
+  window.dispatchEvent(new Event("ai-usage-changed"));
+  // 被輸出上限截斷：通知畫面提示到設定調高
+  if (u.truncated) window.dispatchEvent(new CustomEvent("ai-truncated", { detail: { label } }));
+}
+let listening: Promise<UnlistenFn[]> | null = null;
+
+function ensureListeners() {
+  if (!listening) {
+    listening = Promise.all([
+      listen<{ id: string; text: string }>("ai-delta", (e) => handlers.get(e.payload.id)?.onDelta(e.payload.text)),
+      listen<{ id: string; text: string }>("ai-search", (e) => handlers.get(e.payload.id)?.onSearch(e.payload.text)),
+      listen<{ id: string; usage: Usage }>("ai-usage", (e) => {
+        const h = handlers.get(e.payload.id);
+        if (h) recordUsage(h.label, e.payload.usage);
+      }),
+      listen<{ id: string; text: string; error: string | null }>("ai-done", (e) => {
+        const h = handlers.get(e.payload.id);
+        if (!h) return;
+        handlers.delete(e.payload.id);
+        if (e.payload.error) h.reject(new Error(e.payload.error));
+        else h.resolve(e.payload.text);
+      }),
+    ]);
+  }
+  return listening;
+}
+
+export interface StreamOptions {
+  provider: Provider;
+  model: string;
+  system: string;
+  messages: ChatMessage[];
+  maxTokens?: number;
+  /** 哪個功能的呼叫（core、detail、chat、ja、reco），用在用量統計與截斷提示 */
+  label?: string;
+  json?: boolean;
+  /** 開放供應商內建的網路搜尋 */
+  search?: boolean;
+  /** 外接搜尋：使用者的原文查詢（第一個關鍵字）與備用寫法（例如日文字形） */
+  searchSeed?: string;
+  searchAlts?: string[];
+  /** 一定先搜尋（搜尋模式「作品・流行語」）：App 直接用原文搜尋，不經 AI 判斷 */
+  forceSearch?: boolean;
+  onDelta?: (text: string) => void;
+  /** AI 開始網路搜尋時通知（查詢字串可能是空的） */
+  onSearch?: (query: string) => void;
+  signal?: AbortSignal;
+}
+
+/** 真正逐 token 的串流：後端直接轉送供應商的 SSE。 */
+export async function streamChat(o: StreamOptions): Promise<string> {
+  await ensureListeners();
+  const id = `req-${Date.now()}-${seq++}`;
+  return new Promise<string>((resolve, reject) => {
+    handlers.set(id, { onDelta: o.onDelta ?? (() => {}), onSearch: o.onSearch ?? (() => {}), resolve, reject, label: o.label ?? "" });
+    o.signal?.addEventListener("abort", () => {
+      handlers.delete(id);
+      invoke("ai_cancel", { id });
+      reject(new DOMException("已取消", "AbortError"));
+    });
+    invoke("ai_stream", {
+      id,
+      req: {
+        provider: o.provider,
+        model: o.model,
+        system: o.system,
+        messages: o.messages,
+        max_tokens: o.maxTokens ?? 4096,
+        label: o.label ?? null,
+        json: o.json ?? false,
+        search: o.search ?? false,
+        plan_system: o.search ? SEARCH_PLAN_SYSTEM : null,
+        search_seed: o.search ? o.searchSeed ?? null : null,
+        search_alts: o.search ? o.searchAlts ?? [] : [],
+        force_search: !!(o.search && o.forceSearch),
+      },
+    }).catch((e) => {
+      handlers.delete(id);
+      reject(new Error(String(e)));
+    });
+  });
+}
+
+export type AIOptions = Omit<StreamOptions, "provider" | "model"> & {
+  /** 換到備援模型時通知（第幾個、供應商、模型） */
+  onModel?: (m: { provider: Provider; model: string; index: number }) => void;
+  /** 優先使用的模型（例如聊天輸入框旁選的），失敗時照使用順序備援 */
+  prefer?: { provider: Provider; model: string } | null;
+};
+
+/**
+ * 依設定的備援順序呼叫 AI：目前的模型在開始輸出前失敗（沒 key、額度不足、服務掛掉…）就換下一個，
+ * 可以跨供應商。已經輸出一部分後才失敗就不換，避免內容重複。
+ */
+export async function streamAI(o: AIOptions): Promise<string> {
+  const { activeModels } = await import("./settings");
+  const { chain, search } = activeModels(o.prefer);
+  const errors: string[] = [];
+  for (let i = 0; i < chain.length; i++) {
+    const m = chain[i];
+    let emitted = false;
+    try {
+      if (i > 0) o.onModel?.({ ...m, index: i });
+      return await streamChat({
+        ...o,
+        provider: m.provider,
+        model: m.model,
+        search: o.search && search,
+        onDelta: (d) => {
+          emitted = true;
+          o.onDelta?.(d);
+        },
+      });
+    } catch (e: any) {
+      if (e?.name === "AbortError" || emitted || i === chain.length - 1) {
+        if (errors.length && !emitted && e?.name !== "AbortError") {
+          errors.push(`${providerName(m.provider)}・${m.model}：${e?.message ?? e}`);
+          throw new Error(`所有模型都失敗了。\n${errors.join("\n")}`);
+        }
+        throw e;
+      }
+      errors.push(`${providerName(m.provider)}・${m.model}：${e?.message ?? e}`);
+    }
+  }
+  throw new Error("尚未選擇模型");
+}
+
+export const providerName = (p: Provider) => PROVIDERS.find((x) => x.id === p)?.name ?? p;
+
+/** 從模型輸出取出 JSON（容忍 ```json 圍欄或前後雜訊）。 */
+export function parseJson<T>(text: string): T {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end < start) throw new Error("AI 回傳的格式不正確，請重試。");
+  return JSON.parse(text.slice(start, end + 1)) as T;
+}
+
+// ---------- 資料清除通知 ----------
+
+/** 清除快取或紀錄後通知各頁重新載入。 */
+export function notifyDataChanged() {
+  window.dispatchEvent(new Event("data-changed"));
+}
+
+/** 紀錄變動（刪除紀錄）：首頁「最近查過」與紀錄頁同步，不關掉開著的詞條。 */
+export function notifyHistoryChanged() {
+  window.dispatchEvent(new Event("history-changed"));
+}
+
+export function onHistoryChanged(cb: () => void): () => void {
+  window.addEventListener("history-changed", cb);
+  return () => window.removeEventListener("history-changed", cb);
+}
+
+export function onDataChanged(cb: () => void): () => void {
+  window.addEventListener("data-changed", cb);
+  return () => window.removeEventListener("data-changed", cb);
+}
+
+// ---------- 其他指令 ----------
+
+export const api = {
+  keyStatus: () => invoke<Record<Provider, boolean>>("api_key_status"),
+  setKey: (provider: Provider, key: string) => invoke<void>("api_key_set", { provider, key }),
+  deleteKey: (provider: Provider) => invoke<void>("api_key_delete", { provider }),
+  listModels: (provider: Provider) => invoke<string[]>("ai_list_models", { provider }),
+  cliStatus: () => invoke<CliStatus[]>("ai_cli_status"),
+  /** 開 PowerShell 執行該 CLI 的官方安裝指令（指令寫死在後端） */
+  cliInstall: (provider: Provider) => invoke<void>("ai_cli_install", { provider }),
+
+  find: (query: string) => invoke<Entry | null>("entry_find", { query }).then(withDictAccent),
+  get: (id: number) => invoke<Entry | null>("entry_get", { id }).then(withDictAccent),
+  saveCore: (a: { key: string; kind: string; title: string; summary: string; core: unknown; aliases: string[] }) =>
+    invoke<Entry>("entry_save_core", a).then(withDictAccent),
+  /** 重音辭典（Kanjium）：查不到回傳 null */
+  /** 內建辭典（Kanjium）裡有沒有這個日文詞 */
+  /** 問題回報用：作業系統、架構、版本 */
+  sysInfo: () => invoke<{ os: string; arch: string; os_version: string }>("sys_info"),
+  /** 除錯記錄最後幾行（已遮罩 key、email、使用者資料夾名稱） */
+  debugLogTail: (lines = 200) => invoke<string>("debug_log_tail", { lines }),
+  /** 打開除錯記錄資料夾，回傳路徑 */
+  openDebugLog: () => invoke<string>("debug_log_open"),
+  dictHasWord: (word: string) => invoke<boolean>("dict_has_word", { word }),
+  /** 內建辭典裡讀音唯一的詞（振假名備援）。 */
+  dictReadings: (words: string[]) => invoke<Record<string, string>>("dict_readings", { words }),
+  accentLookup: (word: string, reading: string, pos?: string) =>
+    invoke<number | null>("accent_lookup", { word, reading, pos: pos ?? null }).catch(() => null),
+  saveDetail: (id: number, detail: string) => invoke<void>("entry_save_detail", { id, detail }),
+  touch: (id: number) => invoke<void>("entry_touch", { id }),
+  toggleFavorite: (id: number) => invoke<boolean>("entry_toggle_favorite", { id }),
+  remove: (id: number) => invoke<void>("entry_delete", { id }),
+  /** 從紀錄刪除：收藏過的（生字本、文法）只移出紀錄並保留資料；回傳是否真的刪除 */
+  removeFromHistory: (id: number) => invoke<boolean>("entry_history_remove", { id }),
+  list: (favorites: boolean, limit = 200) => invoke<Entry[]>("entry_list", { favorites, limit }),
+
+  grammarToggle: (item: Omit<Grammar, "id" | "created_at">) => invoke<boolean>("grammar_toggle", { item }),
+  grammarSaved: (patterns: string[]) => invoke<boolean[]>("grammar_saved", { patterns }),
+  grammarList: () => invoke<Grammar[]>("grammar_list"),
+  grammarDelete: (id: number) => invoke<void>("grammar_delete", { id }),
+
+  searchKeyStatus: () => invoke<boolean>("search_key_status"),
+  setSearchKey: (key: string) => invoke<void>("search_key_set", { key }),
+  deleteSearchKey: () => invoke<void>("search_key_delete"),
+  clear: (options: ClearOptions) => invoke<Cleared>("data_clear", { options }),
+  dataSizes: () => invoke<DataSizes>("data_sizes"),
+
+  chatList: () => invoke<Chat[]>("chat_list"),
+  chatGet: (id: number) => invoke<Chat | null>("chat_get", { id }),
+  chatForEntry: (entryId: number) => invoke<Chat | null>("chat_for_entry", { entryId }),
+  chatSave: (chat: Partial<Chat> & { title: string }) => invoke<number>("chat_save", { chat }),
+  chatDelete: (id: number) => invoke<void>("chat_delete", { id }),
+
+  voicevoxInstallInfo: () => invoke<InstallInfo>("voicevox_install_info"),
+  voicevoxUninstall: () => invoke<void>("voicevox_uninstall"),
+
+  kvGet: (key: string) => invoke<string | null>("kv_get", { key }),
+  kvSet: (key: string, value: string) => invoke<void>("kv_set", { key, value }),
+
+  ttsVersion: (base: string) => invoke<string | null>("tts_version", { base }),
+  ttsAccent: (base: string, speaker: number, kana: string) => invoke<number | null>("tts_accent", { base, speaker, kana }),
+  ttsSpeak: (base: string, speaker: number, kana: string, accent: number | null) =>
+    invoke<string>("tts_speak", { base, speaker, kana, accent }),
+};

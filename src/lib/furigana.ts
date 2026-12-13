@@ -1,0 +1,389 @@
+import type { RubyPart } from "./kana";
+
+// 振假名不讓 AI 手寫標記，而是由「原文＋整體讀音」用程式對齊：
+// 假名部分必須逐字對上讀音，漢字部分才分到剩下的讀音，對不上就不標（寧缺勿錯）。
+
+import INITIALS from "../data/kanjiInitials.json";
+import KUN from "../data/kanjiKun.json";
+
+const initials = INITIALS as Record<string, string>;
+const kunList = KUN as Record<string, string>;
+
+// 熟字訓或特殊讀音常見詞的第一個字（KANJIDIC 沒列出的讀音開頭）
+const EXTRA: Record<string, string> = {
+  腹: "な", 部: "へ", 下: "へ", 土: "み", 果: "く", 紅: "も", 二: "は", 七: "た", 梅: "つ", 為: "か",
+  相: "す", 素: "し", 欠: "あ", 玄: "く", 竹: "し", 大: "や", 息: "む", 今: "けき", 昨: "き", 一: "おつ", 母: "か",
+  父: "と", 兄: "に", 姉: "ね", 叔: "お", 伯: "お", 時: "し", 雪: "な", 五: "さう", 田: "い", 眼: "め",
+  海: "あ", 乳: "う", 小: "あ", 心: "こ", 足: "た", 三: "し", 八: "や", 百: "や", 真: "ま", 白: "し",
+  若: "わ", 早: "さ", 河: "か", 草: "ぞ", 寄: "よ", 景: "け", 浴: "ゆ", 硫: "い", 意: "い",
+};
+
+const UNVOICE: Record<string, string> = Object.fromEntries(
+  [..."がぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽ"].map((c, i) => [c, "かきくけこさしすせそたちつてとはひふへほはひふへほ"[i]]),
+);
+const base = (c: string) => UNVOICE[c] ?? c;
+
+/** 漢字段的讀音第一個假名，必須是第一個漢字可能的讀音開頭（含連濁）。查不到的字不檢查。 */
+function plausible(kanji: string, reading: string): boolean {
+  const first = [...kanji][0];
+  const ok = initials[first];
+  if (!ok || !reading) return true;
+  if (reading.length > [...kanji].length * 5) return false;
+  const c = base(reading[0]);
+  return [...ok + (EXTRA[first] ?? "")].some((x) => base(x) === c);
+}
+
+const isKanji = (c: string) => /[㐀-鿿豈-﫿々〆ヶ]/.test(c);
+
+export function toHiragana(s: string): string {
+  return s.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+}
+
+/**
+ * strict：用在說明文字（annotate）。只有單一漢字段時也檢查讀音開頭，且每個漢字都必須是日文常用／人名用漢字，
+ * 避免把「」裡的中文句子（例如「直到你死之前都想談戀愛」）當成日文標上讀音。
+ */
+export function furigana(surface: string, reading: string | null | undefined, strict: boolean | "check" = false): RubyPart[] {
+  if (!surface) return [];
+  if (!reading || ![...surface].some(isKanji)) return [{ t: surface }];
+  // 切成漢字段與非漢字段
+  const runs: { t: string; kanji: boolean }[] = [];
+  for (const c of surface) {
+    const k = isKanji(c);
+    const last = runs[runs.length - 1];
+    if (last && last.kanji === k) last.t += c;
+    else runs.push({ t: c, kanji: k });
+  }
+  const norm = (s: string) => toHiragana(s).replace(/[\s・、。,.!?！？「」『』（）()〜~]/g, "");
+  const rd = norm(reading);
+  // 讀音必須全是假名：AI 偶爾把中文詞配上漢語拼音（zhídào…），這種一律不標
+  if (!/^[ぁ-ゖー]+$/.test(rd)) return [{ t: surface }];
+  if (strict === true && [...surface].some((c) => isKanji(c) && c !== "々" && !initials[c] && !EXTRA[c])) return [{ t: surface }];
+  // 逐段對齊：假名段必須逐字對上；漢字段由短到長嘗試，有假名夾雜時跳過不合理的讀音（例如「明日友達と東京」
+  // 不能讓「東京」分到「もだちととうきょう」）。完全對不上或讀音不合理就整個不標（寧缺勿錯）。
+  // 純漢字詞（含熟字訓，例如「田舎」）只有一段，不會錯位，不檢查。
+  const check = strict || runs.length > 1;
+  const solve = (i: number, pos: number): string[] | null => {
+    if (i === runs.length) return pos === rd.length ? [] : null;
+    const r = runs[i];
+    if (!r.kanji) {
+      const lit = norm(r.t);
+      return rd.startsWith(lit, pos) ? solve(i + 1, pos + lit.length) : null;
+    }
+    const max = Math.min([...r.t].length * 5, rd.length - pos);
+    for (let len = 1; len <= max; len++) {
+      const part = rd.slice(pos, pos + len);
+      if (check && !plausible(r.t, part)) continue;
+      const rest = solve(i + 1, pos + len);
+      if (rest) return [part, ...rest];
+    }
+    return null;
+  };
+  const got = solve(0, 0);
+  if (!got) return [{ t: surface }];
+  let g = 0;
+  return runs.map((r) => (r.kanji ? { t: r.t, r: got[g++] } : { t: r.t }));
+}
+
+/**
+ * 讀音和漢字對不對得上（每段漢字的讀音開頭都要合理）。用來發現 AI 給錯的讀音，例如「勉強」配「きょう」。
+ * 沒有漢字的詞只要求讀音是假名。
+ */
+export function readingFits(surface: string, reading: string | null | undefined): boolean {
+  if (!reading) return false;
+  if (![...surface].some(isKanji)) return /^[ぁ-ゖァ-ヺー・\s]+$/.test(reading);
+  return furigana(surface, reading, "check").some((p) => p.r);
+}
+
+// ---------- 假名轉羅馬拼音（平文式） ----------
+
+const BASE: Record<string, string> = {
+  あ: "a", い: "i", う: "u", え: "e", お: "o",
+  か: "ka", き: "ki", く: "ku", け: "ke", こ: "ko",
+  さ: "sa", し: "shi", す: "su", せ: "se", そ: "so",
+  た: "ta", ち: "chi", つ: "tsu", て: "te", と: "to",
+  な: "na", に: "ni", ぬ: "nu", ね: "ne", の: "no",
+  は: "ha", ひ: "hi", ふ: "fu", へ: "he", ほ: "ho",
+  ま: "ma", み: "mi", む: "mu", め: "me", も: "mo",
+  や: "ya", ゆ: "yu", よ: "yo",
+  ら: "ra", り: "ri", る: "ru", れ: "re", ろ: "ro",
+  わ: "wa", ゐ: "i", ゑ: "e", を: "o", ん: "n",
+  が: "ga", ぎ: "gi", ぐ: "gu", げ: "ge", ご: "go",
+  ざ: "za", じ: "ji", ず: "zu", ぜ: "ze", ぞ: "zo",
+  だ: "da", ぢ: "ji", づ: "zu", で: "de", ど: "do",
+  ば: "ba", び: "bi", ぶ: "bu", べ: "be", ぼ: "bo",
+  ぱ: "pa", ぴ: "pi", ぷ: "pu", ぺ: "pe", ぽ: "po",
+  ぁ: "a", ぃ: "i", ぅ: "u", ぇ: "e", ぉ: "o", ゔ: "vu",
+};
+const YOON: Record<string, string> = { ゃ: "a", ゅ: "u", ょ: "o" };
+const VOWEL_EXT: Record<string, string> = { a: "ā", i: "ī", u: "ū", e: "ē", o: "ō" };
+
+export function romaji(kana: string): string {
+  // 以空格分詞時，單獨的助詞は／へ念 wa／e
+  const PARTICLE: Record<string, string> = { は: "wa", へ: "e", を: "o" };
+  const r = kana
+    .trim()
+    .split(/\s+/)
+    .map((w) => PARTICLE[w] ?? romajiRaw(w))
+    .join(" ");
+  return r.charAt(0).toUpperCase() + r.slice(1);
+}
+
+function romajiRaw(kana: string): string {
+  const s = toHiragana(kana);
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    const next = s[i + 1];
+    if (c === "っ") {
+      const nx = romajiSyllable(s, i + 1);
+      out += nx ? (nx.r.startsWith("ch") ? "t" : nx.r[0]) : "";
+      continue;
+    }
+    if (c === "ー") {
+      const v = out.slice(-1);
+      out = VOWEL_EXT[v] ? out.slice(0, -1) + VOWEL_EXT[v] : out;
+      continue;
+    }
+    const syl = romajiSyllable(s, i);
+    if (syl) {
+      out += syl.r;
+      i += syl.len - 1;
+      // ん 後接母音或 y 加 '
+      if (c === "ん" && next && /^[aiueoy]/.test(romajiSyllable(s, i + 1)?.r ?? "")) out += "'";
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
+function romajiSyllable(s: string, i: number): { r: string; len: number } | null {
+  const c = s[i];
+  if (!c || !BASE[c]) return null;
+  const y = s[i + 1];
+  if (y && YOON[y] && c !== "ん") {
+    const b = BASE[c];
+    const stem = b.startsWith("sh") || b.startsWith("ch") || b === "ji" ? b.slice(0, -1) : b.slice(0, -1) + "y";
+    return { r: stem + YOON[y], len: 2 };
+  }
+  return { r: BASE[c], len: 1 };
+}
+
+export interface Term {
+  ja: string;
+  reading: string;
+}
+
+const hasKana = (s: string) => /[぀-ヿ]/.test(s);
+
+// ---------- AI 沒給讀音時的備援 ----------
+// 1. 辭典讀音（Kanjium 詞表，只採用讀音唯一的詞）：由後端非同步查，查到後通知畫面重繪。
+// 2. 單一漢字＋送り仮名（験す、試した）：用 KANJIDIC 的訓讀（ため.す）推漢字的讀音，只有唯一答案才標。
+
+const KNOWN = new Map<string, string>(); // 詞 → 讀音（"" = 查過沒有）
+const PENDING = new Set<string>();
+let resolver: ((words: string[]) => Promise<Record<string, string>>) | null = null;
+let version = 0;
+const listeners = new Set<() => void>();
+let timer: ReturnType<typeof setTimeout> | null = null;
+
+/** App 啟動時設定查辭典讀音的函式（後端 dict_readings）。沒設定時（例如回歸測試）只用訓讀備援。 */
+export function setReadingResolver(fn: (words: string[]) => Promise<Record<string, string>>) {
+  resolver = fn;
+}
+export function subscribeReadings(cb: () => void) {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+}
+export const readingsVersion = () => version;
+/** 直接加入已知讀音（測試用）。 */
+export function addKnownReadings(map: Record<string, string>) {
+  for (const [w, r] of Object.entries(map)) KNOWN.set(w, r);
+  version++;
+}
+
+function need(word: string) {
+  if (!resolver || KNOWN.has(word) || PENDING.has(word)) return;
+  PENDING.add(word);
+  if (timer) return;
+  timer = setTimeout(() => {
+    timer = null;
+    const words = [...PENDING].slice(0, 200);
+    if (!resolver || !words.length) return;
+    resolver(words)
+      .then((res) => {
+        for (const w of words) KNOWN.set(w, res[w] ?? "");
+      })
+      .catch(() => {
+        for (const w of words) KNOWN.set(w, "");
+      })
+      .finally(() => {
+        for (const w of words) PENDING.delete(w);
+        version++;
+        listeners.forEach((f) => f());
+        if (PENDING.size) need([...PENDING][0]);
+      });
+  }, 0);
+}
+
+// 送り仮名最後一個假名活用時，後面可能接的假名
+const INFLECT: Record<string, string> = {
+  う: "わいうえおっ", く: "かきくけこいっ", ぐ: "がぎぐげごい", す: "さしすせそ", つ: "たちつてとっ",
+  ぬ: "なにぬねのん", ぶ: "ばびぶべぼん", む: "まみむめもん", る: "らりるれろったてなまよさずん", い: "かくけさ",
+};
+
+/** 單一漢字＋後面的平假名：從訓讀推漢字的讀音（例：験＋す → ため）。有兩種以上可能就不猜。 */
+export function kunStem(kanji: string, tail: string): string | null {
+  const list = kunList[kanji];
+  if (!list || !tail) return null;
+  let best = -1;
+  let stems = new Set<string>();
+  for (const r of list.split("|")) {
+    const [stem, oku] = r.split(".");
+    if (!stem || !oku) continue;
+    let score = -1;
+    if (tail.startsWith(oku)) score = oku.length * 2 + 1;
+    else {
+      const head = oku.slice(0, -1);
+      const next = tail[head.length];
+      if (tail.startsWith(head) && next && (INFLECT[oku[oku.length - 1]] ?? "").includes(next)) score = head.length * 2;
+    }
+    if (score < 0) continue;
+    if (score > best) {
+      best = score;
+      stems = new Set([stem]);
+    } else if (score === best) stems.add(stem);
+  }
+  return stems.size === 1 ? [...stems][0] : null;
+}
+
+/**
+ * 沒有 AI 讀音時，在位置 i（漢字段開頭）試著用辭典或訓讀標振假名。
+ * pureOk：純漢字詞也可以標（確定是日文的片段）；否則只處理後面接平假名的詞。
+ */
+function fallbackAt(text: string, i: number, strict: boolean, pureOk: boolean): { parts: RubyPart[]; len: number } | null {
+  let j = i;
+  while (j < text.length && isKanji(text[j])) j++;
+  const run = text.slice(i, j);
+  let k = j;
+  while (k < text.length && /[ぁ-ゖ]/.test(text[k])) k++;
+  const tail = text.slice(j, k);
+  if (!tail && !pureOk) return null;
+  if (strict && [...run].some((c) => c !== "々" && !initials[c] && !EXTRA[c])) return null;
+  // 辭典：先試整個詞（含送り仮名，由長到短），再試漢字段本身
+  const cands: string[] = [];
+  for (let e = k; e > j; e--) cands.push(text.slice(i, e));
+  if (run.length >= 2 || !tail) cands.push(run);
+  for (const w of cands) {
+    const r = KNOWN.get(w);
+    if (r === undefined) {
+      need(w);
+      continue;
+    }
+    if (!r) continue;
+    const parts = furigana(w, r, "check");
+    if (parts.some((p) => p.r)) return { parts, len: w.length };
+  }
+  if (run.length === 1) {
+    const stem = kunStem(run, tail);
+    if (stem) return { parts: [{ t: run, r: stem }], len: 1 };
+  }
+  return null;
+}
+
+/** 一段日文（例句、形態變化、句子原文）沒有讀音或讀音對不上時，用辭典與訓讀逐詞補標。 */
+export function fallbackRuby(text: string): RubyPart[] {
+  return annotate(text, [], { all: true });
+}
+
+/**
+ * 在說明文字裡找出已知的日文詞並標上振假名。
+ * 含假名的詞（開ける）到處都標；純漢字的詞（約束）只在「」裡標，避免把中文誤當日文。
+ */
+export function annotate(text: string, terms: Term[], opts: { jaSpans?: boolean; all?: boolean; wholeQuote?: boolean } = {}): RubyPart[] {
+  // wholeQuote：純漢字詞只在「」裡剛好是整個引號內容時才標（舊的聊天回覆，避免「晚餐歌」裡的「歌」被當日文）
+  // all：整段都是日文（聊天回覆〖〗裡的片段），純漢字詞也標
+  // jaSpans：聊天回覆裡的日文句子常不加「」，含假名的連續日文片段（漢字＋假名）裡的純漢字詞也標
+  const inJa: boolean[] = [];
+  if (opts.jaSpans) {
+    const ja = /[ぁ-ゖァ-ヺー々〆ヶ㐀-鿿豈-﫿]/;
+    // 日文的「、」也算在同一段（「明日、学校に行きます」整段是日文）
+    for (const m of text.matchAll(/[ぁ-ゖァ-ヺー々〆ヶ㐀-鿿豈-﫿、]+/g)) {
+      const ok = /[ぁ-ゖァ-ヺ]/.test(m[0]);
+      for (let k = 0; k < m[0].length; k++) inJa[m.index! + k] = ok && ja.test(m[0][k]);
+    }
+  }
+  // 「入る（はいる）」這種括號讀音：拿來當讀音來源，標成振假名後把括號拿掉（不重複顯示讀音）
+  const inline: Term[] = [];
+  for (const m of text.matchAll(/[「『]([^「『」』（()）\n]+?)[」』]?[（(]([ぁ-ゖァ-ヺー]+)[）)]/g)) {
+    inline.push({ ja: m[1].trim(), reading: m[2] });
+  }
+  const list = [...terms, ...inline]
+    .filter((t) => t?.ja && t?.reading && [...t.ja].some(isKanji) && /^[ぁ-ゖァ-ヺー・\s]+$/.test(t.reading))
+    .sort((a, b) => b.ja.length - a.ja.length);
+  if (!list.length && !/[㐀-鿿豈-﫿]/.test(text)) return [{ t: text }];
+  const out: RubyPart[] = [];
+  let buf = "";
+  let quoteDepth = 0;
+  let i = 0;
+  /** 緊接在詞後面（或隔一個右引號）的括號假名讀音，和詞的讀音相同就略過。 */
+  const skipParen = (j: number, reading: string): { close: string; next: number } | null => {
+    let close = "";
+    if (text[j] === "」" || text[j] === "』") {
+      close = text[j];
+      j++;
+    }
+    const m = /^[（(]([ぁ-ゖァ-ヺー\s]+)[）)]/.exec(text.slice(j));
+    if (!m) return null;
+    const norm = (x: string) => toHiragana(x).replace(/\s/g, "");
+    return norm(m[1]) === norm(reading) ? { close, next: j + m[0].length } : null;
+  };
+  while (i < text.length) {
+    const ch = text[i];
+    const hit = list.find(
+      (t) =>
+        text.startsWith(t.ja, i) &&
+        (opts.all ||
+          hasKana(t.ja) ||
+          (opts.wholeQuote
+            ? /[「『]/.test(text[i - 1] ?? "") && /[」』（(]/.test(text[i + t.ja.length] ?? "")
+            : quoteDepth > 0) ||
+          (inJa[i] && inJa[i + t.ja.length - 1])),
+    );
+    if (hit) {
+      if (buf) out.push({ t: buf });
+      buf = "";
+      // 明確標成日文的片段（all）不必再用常用漢字表擋，例如「晩餐歌」的「餐」不是常用漢字
+      const parts = furigana(hit.ja, hit.reading, !opts.all);
+      out.push(...parts);
+      i += hit.ja.length;
+      const skip = parts.some((p) => p.r) ? skipParen(i, hit.reading) : null;
+      if (skip) {
+        if (skip.close) {
+          buf += skip.close;
+          if (quoteDepth > 0) quoteDepth--;
+        }
+        i = skip.next;
+      }
+      continue;
+    }
+    // AI 沒給這個詞的讀音：漢字段開頭試辭典與訓讀。後面接平假名的一定是日文；純漢字詞只在確定是日文的片段（all）標。
+    if (isKanji(ch) && !isKanji(text[i - 1] ?? "")) {
+      const fb = fallbackAt(text, i, !opts.all, !!opts.all);
+      if (fb) {
+        if (buf) out.push({ t: buf });
+        buf = "";
+        out.push(...fb.parts);
+        i += fb.len;
+        continue;
+      }
+    }
+    if (ch === "「" || ch === "『") quoteDepth++;
+    if ((ch === "」" || ch === "』") && quoteDepth > 0) quoteDepth--;
+    buf += ch;
+    i++;
+  }
+  if (buf) out.push({ t: buf });
+  return out;
+}

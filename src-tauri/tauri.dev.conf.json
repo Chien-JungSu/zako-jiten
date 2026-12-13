@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ZAKO辞典 (dev)",
+  "identifier": "tw.su.jpsmartdict",
+  "mainBinaryName": "zako-jiten-dev",
+  "app": {
+    "windows": [
+      {
+        "title": "ZAKO辞典 (dev)",
+        "width": 1100,
+        "height": 760,
+        "minWidth": 420,
+        "minHeight": 560,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required"
+      }
+    ]
+  },
+  "bundle": {
+    "shortDescription": "ZAKO辞典 (dev)"
+  }
+}

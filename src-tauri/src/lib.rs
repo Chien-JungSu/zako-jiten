@@ -1,0 +1,544 @@
+mod ai;
+mod accent;
+mod debuglog;
+mod errmsg;
+mod cleanup;
+mod cli;
+mod engine;
+mod secrets;
+mod store;
+mod tts;
+mod websearch;
+
+use ai::{ChatRequest, Provider};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::sync::Mutex;
+use store::{Entry, Store};
+use tauri::{Emitter, Manager, State};
+
+struct AppState {
+    store: Mutex<Store>,
+    tasks: Mutex<HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
+}
+
+type R<T> = Result<T, String>;
+
+fn e<E: std::fmt::Display>(err: E) -> String {
+    err.to_string()
+}
+
+// ---------- API key ----------
+
+#[tauri::command]
+fn api_key_set(provider: Provider, key: String) -> R<()> {
+    secrets::set(provider.key_name(), &key)
+}
+
+#[tauri::command]
+fn api_key_status() -> R<HashMap<String, bool>> {
+    let mut m = HashMap::new();
+    for p in [Provider::Anthropic, Provider::Openai, Provider::Gemini, Provider::Deepseek] {
+        m.insert(p.key_name().to_string(), secrets::get(p.key_name())?.is_some());
+    }
+    Ok(m)
+}
+
+#[tauri::command]
+fn api_key_delete(provider: Provider) -> R<()> {
+    secrets::delete(provider.key_name())
+}
+
+/// 外接搜尋（Tavily）的 API key，同樣存在 Windows 認證管理員。
+#[tauri::command]
+fn search_key_set(key: String) -> R<()> {
+    secrets::set("tavily", &key)
+}
+
+#[tauri::command]
+fn search_key_status() -> R<bool> {
+    Ok(secrets::get("tavily")?.is_some())
+}
+
+#[tauri::command]
+fn search_key_delete() -> R<()> {
+    secrets::delete("tavily")
+}
+
+fn key_for(p: Provider) -> R<String> {
+    secrets::get(p.key_name())?.ok_or_else(|| "尚未設定這個供應商的 API key，請到「設定」填入。".into())
+}
+
+#[tauri::command]
+async fn ai_list_models(app: tauri::AppHandle, provider: Provider) -> R<Vec<String>> {
+    if provider == Provider::AgyCli {
+        return Ok(cli::agy_models(&cli_work_dir(&app)).await);
+    }
+    if provider.is_cli() {
+        return Ok(cli::models(provider));
+    }
+    let key = key_for(provider)?;
+    ai::list_models(provider, &key).await.map_err(|e| errmsg::explain(provider, "", &e))
+}
+
+// ---------- AI 串流 ----------
+
+#[derive(Clone, Serialize)]
+struct Delta {
+    id: String,
+    text: String,
+}
+
+#[derive(Clone, Serialize)]
+struct UsageEvent {
+    id: String,
+    usage: ai::Usage,
+}
+
+#[derive(Clone, Serialize)]
+struct Done {
+    id: String,
+    text: String,
+    error: Option<String>,
+}
+
+/// 開始一次串流生成；文字以 `ai-delta` 事件逐段送到前端，結束送 `ai-done`。
+#[tauri::command]
+fn ai_stream(app: tauri::AppHandle, state: State<AppState>, id: String, req: ChatRequest) -> R<()> {
+    let key = if req.provider.is_cli() { String::new() } else { key_for(req.provider)? };
+    let work = cli_work_dir(&app);
+    let app2 = app.clone();
+    let id2 = id.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        let search_key = if req.search { secrets::get("tavily").ok().flatten() } else { None };
+        let (req_provider, req_model) = (req.provider, req.model.clone());
+        let (req_label, req_max) = (req.label.clone().unwrap_or_else(|| "-".into()), req.max_tokens);
+        let on_event = |ev: ai::Event| match ev {
+            ai::Event::Text(t) => {
+                let _ = app2.emit("ai-delta", Delta { id: id2.clone(), text: t.to_string() });
+            }
+            ai::Event::Search(q) => {
+                debuglog::log(&format!("search[{:?} {}] {q}", req_provider, req_model));
+                let _ = app2.emit("ai-search", Delta { id: id2.clone(), text: q.to_string() });
+            }
+            ai::Event::Usage(u) => {
+                // 只記數字，不記內容；前端用來統計各功能的平均用量、提示截斷
+                debuglog::log(&format!(
+                    "usage[{} {:?} {}] in={} out={} think={} max={}{}",
+                    req_label, req_provider, req_model, u.input, u.output, u.thinking, req_max,
+                    if u.truncated { " 截斷" } else { "" }
+                ));
+                let _ = app2.emit("ai-usage", UsageEvent { id: id2.clone(), usage: u });
+            }
+        };
+        let result = if req.provider.is_cli() {
+            cli::stream(&req, &work, on_event).await
+        } else {
+            ai::stream_chat(&req, &key, search_key, on_event).await
+        };
+        let done = match result {
+            Ok(text) => Done { id: id2.clone(), text, error: None },
+            Err(err) => {
+                // CLI 的錯誤在 cli.rs 已轉成中文；API 的在這裡轉
+                let msg = if req_provider.is_cli() { err } else { errmsg::explain(req_provider, &req_model, &err) };
+                debuglog::log(&format!("error[{} {:?} {}] {}", req_label, req_provider, req_model, msg.replace('\n', " ")));
+                Done { id: id2.clone(), text: String::new(), error: Some(msg) }
+            }
+        };
+        let _ = app2.emit("ai-done", done);
+        if let Some(st) = app2.try_state::<AppState>() {
+            st.tasks.lock().unwrap().remove(&id2);
+        }
+    });
+    state.tasks.lock().unwrap().insert(id, handle);
+    Ok(())
+}
+
+/// 本機 CLI 執行時的工作資料夾（空資料夾，避免 CLI 讀到其他專案的設定）。
+fn cli_work_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
+    app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir()).join("cli-work")
+}
+
+/// 設定頁「快速安裝」：開 PowerShell 視窗執行該 CLI 的官方安裝指令（前端先請使用者確認）。
+#[tauri::command]
+fn ai_cli_install(provider: Provider) -> R<()> {
+    cli::open_installer(provider)
+}
+
+/// 設定頁：各本機 CLI 是否找得到、版本。
+#[tauri::command]
+async fn ai_cli_status(app: tauri::AppHandle) -> R<Vec<cli::CliStatus>> {
+    let work = cli_work_dir(&app);
+    let _ = std::fs::create_dir_all(&work);
+    Ok(cli::status(&work).await)
+}
+
+// ---------- 清除（測試用） ----------
+
+/// 依選項清除資料（設定頁「資料」）。朗讀音檔在 app cache，這裡處理。
+#[tauri::command]
+fn data_clear(app: tauri::AppHandle, state: State<AppState>, options: store::ClearOptions) -> R<store::Cleared> {
+    let mut r = state.store.lock().unwrap().clear(&options).map_err(e)?;
+    if options.audio {
+        if let Ok(dir) = app.path().app_cache_dir() {
+            let tts = dir.join("tts");
+            r.audio_files = count_files(&tts);
+            if tts.exists() {
+                std::fs::remove_dir_all(&tts).map_err(e)?;
+            }
+        }
+    }
+    Ok(r)
+}
+
+/// 設定頁「資料」：各清除項目佔用的空間。
+#[tauri::command]
+fn data_sizes(app: tauri::AppHandle, state: State<AppState>) -> R<store::DataSizes> {
+    let mut s = state.store.lock().unwrap().sizes().map_err(e)?;
+    if let Ok(dir) = app.path().app_cache_dir() {
+        let (bytes, count) = dir_size(&dir.join("tts"));
+        s.audio = store::DataSize { bytes, count };
+    }
+    // 資料庫所在磁碟的可用空間
+    if let Ok(dir) = app.path().app_data_dir() {
+        s.free = fs4::available_space(&dir).ok();
+    }
+    Ok(s)
+}
+
+/// 資料夾內所有檔案的總大小與檔案數。
+fn dir_size(dir: &std::path::Path) -> (u64, u64) {
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten().fold((0, 0), |(b, n), f| {
+                let p = f.path();
+                if p.is_dir() {
+                    let (b2, n2) = dir_size(&p);
+                    (b + b2, n + n2)
+                } else {
+                    (b + f.metadata().map(|m| m.len()).unwrap_or(0), n + 1)
+                }
+            })
+        })
+        .unwrap_or((0, 0))
+}
+
+fn count_files(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|f| if f.path().is_dir() { count_files(&f.path()) } else { 1 })
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+// ---------- 對話 ----------
+
+#[tauri::command]
+fn chat_list(state: State<AppState>) -> R<Vec<store::Chat>> {
+    state.store.lock().unwrap().chat_list().map_err(e)
+}
+
+#[tauri::command]
+fn chat_get(state: State<AppState>, id: i64) -> R<Option<store::Chat>> {
+    state.store.lock().unwrap().chat_get(id).map_err(e)
+}
+
+#[tauri::command]
+fn chat_for_entry(state: State<AppState>, entry_id: i64) -> R<Option<store::Chat>> {
+    state.store.lock().unwrap().chat_for_entry(entry_id).map_err(e)
+}
+
+#[tauri::command]
+fn chat_save(state: State<AppState>, chat: store::Chat) -> R<i64> {
+    state.store.lock().unwrap().chat_save(&chat).map_err(e)
+}
+
+#[tauri::command]
+fn chat_delete(state: State<AppState>, id: i64) -> R<()> {
+    state.store.lock().unwrap().chat_delete(id).map_err(e)
+}
+
+#[tauri::command]
+fn grammar_toggle(state: State<AppState>, item: store::Grammar) -> R<bool> {
+    state.store.lock().unwrap().grammar_toggle(&item).map_err(e)
+}
+
+#[tauri::command]
+fn grammar_saved(state: State<AppState>, patterns: Vec<String>) -> R<Vec<bool>> {
+    state.store.lock().unwrap().grammar_saved(&patterns).map_err(e)
+}
+
+#[tauri::command]
+fn grammar_list(state: State<AppState>) -> R<Vec<store::Grammar>> {
+    state.store.lock().unwrap().grammar_list().map_err(e)
+}
+
+#[tauri::command]
+fn grammar_delete(state: State<AppState>, id: i64) -> R<()> {
+    state.store.lock().unwrap().grammar_delete(id).map_err(e)
+}
+
+#[tauri::command]
+fn ai_cancel(state: State<AppState>, id: String) {
+    if let Some(h) = state.tasks.lock().unwrap().remove(&id) {
+        h.abort();
+    }
+}
+
+// ---------- 詞條 ----------
+
+#[tauri::command]
+fn entry_find(state: State<AppState>, query: String) -> R<Option<Entry>> {
+    state.store.lock().unwrap().find(&query).map_err(e)
+}
+
+#[tauri::command]
+fn entry_get(state: State<AppState>, id: i64) -> R<Option<Entry>> {
+    state.store.lock().unwrap().get(id).map_err(e)
+}
+
+#[tauri::command]
+fn entry_save_core(
+    state: State<AppState>,
+    key: String,
+    kind: String,
+    title: String,
+    summary: String,
+    core: serde_json::Value,
+    aliases: Vec<String>,
+) -> R<Entry> {
+    state
+        .store
+        .lock()
+        .unwrap()
+        .save_core(&key, &kind, &title, &summary, &core, &aliases)
+        .map_err(e)
+}
+
+#[tauri::command]
+fn entry_save_detail(state: State<AppState>, id: i64, detail: String) -> R<()> {
+    state.store.lock().unwrap().save_detail(id, &detail).map_err(e)
+}
+
+#[tauri::command]
+fn entry_touch(state: State<AppState>, id: i64) -> R<()> {
+    state.store.lock().unwrap().touch(id).map_err(e)
+}
+
+#[tauri::command]
+fn entry_toggle_favorite(state: State<AppState>, id: i64) -> R<bool> {
+    state.store.lock().unwrap().toggle_favorite(id).map_err(e)
+}
+
+#[tauri::command]
+fn entry_delete(state: State<AppState>, id: i64) -> R<()> {
+    state.store.lock().unwrap().delete(id).map_err(e)
+}
+
+/// 重音辭典（Kanjium）：查得到就回傳重音核位置，查不到回傳 null。
+#[tauri::command]
+fn accent_lookup(word: String, reading: String, pos: Option<String>) -> Option<i32> {
+    accent::lookup(&word, &reading, pos.as_deref().unwrap_or(""))
+}
+
+/// 問題回報用的診斷資訊：作業系統、架構與版本（不含任何個人資料）。
+#[derive(Serialize)]
+struct SysInfo {
+    os: String,
+    arch: String,
+    os_version: String,
+}
+
+#[tauri::command]
+fn sys_info() -> SysInfo {
+    let mut os_version = String::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(o) = std::process::Command::new("cmd").args(["/c", "ver"]).creation_flags(CREATE_NO_WINDOW).output() {
+            os_version = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        }
+    }
+    SysInfo { os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into(), os_version }
+}
+
+/// 除錯記錄的最後幾行（已遮罩 key、email、使用者資料夾名稱），給使用者自行附在回報裡。
+#[tauri::command]
+fn debug_log_tail(lines: Option<usize>) -> String {
+    debuglog::tail_masked(lines.unwrap_or(200))
+}
+
+/// 用檔案總管打開除錯記錄（debug.log）所在的資料夾。
+#[tauri::command]
+fn debug_log_open() -> R<String> {
+    let dir = debuglog::dir().ok_or("沒有記錄資料夾")?;
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+    }
+    Ok(dir.display().to_string())
+}
+
+/// 內建辭典裡讀音唯一的詞（振假名備援：AI 沒給讀音時用）。
+#[tauri::command]
+fn dict_readings(words: Vec<String>) -> std::collections::HashMap<String, String> {
+    words
+        .into_iter()
+        .take(500)
+        .filter_map(|w| accent::unique_reading(&w).map(|r| (w, r)))
+        .collect()
+}
+
+/// 內建辭典（Kanjium）裡有沒有這個日文詞。
+#[tauri::command]
+fn dict_has_word(word: String) -> bool {
+    accent::has_word(&word)
+}
+
+/// 從「紀錄」刪除；收藏過的只移出紀錄。回傳是否真的刪除。
+#[tauri::command]
+fn entry_history_remove(state: State<AppState>, id: i64) -> R<bool> {
+    state.store.lock().unwrap().remove_from_history(id).map_err(e)
+}
+
+#[tauri::command]
+fn entry_list(state: State<AppState>, favorites: bool, limit: i64) -> R<Vec<Entry>> {
+    state.store.lock().unwrap().list(favorites, limit).map_err(e)
+}
+
+#[tauri::command]
+fn kv_get(state: State<AppState>, key: String) -> R<Option<String>> {
+    state.store.lock().unwrap().kv_get(&key).map_err(e)
+}
+
+#[tauri::command]
+fn kv_set(state: State<AppState>, key: String, value: String) -> R<()> {
+    state.store.lock().unwrap().kv_set(&key, &value).map_err(e)
+}
+
+// ---------- 朗讀 ----------
+
+#[tauri::command]
+async fn tts_version(base: String) -> Option<String> {
+    tts::version(&base).await
+}
+
+#[tauri::command]
+async fn tts_accent(base: String, speaker: u32, kana: String) -> Option<u32> {
+    tts::estimate_accent(&base, speaker, &kana).await
+}
+
+#[tauri::command]
+async fn tts_speak(
+    app: tauri::AppHandle,
+    base: String,
+    speaker: u32,
+    kana: String,
+    accent: Option<u32>,
+) -> R<String> {
+    let dir = app.path().app_cache_dir().map_err(e)?;
+    tts::speak(&base, &dir, speaker, &kana, accent).await
+}
+
+// ---------- VOICEVOX 引擎 ----------
+
+#[tauri::command]
+async fn voicevox_status(app: tauri::AppHandle) -> engine::Status {
+    engine::status(&app).await
+}
+
+#[tauri::command]
+async fn voicevox_install_info(app: tauri::AppHandle) -> engine::InstallInfo {
+    engine::install_info(&app).await
+}
+
+#[tauri::command]
+async fn voicevox_uninstall(app: tauri::AppHandle) -> R<()> {
+    tauri::async_runtime::spawn_blocking(move || engine::uninstall(&app)).await.map_err(e)?
+}
+
+#[tauri::command]
+async fn voicevox_ensure(app: tauri::AppHandle, auto_download: bool) -> R<engine::Status> {
+    engine::ensure(&app, auto_download).await
+}
+
+/// 解除安裝程式呼叫：`--uninstall-cleanup <identifier>`。
+pub fn uninstall_cleanup(identifier: &str) {
+    cleanup::run(identifier);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            secrets::init(&app.config().identifier);
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            debuglog::init(app.path().app_log_dir().unwrap_or_else(|_| dir.join("logs")));
+            let store = Store::open(&dir.join("dictionary.db"))?;
+            app.manage(AppState { store: Mutex::new(store), tasks: Mutex::new(HashMap::new()) });
+            app.manage(engine::EngineState::default());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            api_key_set,
+            api_key_status,
+            api_key_delete,
+            ai_list_models,
+            ai_cli_status,
+            ai_cli_install,
+            ai_stream,
+            ai_cancel,
+            data_clear,
+            data_sizes,
+            chat_list,
+            chat_get,
+            chat_for_entry,
+            chat_save,
+            chat_delete,
+            search_key_set,
+            search_key_status,
+            search_key_delete,
+            entry_find,
+            entry_get,
+            entry_save_core,
+            entry_save_detail,
+            entry_touch,
+            entry_toggle_favorite,
+            entry_delete,
+            entry_list,
+            entry_history_remove,
+            accent_lookup,
+            dict_has_word,
+            dict_readings,
+            debug_log_open,
+            debug_log_tail,
+            sys_info,
+            grammar_toggle,
+            grammar_saved,
+            grammar_list,
+            grammar_delete,
+            kv_get,
+            kv_set,
+            tts_version,
+            tts_speak,
+            tts_accent,
+            voicevox_status,
+            voicevox_ensure,
+            voicevox_install_info,
+            voicevox_uninstall,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // 關 App 時一起關掉本 App 啟動的引擎
+            if let tauri::RunEvent::Exit = event {
+                engine::stop(app);
+            }
+        });
+}

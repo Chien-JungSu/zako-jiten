@@ -1,0 +1,469 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { api, Chat, ChatMessage, parseJson, streamAI } from "../lib/api";
+import { getSettings, saveSettings, tokenLimit, useSettings } from "../lib/settings";
+import { providerName } from "../lib/api";
+import { Dropdown } from "./Dropdown";
+import { ASSISTANT_SYSTEM, JA_VERSION_SYSTEM, SEARCH_RULES } from "../lib/prompts";
+import { chatSpeechText, speakAll, stopSpeaking } from "../lib/tts";
+import { Icon } from "./Icons";
+import { Dots, Markdown, splitTerms, stripJaMarks } from "./Markdown";
+import { Zako } from "./Zako";
+
+/** 日文版產生中的工作與失敗紀錄，key＝「對話 id:訊息序號」。 */
+type JaDone = { chatId: number | null; index: number; content: string; ja: ChatMessage["ja"] };
+const JA_JOBS = new Map<string, Promise<ChatMessage["ja"]>>();
+const JA_FAILED = new Set<string>();
+const JA_LISTENERS = new Set<(d: JaDone) => void>();
+import { Info } from "./Info";
+
+/** 對話空白時的詢問範例：整齊的直排清單，點了填進輸入框（不送出）；說明收在 i 圖示裡。 */
+export function AskSamples({ samples, onPick, info }: { samples: string[]; onPick: (q: string) => void; info: React.ReactNode }) {
+  return (
+    <div className="ask-samples">
+      <div className="ask-samples-head">
+        試試這樣問
+        <Info>{info}</Info>
+      </div>
+      <ul>
+        {samples.map((q) => (
+          <li key={q}>
+            <button type="button" className="ask-sample" onClick={() => onPick(q)}>
+              <Icon name="chat" size={15} />
+              <span>{q}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** 打到一半的問題存在 localStorage（不是對話內容，切換分頁或返回首頁都不會清掉）。 */
+const draftKey = (k: string) => `draft:${k}`;
+
+/** 輸入框：高度隨內容長高，預設和送出鈕同高、提示文字垂直置中。 */
+export function Composer({
+  value,
+  onChange,
+  onSend,
+  onStop,
+  streaming,
+  placeholder = "輸入問題，Enter 送出，Shift+Enter 換行",
+  tools,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  onSend: () => void;
+  onStop: () => void;
+  streaming: boolean;
+  placeholder?: string;
+  /** 放在輸入框下方工具列、送出鈕左邊的工具（模型選單） */
+  tools?: React.ReactNode;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const t = ref.current;
+    if (!t) return;
+    t.style.height = "auto";
+    t.style.height = `${Math.min(t.scrollHeight, 160)}px`;
+  }, [value]);
+  return (
+    <form
+      className="chat-input"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSend();
+      }}
+    >
+      <div className="composer-box">
+      <textarea
+        ref={ref}
+        rows={1}
+        value={value}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            onSend();
+          }
+        }}
+      />
+      <div className="composer-bar">
+        <div className="composer-tools">{tools}</div>
+        {streaming ? (
+          <button type="button" className="btn send-btn" onClick={onStop} title="停止" aria-label="停止">
+            <Icon name="stop" size={16} />
+          </button>
+        ) : (
+          <button className="btn primary send-btn" disabled={!value.trim()} title="送出（Enter）" aria-label="送出">
+            <Icon name="send" size={17} />
+          </button>
+        )}
+      </div>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * 一段對話：讀取、逐 token 顯示回覆、每回合存回本機資料庫。
+ * chatId 為 null 時是新對話，第一次送出後才建立並回報 id。
+ */
+export function ChatView({
+  chatId,
+  entryId = null,
+  context = null,
+  getContext,
+  title,
+  draftId,
+  onSaved,
+  empty,
+  compact = false,
+  onManageModels,
+  prefill,
+}: {
+  chatId: number | null;
+  entryId?: number | null;
+  context?: string | null;
+  /** 每次送出前重新取得背景（詞條的詳細內容可能剛生成完） */
+  getContext?: () => Promise<string | null>;
+  /** 新對話的標題；沒給就用第一個問題 */
+  title?: string;
+  draftId: string;
+  onSaved?: (id: number) => void;
+  empty?: React.ReactNode;
+  /** 窄的浮動視窗：輸入提示改短，避免換行撐高輸入框 */
+  compact?: boolean;
+  /** 模型選單底部「到設定新增模型」 */
+  onManageModels?: () => void;
+  /** 要填進輸入框的詢問範例（n 每次不同；只填入、不送出） */
+  prefill?: { text: string; n: number } | null;
+}) {
+  const [chat, setChat] = useState<Chat | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [draft, setDraft] = useState(() => localStorage.getItem(draftKey(draftId)) ?? "");
+  const [streaming, setStreaming] = useState<string | null>(null);
+  const [searching, setSearching] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const bottom = useRef<HTMLDivElement>(null);
+  const ctl = useRef<AbortController | null>(null);
+  const idRef = useRef<number | null>(chatId);
+
+  useEffect(() => {
+    idRef.current = chatId;
+    setError(null);
+    if (chatId == null) {
+      setChat(null);
+      setMessages([]);
+      return;
+    }
+    if (chat?.id === chatId) return;
+    api.chatGet(chatId).then((c) => {
+      setChat(c);
+      setMessages(c?.messages ?? []);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatId]);
+
+  useEffect(() => {
+    setDraft(localStorage.getItem(draftKey(draftId)) ?? "");
+  }, [draftId]);
+  useEffect(() => {
+    if (draft) localStorage.setItem(draftKey(draftId), draft);
+    else localStorage.removeItem(draftKey(draftId));
+  }, [draft, draftId]);
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: "end" });
+  }, [messages.length, streaming]);
+  useEffect(() => () => ctl.current?.abort(), []);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!prefill?.text) return;
+    setDraft(prefill.text);
+    // 等輸入框長好高度再聚焦，游標放在最後
+    requestAnimationFrame(() => {
+      const t = root.current?.querySelector("textarea");
+      if (t) {
+        t.focus();
+        t.setSelectionRange(t.value.length, t.value.length);
+      }
+    });
+  }, [prefill?.n]);
+
+  const baseCtx = context ?? chat?.context ?? null;
+
+  const save = async (msgs: ChatMessage[], ctx: string | null) => {
+    const first = msgs.find((m) => m.role === "user")?.content ?? "新對話";
+    const t = chat?.title || title || (first.length > 24 ? `${first.slice(0, 24)}…` : first);
+    const id = await api.chatSave({
+      id: idRef.current ?? 0,
+      title: t,
+      context: ctx,
+      entry_id: chat?.entry_id ?? entryId,
+      messages: msgs,
+    });
+    if (idRef.current !== id) {
+      idRef.current = id;
+      setChat({ id, title: t, context: ctx, entry_id: chat?.entry_id ?? entryId, messages: msgs, created_at: Date.now(), updated_at: Date.now() });
+    }
+    onSaved?.(id);
+  };
+
+  // ---- 回覆的日文版：朗讀與「日本語／中文」切換 ----
+  const msgsRef = useRef(messages);
+  msgsRef.current = messages;
+  // 設定 › ZAKO先生 › 日文版與朗讀：關閉時不產生、不顯示按鈕
+  const jaOn = useSettings().zakoJa;
+  const ctxRef = useRef<string | null>(baseCtx);
+  // 日文版的產生工作放在模組層級（JA_JOBS）：新對話第一次存檔後畫面會換成新的元件，
+  // 這樣新元件也看得到「準備中」並收到結果。
+  const [, rerender] = useState(0);
+  useEffect(() => {
+    const f = (d: JaDone) => {
+      if (d.chatId === idRef.current && d.ja && msgsRef.current[d.index]?.content === d.content && !msgsRef.current[d.index]?.ja) {
+        const next = msgsRef.current.map((m, k) => (k === d.index ? { ...m, ja: d.ja } : m));
+        msgsRef.current = next;
+        setMessages(next);
+      }
+      rerender((n) => n + 1);
+    };
+    JA_LISTENERS.add(f);
+    return () => void JA_LISTENERS.delete(f);
+  }, []);
+  const [showJa, setShowJa] = useState<number[]>([]);
+  const [playing, setPlaying] = useState<number | null>(null);
+  useEffect(() => {
+    setShowJa([]);
+    setPlaying(null);
+  }, [chatId]);
+  useEffect(() => () => stopSpeaking(), []);
+  const jaKey = (i: number) => `${idRef.current ?? "new"}:${i}`;
+  const jaPending = (i: number) => JA_JOBS.has(jaKey(i));
+  const jaFailed = (i: number) => JA_FAILED.has(jaKey(i));
+
+  /** 產生（或取出已存的）第 i 則回覆的日文版，存回這段對話。 */
+  const makeJa = (i: number, list?: ChatMessage[]): Promise<ChatMessage["ja"]> => {
+    const src = (list ?? msgsRef.current)[i];
+    if (!src || src.role !== "assistant") return Promise.resolve(null);
+    if (src.ja) return Promise.resolve(src.ja);
+    const owner = idRef.current;
+    const key = jaKey(i);
+    const running = JA_JOBS.get(key);
+    if (running) return running;
+    JA_FAILED.delete(key);
+    const job = (async () => {
+      let ja: ChatMessage["ja"] = null;
+      try {
+        const body = stripJaMarks(splitTerms(src.content).body);
+        const out = await streamAI({
+          prefer: getSettings().chatModel,
+          system: JA_VERSION_SYSTEM,
+          json: true,
+          maxTokens: tokenLimit("ja"),
+          label: "ja",
+          messages: [{ role: "user", content: body }],
+        });
+        const v = parseJson<any>(out);
+        ja = {
+          text: String(v.ja ?? "").trim(),
+          speech: (Array.isArray(v.speech) ? v.speech : []).map((x: unknown) => String(x ?? "").trim()).filter(Boolean),
+          terms: (Array.isArray(v.terms) ? v.terms : []).filter((t: any) => t && typeof t.ja === "string" && typeof t.reading === "string"),
+        };
+        if (!ja.text) throw new Error("沒有產生日文版");
+        // 從資料庫讀最新的對話再寫回，內容變了就不寫（之後按朗讀會再產生）
+        if (owner) {
+          const cur = await api.chatGet(owner);
+          const msgs = (cur?.messages ?? []) as ChatMessage[];
+          if (cur && msgs[i]?.content === src.content) {
+            await api.chatSave({ ...cur, messages: msgs.map((m, k) => (k === i ? { ...m, ja } : m)) });
+          }
+        }
+        return ja;
+      } catch {
+        JA_FAILED.add(key);
+        ja = null;
+        return null;
+      } finally {
+        JA_JOBS.delete(key);
+        JA_LISTENERS.forEach((f) => f({ chatId: owner, index: i, content: src.content, ja }));
+      }
+    })();
+    JA_JOBS.set(key, job);
+    rerender((n) => n + 1);
+    return job;
+  };
+
+  const toggleSpeak = async (i: number) => {
+    if (playing === i) {
+      stopSpeaking();
+      setPlaying(null);
+      return;
+    }
+    stopSpeaking();
+    setPlaying(i);
+    const ja = await makeJa(i);
+    if (!ja?.speech.length) {
+      setPlaying((p) => (p === i ? null : p));
+      return;
+    }
+    speakAll(ja.speech.map(chatSpeechText), () => setPlaying((p) => (p === i ? null : p)));
+  };
+
+  const toggleJa = (i: number) => {
+    if (showJa.includes(i)) setShowJa((s) => s.filter((x) => x !== i));
+    else {
+      setShowJa((s) => [...s, i]);
+      makeJa(i);
+    }
+  };
+
+  const bubbleBody = (m: ChatMessage, i: number) => {
+    const ja = showJa.includes(i);
+    // 日文版還在準備時，朗讀與日本語切換都先不能按
+    const wait = jaPending(i);
+    return (
+      <>
+        {jaOn && ja && m.ja ? <Markdown text={m.ja.text} jaTerms={m.ja.terms} /> : jaOn && ja && wait ? <Dots /> : <Markdown text={m.content} />}
+        {jaOn && <div className="msg-actions">
+          <button className={`msg-act${playing === i ? " on" : ""}`} onClick={() => toggleSpeak(i)} disabled={wait} title={wait ? "日文版準備中" : "用日文朗讀這則回覆"}>
+            <Icon name={playing === i ? "stop" : "volume"} size={14} /> {playing === i ? "停止" : "朗讀"}
+          </button>
+          <button className={`msg-act${ja ? " on" : ""}`} onClick={() => toggleJa(i)} disabled={wait} title={wait ? "日文版準備中" : ja ? "切回中文" : "切換成日文版"}>
+            <Icon name="globe" size={14} /> {ja ? "中文" : "日本語"}
+          </button>
+          {wait && <span className="muted small ja-wait"><span className="spin-dot" aria-hidden />日文版準備中…</span>}
+          {jaFailed(i) && !wait && <span className="muted small">日文版產生失敗，再按一次重試</span>}
+        </div>}
+      </>
+    );
+  };
+
+  const send = async () => {
+    const q = draft.trim();
+    if (!q || streaming !== null) return;
+    const msgs: ChatMessage[] = [...messages, { role: "user", content: q }];
+    setMessages(msgs);
+    setDraft("");
+    setError(null);
+    setStreaming("");
+    const c = new AbortController();
+    ctl.current = c;
+    let acc = "";
+    let final = msgs;
+    let complete = false;
+    let ctx = baseCtx;
+    try {
+      if (getContext) ctx = (await getContext().catch(() => null)) ?? baseCtx;
+      ctxRef.current = ctx;
+      const search = getSettings().webSearch;
+      const base = search ? `${ASSISTANT_SYSTEM}\n\n${SEARCH_RULES}` : ASSISTANT_SYSTEM;
+      const system = ctx ? `${base}\n\n使用者正在看下面這個詞條，問題多半和它有關，回答時以這些內容為準：\n${ctx}` : base;
+      await streamAI({
+        prefer: getSettings().chatModel,
+        system,
+        messages: msgs.map((m) => ({ role: m.role, content: m.content })),
+        maxTokens: tokenLimit("chat"),
+        label: "chat",
+        search,
+        onSearch: (s) => setSearching(s || "相關資料"),
+        signal: c.signal,
+        onDelta: (d) => {
+          acc += d;
+          setSearching(null);
+          setStreaming(acc);
+        },
+      });
+      final = [...msgs, { role: "assistant", content: acc }];
+      complete = !!acc.trim();
+    } catch (e: any) {
+      if (acc) final = [...msgs, { role: "assistant", content: acc + "\n\n（回覆中斷）" }];
+      if (e?.name !== "AbortError") setError(String(e?.message ?? e));
+    } finally {
+      setMessages(final);
+      setStreaming(null);
+      setSearching(null);
+      msgsRef.current = final;
+      // 存好之後在背景產生日文版（朗讀與切換用），失敗不影響對話
+      save(final, ctx)
+        .then(() => {
+          if (complete && getSettings().zakoJa) makeJa(final.length - 1, final);
+        })
+        .catch(() => {});
+    }
+  };
+
+  return (
+    <div className="chat-view" ref={root}>
+      <div className="chat">
+        {!messages.length && streaming === null && empty}
+        {messages.map((m, i) =>
+          m.role === "assistant" && !compact ? (
+            <div key={i} className="msg-row">
+              <Zako size={34} still />
+              <div className="bubble assistant">{bubbleBody(m, i)}</div>
+            </div>
+          ) : (
+            <div key={i} className={`bubble ${m.role}`}>
+              {m.role === "assistant" ? bubbleBody(m, i) : m.content}
+            </div>
+          ),
+        )}
+        {streaming !== null && (
+          <div className={compact ? "" : "msg-row"}>
+            {!compact && <Zako size={34} />}
+            <div className="bubble assistant">
+              {streaming ? <Markdown text={streaming} /> : null}
+              {searching && <div className="search-status"><Icon name="search" size={14} /> 正在網路搜尋：{searching}</div>}
+              <Dots />
+            </div>
+          </div>
+        )}
+        {error && <div className="error-box"><span>{error}</span></div>}
+        <div ref={bottom} />
+      </div>
+      <Composer
+        value={draft}
+        onChange={setDraft}
+        onSend={send}
+        onStop={() => ctl.current?.abort()}
+        streaming={streaming !== null}
+        placeholder={compact ? "輸入問題，Enter 送出" : undefined}
+        tools={<ModelPicker compact={compact} onManage={onManageModels} />}
+      />
+    </div>
+  );
+}
+
+/** 輸入框裡的模型選單：從「使用順序」挑這次聊天優先用的模型，其餘照順序備援。 */
+function ModelPicker({ compact, onManage }: { compact?: boolean; onManage?: () => void }) {
+  const s = useSettings();
+  const chain = s.chain.filter((m) => m.model.trim());
+  if (!chain.length) {
+    return onManage ? (
+      <button type="button" className="link-btn small" onClick={onManage}>設定模型</button>
+    ) : null;
+  }
+  const key = (m: { provider: string; model: string }) => `${m.provider}|${m.model}`;
+  const cur = s.chatModel && chain.some((m) => key(m) === key(s.chatModel!)) ? s.chatModel : chain[0];
+  return (
+    <Dropdown
+      className={`model-dd${compact ? " compact" : ""}`}
+      up
+      title="選擇模型（失敗時照設定的使用順序改用下一個）"
+      value={key(cur)}
+      options={chain.map((m) => ({ value: key(m), label: m.model, hint: providerName(m.provider) }))}
+      onChange={(v) => {
+        const m = chain.find((x) => key(x) === v);
+        if (m) saveSettings({ chatModel: m });
+      }}
+      footer={
+        onManage && (
+          <button type="button" className="btn ghost small" onClick={onManage}>
+            <Icon name="settings" size={14} /> 管理模型與使用順序
+          </button>
+        )
+      }
+    />
+  );
+}
