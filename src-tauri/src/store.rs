@@ -52,6 +52,9 @@ pub struct Chat {
     pub entry_id: Option<i64>,
     #[serde(default = "empty_array")]
     pub messages: serde_json::Value,
+    /// 釘選的對話固定排在清單最上方（只用 chat_pin 改，存檔不動）
+    #[serde(default)]
+    pub pinned: bool,
     #[serde(default)]
     pub created_at: i64,
     #[serde(default)]
@@ -218,6 +221,7 @@ impl Store {
         let _ = conn.execute("ALTER TABLE grammar ADD COLUMN jlpt TEXT NOT NULL DEFAULT ''", []);
         // 0＝已從「紀錄」移除，但因為收藏在生字本或文法而保留資料
         let _ = conn.execute("ALTER TABLE entries ADD COLUMN in_history INTEGER NOT NULL DEFAULT 1", []);
+        let _ = conn.execute("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0", []);
         Ok(Self { conn })
     }
 
@@ -435,13 +439,14 @@ impl Store {
             messages: serde_json::from_str(&m).unwrap_or_else(|_| empty_array()),
             created_at: r.get(5)?,
             updated_at: r.get(6)?,
+            pinned: r.get::<_, i64>(7)? != 0,
         })
     }
 
     /// 對話清單（新到舊）。清單不帶訊息內容。
     pub fn chat_list(&self) -> rusqlite::Result<Vec<Chat>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, context, entry_id, '[]', created_at, updated_at FROM chats ORDER BY updated_at DESC",
+            "SELECT id, title, context, entry_id, '[]', created_at, updated_at, pinned FROM chats ORDER BY pinned DESC, updated_at DESC",
         )?;
         let rows = stmt.query_map([], Self::chat_row)?;
         rows.collect()
@@ -450,7 +455,7 @@ impl Store {
     pub fn chat_get(&self, id: i64) -> rusqlite::Result<Option<Chat>> {
         self.conn
             .query_row(
-                "SELECT id, title, context, entry_id, messages, created_at, updated_at FROM chats WHERE id = ?1",
+                "SELECT id, title, context, entry_id, messages, created_at, updated_at, pinned FROM chats WHERE id = ?1",
                 params![id],
                 Self::chat_row,
             )
@@ -461,7 +466,7 @@ impl Store {
     pub fn chat_for_entry(&self, entry_id: i64) -> rusqlite::Result<Option<Chat>> {
         self.conn
             .query_row(
-                "SELECT id, title, context, entry_id, messages, created_at, updated_at FROM chats
+                "SELECT id, title, context, entry_id, messages, created_at, updated_at, pinned FROM chats
                  WHERE entry_id = ?1 ORDER BY updated_at DESC LIMIT 1",
                 params![entry_id],
                 Self::chat_row,
@@ -472,7 +477,7 @@ impl Store {
     /// 所有對話（含訊息），給對話紀錄搜尋用。
     pub fn chat_all(&self) -> rusqlite::Result<Vec<Chat>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, context, entry_id, messages, created_at, updated_at FROM chats ORDER BY updated_at DESC",
+            "SELECT id, title, context, entry_id, messages, created_at, updated_at, pinned FROM chats ORDER BY pinned DESC, updated_at DESC",
         )?;
         let rows = stmt.query_map([], Self::chat_row)?;
         rows.collect()
@@ -481,6 +486,12 @@ impl Store {
     /// 手動改對話名稱：只改標題，不動 entry_id 與排序時間。
     pub fn chat_rename(&self, id: i64, title: &str) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE chats SET title = ?2 WHERE id = ?1", params![id, title])?;
+        Ok(())
+    }
+
+    /// 釘選或取消釘選：不動排序時間，取消後回到原本的位置。
+    pub fn chat_pin(&self, id: i64, pinned: bool) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE chats SET pinned = ?2 WHERE id = ?1", params![id, pinned as i64])?;
         Ok(())
     }
 
@@ -710,6 +721,13 @@ mod tests {
         assert_eq!(got.title, "改過的名字", "存檔不會蓋掉手動改的名稱");
         assert_eq!(got.entry_id, Some(7), "改名後仍屬於同一個詞條");
         assert_eq!(s.chat_all().unwrap().len(), 2);
+        s.chat_pin(o, true).unwrap();
+        let l = s.chat_list().unwrap();
+        assert_eq!((l[0].id, l[0].pinned), (o, true), "釘選的排最上面");
+        s.chat_save(&c).unwrap();
+        assert_eq!(s.chat_list().unwrap()[0].id, o, "其他對話更新也不會超過釘選的");
+        s.chat_pin(o, false).unwrap();
+        assert_eq!(s.chat_list().unwrap()[0].id, c.id);
         s.chat_delete(o).unwrap();
         assert_eq!(s.chat_list().unwrap().len(), 1);
         assert_eq!(s.clear(&ClearOptions { chats: true, ..Default::default() }).unwrap().chats, 1);

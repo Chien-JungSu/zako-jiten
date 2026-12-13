@@ -98,6 +98,8 @@ export interface Chat {
   context: string | null;
   entry_id: number | null;
   messages: ChatMessage[];
+  /** 釘選的對話排在清單最上方 */
+  pinned?: boolean;
   created_at: number;
   updated_at: number;
 }
@@ -415,6 +417,7 @@ export const api = {
   chatSave: (chat: Partial<Chat> & { title: string }) => invoke<number>("chat_save", { chat }),
   chatDelete: (id: number) => invoke<void>("chat_delete", { id }),
   chatAll: () => invoke<Chat[]>("chat_all"),
+  chatPin: (id: number, pinned: boolean) => invoke<void>("chat_pin", { id, pinned }),
   chatRename: (id: number, title: string) => invoke<void>("chat_rename", { id, title }),
 
   voicevoxInstallInfo: () => invoke<InstallInfo>("voicevox_install_info"),

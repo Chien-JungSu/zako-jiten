@@ -125,8 +125,11 @@ export function Assistant({ goSettings }: { goSettings: () => void }) {
           {list.length === 0 && <p className="muted small">還沒有對話紀錄。</p>}
           {searching && full != null && hits.length === 0 && <p className="muted small">找不到符合「{query.trim()}」的對話。</p>}
           <ul>
-            {hits.map(({ chat: c, inTitle, snippet }) => (
-              <li key={c.id} className={c.id === current ? "on" : ""}>
+            {hits.map(({ chat: c, inTitle, snippet }, i) => (
+              <li
+                key={c.id}
+                className={[c.id === current ? "on" : "", c.pinned ? "pinned" : "", c.pinned && !hits[i + 1]?.chat.pinned && i < hits.length - 1 ? "pin-last" : ""].filter(Boolean).join(" ")}
+              >
                 {confirm === c.id ? (
                   <div className="chat-del">
                     <span>刪除「{c.title}」？</span>
@@ -165,6 +168,7 @@ export function Assistant({ goSettings }: { goSettings: () => void }) {
                   <>
                     <button className="chat-item" onClick={() => open(c.id)}>
                       <span className="chat-title">
+                        {c.pinned && <span className="chat-pin" title="已釘選"><Icon name="pin" size={13} filled /></span>}
                         {c.entry_id != null && <Icon name="book" size={13} />}
                         <span className="chat-title-text">{inTitle ? <Highlight text={c.title} query={query} /> : c.title}</span>
                       </span>
@@ -179,6 +183,17 @@ export function Assistant({ goSettings }: { goSettings: () => void }) {
                       )}
                     </button>
                     <div className="chat-acts">
+                      <button
+                        className={`icon-btn${c.pinned ? " on" : ""}`}
+                        title={c.pinned ? "取消釘選" : "釘選到最上方"}
+                        aria-pressed={!!c.pinned}
+                        onClick={async () => {
+                          await api.chatPin(c.id, !c.pinned);
+                          refresh();
+                        }}
+                      >
+                        <Icon name="pin" size={14} filled={!!c.pinned} />
+                      </button>
                       <button className="icon-btn" title="重新命名" onClick={() => setRenaming({ id: c.id, text: c.title })}>
                         <Icon name="pencil" size={14} />
                       </button>

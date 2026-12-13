@@ -320,6 +320,11 @@ fn share_file_stem(s: &str) -> String {
 }
 
 #[tauri::command]
+fn chat_pin(state: State<AppState>, id: i64, pinned: bool) -> R<()> {
+    state.store.lock().unwrap().chat_pin(id, pinned).map_err(e)
+}
+
+#[tauri::command]
 fn chat_all(state: State<AppState>) -> R<Vec<store::Chat>> {
     state.store.lock().unwrap().chat_all().map_err(e)
 }
@@ -594,6 +599,7 @@ pub fn run() {
             chat_delete,
             chat_all,
             chat_rename,
+            chat_pin,
             share_image_save,
             search_key_set,
             search_key_status,
