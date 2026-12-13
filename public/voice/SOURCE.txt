@@ -1,0 +1,2 @@
+VOICEVOX ENGINE 0.26.2 / speaker 5（VOICEVOX:ずんだもん）
+由 scripts/gen-voice-clips.mjs 產生。

@@ -107,6 +107,7 @@ reading 欄位用平假名（外來語可用片假名），日文句子或片語
 所有文字欄位都是純文字：不要用 **、#、反引號、大括號標記或任何振假名記法。振假名由程式依「reading」欄位自動標上，所以每個日文片段都要提供正確的平假名讀音。
 說明性的文字（text、note、explain 欄位）提到日文詞時，請用「」括起來，並在該行加上 "terms":[{"ja":"開ける","reading":"あける"}]，列出這行文字中出現、含漢字的日文詞與其平假名讀音（ja 要和文中寫法完全一致），程式會據此標上振假名；沒有就給空陣列。日文詞後面不要再加括號讀音（例如不要寫「入る（はいる）」），讀音一律放在 terms。
 中文欄位一律用繁體中文；提到作品譯名時沿用上方卡片的核心意思，不要另外翻譯。
+說明性的欄位（text、note、explain、zh、meaning）是寫給中文使用者看的，一定要用繁體中文寫成中文句子，不要整句寫成日文：即使詞條、例句或搜尋結果都是日文，也一樣用中文說明；只有用「」括起來的日文詞或短句可以保留日文。
 上方卡片已經顯示了詞條、讀音、重音、詞性、JLPT 等級與核心意思，詳細內容不要再重複列出這些資訊。`;
 
 export const WORD_DETAIL_SYSTEM = `${BASE}
@@ -151,6 +152,13 @@ export const GRAMMAR_SECTIONS = ["explanation", "formation", "examples", "simila
 
 export const WORD_SECTIONS = ["explanation", "forms", "kanji", "examples", "synonyms", "antonyms", "related", "collocations", "tip"] as const;
 export const SENTENCE_SECTIONS = ["breakdown", "grammar", "nuance"] as const;
+
+export const ZH_FIX_SYSTEM = `你負責修正日文詞典裡寫錯語言的說明文字。使用者會給 {"items":[...]}，每一項本來應該是給繁體中文使用者看的中文說明，卻被寫成了日文。
+請把每一項改寫成意思相同、自然的繁體中文（台灣用語）：
+- 提到的日文詞、例句或作品名保留日文原文，用「」括起來（原文已有「」的照舊）。
+- 不要加入原文沒有的內容，也不要加讀音、括號註解或 Markdown。
+- 順序、數量和輸入完全一樣。
+只輸出 JSON：{"items":["…","…"]}`;
 
 export const RECOMMEND_SYSTEM = `${BASE}
 

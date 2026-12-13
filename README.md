@@ -56,6 +56,7 @@ Windows 10／11 · x64 與 ARM64 原生版 · 自備 AI key 或使用電腦上�
 
 2. 解壓縮，執行裡面的 `zako-jiten-<版本>-<架構>-setup.exe`。
 3. 安裝檔目前沒有程式碼簽章，Windows 可能跳出「Windows 已保護您的電腦」。按「其他資訊」再按「仍要執行」即可。若想確認檔案沒被換過，可以拿 Release 頁面的 `SHA256SUMS.txt` 比對。
+4. 之後有新版本時，App 會在視窗下方提示，按「立即更新」就會自動下載、安裝並重新開啟，資料都會保留；也可以到「設定 › 更新」手動檢查。（v0.1.0 還沒有這個功能，要先手動裝一次新版。）
 
 ## 系統需求與資源用量
 
@@ -184,13 +185,14 @@ VOICEVOX 引擎（選用，從官方 GitHub 下載；量測時的最新版是 0.
 
 <img src="docs/images/settings.png" alt="設定頁">
 
-AI 模型與使用順序、網路搜尋、朗讀、外觀、AI 用量、資料管理和回報問題都在這裡。每一項的說明收在標籤旁的 ⓘ 圖示，滑鼠移上去就會顯示。
+AI 模型與使用順序、網路搜尋、朗讀、外觀、AI 用量、資料管理、更新和回報問題都在這裡。每一項的說明收在標籤旁的 ⓘ 圖示，滑鼠移上去就會顯示。
 
 ## 資料與隱私
 
 - **API key**：存在 Windows 認證管理員，不寫進設定檔、記錄檔或畫面。
 - **詞條、收藏、對話**：存在本機 SQLite。「設定 › 資料」可以看到每一項佔用的空間，並勾選刪除。
 - **送出的內容**：查詢內容只會送到你選的 AI 供應商或本機 CLI。網路搜尋開啟時，搜尋關鍵字也會送到搜尋服務。
+- **檢查更新**：開 App 時（一天最多一次，可關閉）會向 GitHub 讀取最新版本資訊，不會送出任何個人資料。
 - **回報問題**：「設定 › 回報問題」會打開 GitHub Issue 表單，並預填版本與系統資訊（不含 key、對話或查詢紀錄）。送出前你可以先檢查內容。
 
 ## AI 呼叫次數與 token 用量
@@ -251,7 +253,7 @@ Gemini 有免費額度。電腦上已經登入的 AI CLI 也能直接使用。
 - 重音辭典：[Kanjium](https://github.com/mifunetoshiro/kanjium)（Uros O.，CC BY-SA 4.0，底稿為 EDRDG 的 EDICT）
 - 漢字讀音（振假名檢查與補標）：[KANJIDIC2](https://www.edrdg.org/wiki/index.php/KANJIDIC_Project)（Electronic Dictionary Research and Development Group，[CC BY-SA 4.0](https://www.edrdg.org/edrdg/licence.html)）
 - 簡繁轉換：[opencc-js](https://github.com/nk2028/opencc-js)（MIT／Apache-2.0）
-- 朗讀：[VOICEVOX](https://voicevox.hiroshiba.jp/)（VOICEVOX:ずんだもん）。使用時請遵守 VOICEVOX 與各角色的使用規約。
+- 朗讀：[VOICEVOX](https://voicevox.hiroshiba.jp/)（VOICEVOX:ずんだもん）。啟動畫面與導覽完成頁的內建語音也是 VOICEVOX:ずんだもん 預先合成（`public/voice/`）。使用時請遵守 VOICEVOX 與[ずんだもん的使用規約](https://zunko.jp/con_ongen_kiyaku.html)。
 - 詞條與對話內容由使用者選擇的 AI 供應商產生。
 
 ## 開發

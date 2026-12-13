@@ -14,6 +14,7 @@ import { Assistant } from "./components/Assistant";
 import { VoicevoxDialog } from "./components/VoicevoxDialog";
 import { SettingsPage } from "./components/Settings";
 import { Icon, IconName } from "./components/Icons";
+import { autoCheckUpdate, dismissUpdate, installUpdate, updatePercent, useUpdate } from "./lib/updater";
 
 type Tab = "dict" | "assistant" | "words" | "grammar" | "history" | "settings";
 
@@ -28,6 +29,7 @@ export default function App() {
   useEffect(() => onDataChanged(() => setEntry(null)), []);
 
   const engine = useEngine();
+  const u = useUpdate();
   // AI 回覆被輸出上限截斷時，在下方提示到設定調高
   const [truncated, setTruncated] = useState<string | null>(null);
   useEffect(() => {
@@ -64,6 +66,11 @@ export default function App() {
     window.addEventListener("open-onboarding", open);
     return () => window.removeEventListener("open-onboarding", open);
   }, []);
+  // 啟動畫面結束、導覽沒開時自動檢查更新（正式版、一天最多一次；開發版後端直接回不檢查）
+  useEffect(() => {
+    if (splash || onboarding || devBuild) return;
+    loadSettings().then((s) => autoCheckUpdate(s.autoUpdate));
+  }, [splash, onboarding, devBuild]);
   // 外觀：設定變了就套用
   useEffect(() => {
     let last = "";
@@ -104,7 +111,7 @@ export default function App() {
   return (
     <div className="app">
       <nav className="sidebar">
-        <div className="brand"><img src="/zako/logo.png" alt="" />ZAKO辞典{devBuild && <span className="dev-badge" title="開發版：設定與資料和正式版分開">DEV</span>}</div>
+        <div className="brand"><img src="/zako/logo.png" alt="" /><span className="brand-name">ZAKO辞典{devBuild && <span className="dev-badge" title="開發版：設定與資料和正式版分開">DEV 開發版</span>}</span></div>
         {nav.map(([id, label, icon]) => (
           <button
             key={id}
@@ -142,6 +149,29 @@ export default function App() {
             <Icon name="check" size={16} />
             <span>VOICEVOX 安裝完成，朗讀已改用 VOICEVOX:ずんだもん。</span>
             <button className="icon-btn" aria-label="關閉" onClick={dismissInstalled}><Icon name="x" size={15} /></button>
+          </div>
+        )}
+        {(u.phase === "ready" && !u.dismissed) && u.info?.version && (
+          <div className="engine-banner ok" role="status">
+            <Icon name="download" size={16} />
+            <span>ZAKO辞典有新版本 v{u.info.version}（目前 v{u.info.current}）</span>
+            <button className="btn small" onClick={() => { setTab("settings"); dismissUpdate(); }}>更新內容</button>
+            <button className="btn small primary" onClick={installUpdate}>立即更新</button>
+            <button className="icon-btn" aria-label="稍後再說" onClick={dismissUpdate}><Icon name="x" size={15} /></button>
+          </div>
+        )}
+        {(u.phase === "downloading" || u.phase === "installing") && (
+          <div className="engine-banner">
+            <span>{u.phase === "installing" ? "更新下載完成，正在安裝，App 會自動關閉並重新開啟…" : `正在下載更新 v${u.info?.version ?? ""}${updatePercent(u) === null ? "…" : ` ${updatePercent(u)}%`}`}</span>
+            {u.phase === "downloading" && updatePercent(u) !== null && <span className="bar"><i style={{ width: `${updatePercent(u)}%` }} /></span>}
+          </div>
+        )}
+        {u.phase === "error" && u.info?.available && tab !== "settings" && !u.dismissed && (
+          <div className="engine-banner error">
+            <Icon name="alert" size={16} />
+            <span>更新失敗：{u.error}</span>
+            <button className="btn small" onClick={installUpdate}>重試</button>
+            <button className="icon-btn" aria-label="關閉" onClick={dismissUpdate}><Icon name="x" size={15} /></button>
           </div>
         )}
         {truncated !== null && (

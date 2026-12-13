@@ -1,0 +1,51 @@
+name: 產生內建語音
+
+# 啟動畫面與導覽完成頁的語音（public/voice/*.wav）用官方 VOICEVOX Docker 引擎預先合成，
+# 產生後直接提交回觸發的分支（也上傳 artifact）。只在腳本或這個檔案改動時執行。
+on:
+  push:
+    paths:
+      - scripts/gen-voice-clips.mjs
+      - .github/workflows/voice-clips.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  clips:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取出程式碼
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" clone --quiet --no-checkout --depth 1 "https://github.com/$GITHUB_REPOSITORY" .
+          git -c http.extraheader="$auth" fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git checkout --quiet FETCH_HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 啟動 VOICEVOX ENGINE
+        run: |
+          docker run -d --name vv -p 127.0.0.1:50021:50021 voicevox/voicevox_engine:cpu-latest
+          for i in $(seq 1 90); do curl -sf http://127.0.0.1:50021/version && break; sleep 2; done
+      - run: node scripts/gen-voice-clips.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-clips
+          path: public/voice/
+          if-no-files-found: error
+      - name: 提交語音檔回分支
+        if: github.ref_type == 'branch'
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git add public/voice
+          if git diff --cached --quiet; then echo "語音檔沒有變動"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898+github-actions[bot]@users.noreply.github.com" commit -q -m "內建語音：重新合成 public/voice"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" push origin "HEAD:$GITHUB_REF"

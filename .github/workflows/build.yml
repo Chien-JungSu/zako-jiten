@@ -4,6 +4,8 @@ on:
   push:
     branches: ["**"]
     tags: ["v*"]
+    # 只改說明文件不建置（私人 repo 的 Actions 分鐘有限，Windows 以 2 倍計）
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
   workflow_dispatch:
 
@@ -47,6 +49,14 @@ jobs:
   windows:
     name: Windows ${{ matrix.arch }}
     needs: check
+    # 私人 repo（開發版）的 Windows 建置很耗免費分鐘數：一般 push 只跑上面的檢查，
+    # 要安裝檔時用 Actions 頁面的「Run workflow」手動建置，或在 commit 訊息加上 [build]。
+    # 公開 repo 與 tag 照常建置。
+    if: >-
+      ${{ !github.event.repository.private
+      || github.ref_type == 'tag'
+      || github.event_name == 'workflow_dispatch'
+      || contains(github.event.head_commit.message, '[build]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -111,6 +121,10 @@ jobs:
         run: node scripts/check-version.mjs "${{ github.ref_name }}"
       - name: 整理安裝檔
         shell: pwsh
+        env:
+          # App 內更新的簽章私鑰（只放在公開 repo 的 Actions Secrets，見 RELEASING.md）
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           # 檔名規則見 RELEASING.md：私人 repo 一律加註 (dev)；公開 repo 的 tag 用 zako-jiten-<版本>-<架構>
           $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
@@ -137,6 +151,14 @@ jobs:
           } | Set-Content -Encoding utf8 "pkg/SHA256SUMS.txt"
           # 公開版的發佈檔是 zip（zako-jiten-<版本>-<架構>.zip），裡面放安裝檔與雜湊
           Compress-Archive -Path pkg/* -DestinationPath (Join-Path out "$base.zip")
+          # 公開 repo 的 tag：另外放未壓縮的安裝檔＋簽章（.sig），給 App 內更新下載（latest.json 指向它）
+          if (-not $private -and $isTag) {
+            Copy-Item (Join-Path pkg "$base-setup.exe") out/
+            if (-not (Get-Content src-tauri/updater.pub -Raw -ErrorAction SilentlyContinue)) { throw "src-tauri/updater.pub 是空的：App 內更新需要公鑰，見 RELEASING.md" }
+            if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw "公開版 tag 需要 Actions Secret TAURI_SIGNING_PRIVATE_KEY 才能產生 App 內更新的簽章，設定方式見 RELEASING.md" }
+            npx tauri signer sign --app-version $ver (Join-Path out "$base-setup.exe")
+            if ($LASTEXITCODE -ne 0) { throw "安裝檔簽章失敗" }
+          }
           Get-Content pkg/SHA256SUMS.txt
           Get-ChildItem out
           "ARTIFACT=$artifact" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
@@ -225,7 +247,7 @@ jobs:
         if: github.ref_type == 'tag'
         with:
           name: release-${{ matrix.arch }}
-          path: out/*.zip
+          path: out/*
           if-no-files-found: error
 
   release:
@@ -239,8 +261,20 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
-      - name: 產生 SHA256SUMS.txt
-        run: cd dist && sha256sum *.zip | tee SHA256SUMS.txt
+      - name: 取出程式碼（CHANGELOG 與產生 latest.json 的腳本）
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" clone --quiet --no-checkout --depth 1 "https://github.com/$GITHUB_REPOSITORY" src
+          cd src
+          git -c http.extraheader="$auth" fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git checkout --quiet FETCH_HEAD
+      - name: 產生 latest.json（App 內更新）與 SHA256SUMS.txt
+        run: |
+          (cd src && node scripts/make-latest-json.mjs "$GITHUB_REF_NAME" ../dist)
+          cd dist && sha256sum *.zip *-setup.exe | tee SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           draft: true
@@ -248,4 +282,6 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             dist/*.zip
+            dist/*-setup.exe
+            dist/latest.json
             dist/SHA256SUMS.txt

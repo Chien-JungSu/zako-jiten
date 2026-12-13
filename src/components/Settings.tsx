@@ -11,6 +11,8 @@ import { Icon, IconName } from "./Icons";
 import { Info } from "./Info";
 import { VoicevoxDialog } from "./VoicevoxDialog";
 import { THEME_OPTIONS } from "../lib/theme";
+import { getVersion } from "@tauri-apps/api/app";
+import { checkUpdate, fmtMB, installUpdate, updatePercent, useUpdate } from "../lib/updater";
 
 // ---------- 版面元件：分組卡片、左標籤右內容的設定列、開關 ----------
 
@@ -383,6 +385,70 @@ function EngineRow() {
 // ---------- 資料 ----------
 
 /** 回報問題與建議：開 GitHub issue（預填診斷資訊）、複製診斷資訊、除錯記錄。 */
+/** 更新內容（CHANGELOG 的 Markdown）轉成好讀的純文字：小標題去掉 #，條列改成「・」。 */
+function plainNotes(md: string): string {
+  return md
+    .replace(/^#{1,6}\s*(.+)$/gm, "【$1】")
+    .replace(/^(\s*)[-*]\s+/gm, "$1・")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .trim();
+}
+
+/** 更新：目前版本、檢查更新、下載並安裝、自動檢查開關（開發版只顯示說明）。 */
+function UpdateRows() {
+  const devBuild = useDevBuild();
+  const s = useSettings();
+  const u = useUpdate();
+  const [ver, setVer] = useState("");
+  useEffect(() => { getVersion().then(setVer).catch(() => {}); }, []);
+  const pct = updatePercent(u);
+  const busy = u.phase === "checking" || u.phase === "downloading" || u.phase === "installing";
+  const when = u.checkedAt ? new Date(u.checkedAt).toLocaleString("zh-TW", { hour12: false }) : null;
+  if (devBuild) {
+    return (
+      <Row label="目前版本" hint="開發版不檢查更新，請用 CI 建置的新版安裝檔覆蓋安裝。">
+        <span className="ver-tag">v{ver}（開發版）</span>
+      </Row>
+    );
+  }
+  let hint: ReactNode = when ? `上次檢查：${when}` : null;
+  if (u.phase === "checking") hint = "正在檢查…";
+  else if (u.phase === "latest") hint = `已是最新版本（${when}）`;
+  else if (u.phase === "ready" && u.info?.version) hint = `有新版本 v${u.info.version}（${when}）`;
+  else if (u.info && !u.info.enabled && u.info.reason) hint = u.info.reason;
+  else if (u.phase === "downloading") hint = pct === null ? "正在下載更新…" : `正在下載更新 ${pct}%（${fmtMB(u.done)} / ${fmtMB(u.total)}）`;
+  else if (u.phase === "installing") hint = "下載完成，正在安裝。App 會自動關閉，裝好後重新開啟。";
+  return (
+    <>
+      <Row label="目前版本" info="從 GitHub 公開 repo 的正式發佈檢查新版本，只會下載更新資訊與安裝檔，不會上傳任何資料。更新檔有簽章，驗證不過不會安裝。" hint={hint}>
+        <span className="ver-tag">v{ver || u.info?.current}</span>
+        <button className="btn" disabled={busy} onClick={() => checkUpdate(true)}>
+          <Icon name="refresh" size={15} /> 檢查更新
+        </button>
+      </Row>
+      {u.phase === "downloading" && pct !== null && <div className="update-bar"><i style={{ width: `${pct}%` }} /></div>}
+      {u.info?.available && (u.phase === "ready" || u.phase === "downloading" || u.phase === "installing" || u.phase === "error") && (
+        <Row label="新版本" info="安裝時 App 會關閉，以安靜模式更新，設定、生字本、對話紀錄與 API key 都會保留，裝好後自動重新開啟。">
+          <div className="update-new">
+            <b>v{u.info.version}</b>
+            {u.info.notes && <pre className="diag-box update-notes">{plainNotes(u.info.notes)}</pre>}
+            <div className="set-line">
+              <button className="btn primary" disabled={busy} onClick={installUpdate}>
+                <Icon name="download" size={15} /> {u.phase === "error" ? "重新下載並安裝" : "下載並安裝"}
+              </button>
+            </div>
+          </div>
+        </Row>
+      )}
+      {u.phase === "error" && u.error && <div className="error-box">{u.error}</div>}
+      <Row label="自動檢查" info="開 App 時檢查有沒有新版本（一天最多一次），有新版時視窗下方會出現提示，不會自動安裝。">
+        <Toggle checked={s.autoUpdate} onChange={(v) => saveSettings({ autoUpdate: v })} label="開啟時自動檢查更新" />
+      </Row>
+    </>
+  );
+}
+
 function FeedbackRows() {
   const devBuild = useDevBuild();
   const [diag, setDiag] = useState("");
@@ -804,12 +870,16 @@ export function SettingsPage() {
         <ClearData />
       </Card>
 
+      <Card icon="download" title="更新">
+        <UpdateRows />
+      </Card>
+
       <Card icon="chat" title="回報問題與建議" info="透過 GitHub Issues 回報（需要 GitHub 帳號）。App 不會自動上傳任何資料：按鈕只會打開填好分類與診斷資訊的頁面，送出前你可以檢查、修改內容。">
         <FeedbackRows />
       </Card>
 
       <p className="set-about">
-        發音：VOICEVOX:ずんだもん（使用 VOICEVOX 時）。詞條內容由 AI 生成，可能有誤。
+        發音：VOICEVOX:ずんだもん（使用 VOICEVOX 時；啟動與導覽的內建語音也是 VOICEVOX:ずんだもん）。詞條內容由 AI 生成，可能有誤。
         振假名檢查使用 <Link href="https://www.edrdg.org/edrdg/licence.html">KANJIDIC2</Link>（EDRDG，CC BY-SA 4.0）。
         重音資料：The pitch accent notation, verb particle data, phonetics, homonyms and other additions or modifications to EDICT, KANJIDIC or KRADFILE were provided by Uros O. through his free database（
         <Link href="https://github.com/mifunetoshiro/kanjium">Kanjium</Link>，CC BY-SA 4.0；底稿為 EDRDG 的 EDICT）。

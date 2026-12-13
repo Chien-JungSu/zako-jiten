@@ -212,30 +212,47 @@ export async function speak(kana: string, accent: number | null = null) {
 }
 
 /**
- * 先用 VOICEVOX 合成好放進快取（啟動畫面「雑魚辞典」、導覽完成頁的問候），播放時不用等。
- * 引擎沒開就什麼都不做，回傳 false。後端也會把音檔存進磁碟快取，下次開 App 直接讀。
+ * 內建語音（public/voice/，scripts/gen-voice-clips.mjs 用 VOICEVOX:ずんだもん 預先合成）：
+ * 啟動畫面與導覽完成頁用，沒裝 VOICEVOX 也能播（使用者 2026-12-13 要求）。
  */
-export async function prepareVoicevoxOnly(kana: string): Promise<boolean> {
-  kana = speechKana(kana);
-  if (!kana || !(await voicevoxAvailable(true))) return false;
-  try {
-    await synth(kana, null);
-    return true;
-  } catch {
-    return false;
+export type Clip = "zako-jiten" | "greeting";
+const clips = new Map<Clip, HTMLAudioElement>();
+function clipAudio(name: Clip) {
+  let a = clips.get(name);
+  if (!a) {
+    a = new Audio(`/voice/${name}.wav`);
+    a.preload = "auto";
+    clips.set(name, a);
   }
+  return a;
 }
-
-/** 只用 VOICEVOX 朗讀（導覽完成頁的問候）；引擎沒開就不出聲，回傳是否有播放。 */
-export async function speakVoicevoxOnly(kana: string): Promise<boolean> {
-  kana = speechKana(kana);
-  if (!kana || !(await voicevoxAvailable(true))) return false;
+/** 先載入，回傳是否可播放（最多等 timeout）。 */
+export function preloadClip(name: Clip, timeout = 3000): Promise<boolean> {
+  const a = clipAudio(name);
+  if (a.readyState >= 3) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const done = (ok: boolean) => {
+      clearTimeout(t);
+      a.removeEventListener("canplaythrough", yes);
+      a.removeEventListener("error", no);
+      resolve(ok);
+    };
+    const yes = () => done(true);
+    const no = () => done(false);
+    const t = setTimeout(() => done(a.readyState >= 3), timeout);
+    a.addEventListener("canplaythrough", yes);
+    a.addEventListener("error", no);
+    a.load();
+  });
+}
+export async function playClip(name: Clip): Promise<boolean> {
   try {
     audio?.pause();
     speechSynthesis.cancel();
-    const b64 = await synth(kana, null);
-    audio = new Audio(`data:audio/wav;base64,${b64}`);
-    await audio.play();
+    const a = clipAudio(name);
+    a.currentTime = 0;
+    audio = a;
+    await a.play();
     return true;
   } catch {
     return false;

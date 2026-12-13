@@ -52,5 +52,17 @@
       }
     }
   },
-  "mainBinaryName": "zako-jiten"
+  "mainBinaryName": "zako-jiten",
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": [
+        "https://github.com/Chien-JungSu/zako-jiten/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      },
+      "requireSignedVersion": true
+    }
+  }
 }

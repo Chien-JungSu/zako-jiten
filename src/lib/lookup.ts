@@ -14,6 +14,7 @@ import { RubyPart } from "./kana";
 import { readingFits, Term } from "./furigana";
 import { parsePartialJson } from "./partialJson";
 import { toJaGlyphs, toTrad } from "./zh";
+import { fixJapaneseFields } from "./langfix";
 
 export interface WordCore {
   kind: "word";
@@ -399,6 +400,12 @@ export async function streamDetail(
     // 已出現的內容保留，下次從中斷段落接著補
     if (text.trim()) await api.saveDetail(entry.id, text + "\n<!--partial-->");
     throw e;
+  }
+  // 中文欄位被寫成日文時，只把那些欄位翻成中文（langfix.ts）
+  const fixed = await fixJapaneseFields(text, signal);
+  if (fixed !== text) {
+    text = fixed;
+    onText(text);
   }
   await api.saveDetail(entry.id, text);
   return text;

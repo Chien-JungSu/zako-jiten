@@ -895,6 +895,14 @@ b.kun { color: var(--kun); }
   .splash.reveal .splash-zako, .splash.out .splash-zako { animation: none; transform: none; opacity: 1; }
 }
 
-/* 開發版標示（tauri.dev.conf.json 建置的「ZAKO辞典 (dev)」），方便和正式版同時開著時分辨 */
+/* 開發版標示（tauri.dev.conf.json 建置的「ZAKO辞典 (dev)」）：放在名稱正下方，和名稱左緣對齊 */
 .brand { white-space: nowrap; }
-.dev-badge { font-size: 9px; font-weight: 700; letter-spacing: .06em; color: #fff; background: #d9822b; border-radius: 6px; padding: 1px 4px; margin-left: -2px; }
+.brand-name { display: inline-flex; flex-direction: column; align-items: flex-start; line-height: 1.15; }
+.dev-badge { margin-top: 4px; font-size: 10px; font-weight: 700; letter-spacing: .08em; line-height: 1; color: #fff; background: #d9822b; border-radius: 999px; padding: 3px 7px; }
+
+/* 設定 › 更新 */
+.ver-tag { font-weight: 700; font-variant-numeric: tabular-nums; margin-right: 4px; }
+.update-new { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.update-notes { max-height: 220px; overflow: auto; white-space: pre-wrap; margin: 0; }
+.update-bar { height: 6px; border-radius: 999px; background: var(--line, rgba(127,127,127,.25)); overflow: hidden; margin: -4px 0 8px; }
+.update-bar i { display: block; height: 100%; background: var(--accent); transition: width .2s; }

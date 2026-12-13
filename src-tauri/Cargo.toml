@@ -35,6 +35,7 @@ urlencoding = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 scraper = "0.22"
 fs4 = "0.13"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

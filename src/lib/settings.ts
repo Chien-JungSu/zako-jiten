@@ -48,6 +48,8 @@ export interface Settings {
   zakoJa: boolean;
   /** 外觀：跟隨系統／亮色／暗色 */
   theme: ThemePref;
+  /** 正式版開 App 時自動檢查更新（一天最多一次） */
+  autoUpdate: boolean;
   /** 首次啟動導覽已完成或略過 */
   onboarded: boolean;
   /** 各功能的輸出 token 上限 */
@@ -65,6 +67,7 @@ export const DEFAULT_SETTINGS: Settings = {
   voicevoxConsent: "unasked",
   zakoGreeting: true,
   zakoJa: false,
+  autoUpdate: true,
   webSearch: true,
   chatModel: null,
   theme: "system",

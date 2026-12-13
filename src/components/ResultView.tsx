@@ -17,6 +17,7 @@ import {
 import { fitSize } from "../lib/kana";
 import { romaji } from "../lib/furigana";
 import { patternReading, preload, speak, speechKana } from "../lib/tts";
+import { fixJapaneseFields, hasJapaneseFields } from "../lib/langfix";
 import { Ruby } from "./Ruby";
 import { Pitch } from "./Pitch";
 import { Icon } from "./Icons";
@@ -56,6 +57,19 @@ function useDetail(entry: Entry<Core>) {
     if (isDetailComplete(entry)) {
       setText(entry.detail!);
       setStreaming(false);
+      // 舊條目的中文欄位若被寫成日文，打開時修正一次並存回
+      if (hasJapaneseFields(entry.detail!)) {
+        const c = new AbortController();
+        ctl.current = c;
+        fixJapaneseFields(entry.detail!, c.signal)
+          .then((t) => {
+            if (t !== entry.detail && ctl.current === c) {
+              setText(t);
+              api.saveDetail(entry.id, t);
+            }
+          })
+          .catch(() => {});
+      }
     } else {
       // 只有核心、詳細未完成的條目：接著補
       run(usableDetail(entry.detail));

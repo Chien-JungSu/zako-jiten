@@ -8,6 +8,7 @@ mod engine;
 mod secrets;
 mod store;
 mod tts;
+mod updater;
 mod websearch;
 
 use ai::{ChatRequest, Provider};
@@ -470,11 +471,22 @@ pub fn uninstall_cleanup(identifier: &str) {
     cleanup::run(identifier);
 }
 
+#[tauri::command]
+async fn update_check(app: tauri::AppHandle) -> R<updater::Info> {
+    updater::check(app).await
+}
+
+#[tauri::command]
+async fn update_install(app: tauri::AppHandle) -> R<()> {
+    updater::install(app).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             secrets::init(&app.config().identifier);
             let dir = app.path().app_data_dir()?;
@@ -483,6 +495,7 @@ pub fn run() {
             let store = Store::open(&dir.join("dictionary.db"))?;
             app.manage(AppState { store: Mutex::new(store), tasks: Mutex::new(HashMap::new()) });
             app.manage(engine::EngineState::default());
+            app.manage(updater::Pending::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -532,6 +545,8 @@ pub fn run() {
             voicevox_ensure,
             voicevox_install_info,
             voicevox_uninstall,
+            update_check,
+            update_install,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

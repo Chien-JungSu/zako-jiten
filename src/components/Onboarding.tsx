@@ -1,6 +1,6 @@
 import { Confetti } from "./Confetti";
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { prepareVoicevoxOnly, speakVoicevoxOnly } from "../lib/tts";
+import { playClip, preloadClip } from "../lib/tts";
 import { api, InstallInfo, isCli, providerName } from "../lib/api";
 import { saveSettings, useSettings } from "../lib/settings";
 import { dismissInstalled, ensureEngine, progressText, refreshEngine, useEngine } from "../lib/engine";
@@ -60,18 +60,16 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   }, [id]);
 
   const st = engine.status?.state;
-  // 完成頁：VOICEVOX 已就緒就打招呼（只說一次；在完成頁時剛好裝好也會說）
+  // 完成頁：ZAKO先生打招呼一次（內建音檔，沒裝 VOICEVOX 也會播，使用者 2026-12-13 要求）
   const greeted = useRef(false);
-  // 引擎一就緒就先合成問候語（導覽途中背景下載完成也一樣），到完成頁時直接播放
   useEffect(() => {
-    if (st === "running") prepareVoicevoxOnly(GREETING);
-  }, [st]);
-  const [greetOk, setGreetOk] = useState(false);
+    preloadClip("greeting");
+  }, []);
   useEffect(() => {
-    if (id !== "done" || st !== "running" || greeted.current) return;
+    if (id !== "done" || greeted.current) return;
     greeted.current = true;
-    speakVoicevoxOnly(GREETING).then(setGreetOk);
-  }, [id, st]);
+    playClip("greeting");
+  }, [id]);
   const anyReady = Object.values(pr.ready).some(Boolean);
   const chainReady = s.chain.some((m) => m.model.trim() && pr.ready[m.provider]);
   const voiceOk = st === "running" || st === "installed" || engine.busy || s.voicevoxConsent === "accepted";
@@ -222,11 +220,9 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
             </li>
           ))}
         </ul>
-        {greetOk && (
-          <button className="btn small ob-greet" onClick={() => speakVoicevoxOnly(GREETING)}>
-            <Icon name="volume" size={15} /> 再聽一次ZAKO先生的問候
-          </button>
-        )}
+        <button className="btn small ob-greet" onClick={() => playClip("greeting")}>
+          <Icon name="volume" size={15} /> 再聽一次ZAKO先生的問候
+        </button>
       </>
     );
   }
@@ -274,7 +270,6 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   );
 }
 
-const GREETING = "じゅんび しました、よろしく おねがい します！";
 
 function StepHead({ title, desc }: { title: string; desc: string }) {
   return (

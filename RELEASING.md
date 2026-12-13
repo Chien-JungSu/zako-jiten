@@ -33,6 +33,14 @@ ZAKO辞典 在私人 repo 開發，正式版從公開 repo `Chien-JungSu/zako-ji
 - 每個合進 `main` 的 PR，在「未發布」底下的「新增／變更／修正／移除」補一行，用使用者看得懂的話寫。
 - 發佈時把「未發布」改成 `## [0.4.0] - 2027-01-15` 這種標題，再開一個空的「未發布」。
 
+## 3.1 私人 repo 的 CI 分鐘數
+
+私人 repo 的 GitHub Actions 每月有免費分鐘上限（Windows 機器以 2 倍計），用完後所有 job 都不會啟動（訊息是 “recent account payments have failed or your spending limit needs to be increased”），要等下個月重置或調整付費上限。公開 repo 不計分鐘。
+
+所以私人 repo 一般 push 只跑「檢查」（型別、單元測試，Linux），不建 Windows 安裝檔；只改 `*.md`、`docs/` 的 push 完全不跑。要開發版安裝檔時：
+- Actions › Build › Run workflow（選分支），或
+- commit 訊息加上 `[build]`。
+
 ## 4. 發佈步驟
 
 1. 確認 `main` 的 CI 全綠。
@@ -47,9 +55,9 @@ ZAKO辞典 在私人 repo 開發，正式版從公開 repo `Chien-JungSu/zako-ji
 4. CI 會：
    - 檢查 tag 和三個檔案的版本號一致（`scripts/check-version.mjs`），不一致就失敗。
    - 在 x64 與 ARM64 機器上原生建置，確認執行檔架構。
-   - 建立 **草稿** Release，附上 `zako-jiten-0.4.0-x64.zip`、`zako-jiten-0.4.0-arm64.zip` 與 `SHA256SUMS.txt`。
+   - 建立 **草稿** Release，附上 `zako-jiten-0.4.0-x64.zip`、`zako-jiten-0.4.0-arm64.zip`、App 內更新用的 `zako-jiten-0.4.0-<架構>-setup.exe`（已簽章）與 `latest.json`，以及 `SHA256SUMS.txt`。
 5. 下載兩個 zip，各在對應的電腦上安裝、開啟、查一個詞、朗讀一次。
-6. 把 CHANGELOG 該版的內容貼進 Release 說明，按「發佈」。
+6. 把 CHANGELOG 該版的內容貼進 Release 說明，按「發佈」。發佈後已安裝的正式版會在下次開啟（或設定 › 更新 › 檢查更新）時看到新版本；草稿與預先發行版不會被 App 當成更新。
 
 tag 一旦公開就不刪、不移動。發現問題就發下一個修訂版（0.4.1）。
 
@@ -96,10 +104,40 @@ x64 相同，把 `arm64` 換成 `x64`。CI 依 repo 是否為私人（`github.ev
   - 第一個公開版本號：已定為 `v0.1.0`（2026-12-12）；1.0.0 留給功能穩定、有程式碼簽章之後。發佈時把 CHANGELOG 的「0.1.0 - 尚未發布」改成實際日期。
   - 確認 repo 裡沒有 API key、個人資料或不打算公開的檔案。
 
-## 7. 之後可以考慮
+## 7. App 內更新（Tauri updater）
+
+正式版開啟時（一天最多一次）與「設定 › 更新 › 檢查更新」會讀
+`https://github.com/Chien-JungSu/zako-jiten/releases/latest/download/latest.json`，
+有新版就能一鍵下載、驗證簽章、以安靜模式安裝並自動重開（資料保留）。開發版不檢查更新。
+
+- 簽章用的是 Tauri 的 minisign 金鑰，只用來確認更新檔沒被竄改，**不是** Windows 程式碼簽章，不會消除 SmartScreen 警告。
+- 公鑰放在 `src-tauri/updater.pub`（會進 repo、編進 App）；私鑰只放在公開 repo 的 Actions Secrets。
+- 簽章綁定版本號（`--app-version`），App 設定 `requireSignedVersion`，避免被拿舊版安裝檔「降版」。
+
+### 第一次設定金鑰（只做一次）
+
+1. 在自己的電腦（裝了 Node.js 的資料夾，例如這個專案）執行：
+
+   ```
+   npx tauri signer generate -w "%USERPROFILE%\.tauri\zako-jiten.key"
+   ```
+
+   會問密碼（可以留空，但建議設一個）。產生 `zako-jiten.key`（私鑰）與 `zako-jiten.key.pub`（公鑰）。
+2. 私鑰與密碼備份到安全的地方（例如密碼管理器）。**弄丟就無法再發佈更新**，已安裝的使用者只能手動下載新版。
+3. 公開 repo › Settings › Secrets and variables › Actions › New repository secret：
+   - `TAURI_SIGNING_PRIVATE_KEY`：`zako-jiten.key` 的完整內容。
+   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：上面設的密碼（沒設就不用加）。
+4. 把 `zako-jiten.key.pub` 的內容放進 `src-tauri/updater.pub` 並提交（公鑰可以公開）。
+
+沒有 Secret 或 `updater.pub` 是空的時，公開 repo 的版本 tag 建置會直接失敗並提示這一節。
+
+### 舊版能不能收到更新
+
+App 內更新從加入這個功能的版本開始才有；在那之前的版本（v0.1.0）沒有檢查更新的程式，要手動下載安裝一次新版，之後就能在 App 內更新。
+
+## 8. 之後可以考慮
 
 - 程式碼簽章（減少 SmartScreen 與瀏覽器警告）。
-- App 內檢查新版本（Tauri updater，需要簽章金鑰）。
 
 ## 升級 Tauri CLI 時
 
