@@ -184,7 +184,12 @@ input:focus, textarea:focus { border-color: var(--accent); }
 @media (max-width: 640px) { .card { padding: 18px 16px 20px; border-radius: 20px; } }
 .word-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
 .word-main { min-width: 0; flex: 1; }
-.side-actions { display: flex; flex-direction: column; gap: 10px; }
+.word-head { position: relative; }
+/* 操作鈕橫排在右上（與標籤列同一行），不再直排撐高標題區（使用者 2026-12-13 反映核心意思上方空白過多） */
+.side-actions { display: flex; gap: 8px; flex: none; }
+.side-actions .round-btn.big { width: 40px; height: 40px; }
+.side-actions.over { position: absolute; top: -5px; right: 0; }
+.word-head:has(> .side-actions.over) .tag-row { padding-right: 188px; }
 .tag-row { display: flex; flex-wrap: wrap; gap: 8px; min-height: 30px; align-items: center; }
 .tag { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 .tag.jlpt { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; font-size: 15px; padding: 5px 14px; box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 35%, transparent); }

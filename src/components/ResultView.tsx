@@ -204,7 +204,7 @@ export function WordCard({ entry, ...a }: { entry: Entry<Core> } & ResultActions
           <NameReadings core={c} />
           <LoanOrigin core={c} />
         </div>
-        <div className="side-actions">
+        <div className="side-actions over">
           <FavBtn entry={entry} onChanged={a.onChanged} />
           <button className="round-btn big" title="朗讀" onClick={() => speak(c.reading, c.accent)}>
             <Icon name="volume" size={20} />
@@ -366,7 +366,7 @@ export function GrammarCard({ entry, ...a }: { entry: Entry<Core> } & ResultActi
             <div className="g-conn"><b>接續</b><span><Prose text={c.connection} terms={knownTerms(c)} /></span></div>
           )}
         </div>
-        <div className="side-actions">
+        <div className="side-actions over">
           <button
             className={`round-btn big${saved ? " fav" : ""}`}
             title={saved ? "取消收藏這個句型" : "收藏到文法"}
