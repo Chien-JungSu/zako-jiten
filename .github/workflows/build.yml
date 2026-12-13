@@ -15,7 +15,17 @@ jobs:
     name: 檢查（型別、單元測試）
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # 公開 repo 是 SHA-256 格式的 git repo，actions/checkout 取不到，改用 git 指令自己取（兩種格式都適用）
+      - name: 取出程式碼
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" clone --quiet --no-checkout --depth 1 "https://github.com/$GITHUB_REPOSITORY" .
+          git -c http.extraheader="$auth" fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git checkout --quiet FETCH_HEAD
+          git log -1 --format='%H %s'
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -50,7 +60,17 @@ jobs:
             target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      # 公開 repo 是 SHA-256 格式的 git repo，actions/checkout 取不到，改用 git 指令自己取（兩種格式都適用）
+      - name: 取出程式碼
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" clone --quiet --no-checkout --depth 1 "https://github.com/$GITHUB_REPOSITORY" .
+          git -c http.extraheader="$auth" fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git checkout --quiet FETCH_HEAD
+          git log -1 --format='%H %s'
       - uses: actions/setup-node@v4
         with:
           node-version: 22
