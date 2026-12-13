@@ -256,6 +256,69 @@ fn chat_save(state: State<AppState>, chat: store::Chat) -> R<i64> {
     state.store.lock().unwrap().chat_save(&chat).map_err(e)
 }
 
+/// 分享圖片存到「下載」資料夾（同名就加 (2)、(3)…），回傳完整路徑。
+/// 圖片以原始位元組傳來（不經 JSON），檔名放在 x-name 標頭（URL 編碼）。
+#[tauri::command]
+fn share_image_save(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> R<String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("圖片資料格式不對".into());
+    };
+    if !bytes.starts_with(b"\x89PNG") {
+        return Err("圖片資料格式不對".into());
+    }
+    let raw = request
+        .headers()
+        .get("x-name")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("ZAKO辞典");
+    let name = share_file_stem(&percent_decode(raw));
+    let dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().picture_dir())
+        .map_err(|_| "找不到「下載」資料夾".to_string())?;
+    std::fs::create_dir_all(&dir).map_err(e)?;
+    let mut path = dir.join(format!("{name}.png"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{name} ({n}).png"));
+        n += 1;
+    }
+    std::fs::write(&path, bytes).map_err(|x| format!("存檔失敗：{x}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// 檔名去掉 Windows 不允許的字元與控制字元，最多 60 字。
+fn share_file_stem(s: &str) -> String {
+    let t: String = s
+        .chars()
+        .map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let t: String = t.trim_matches(|c| c == '.' || c == ' ').chars().take(60).collect();
+    if t.is_empty() { "ZAKO辞典".into() } else { t }
+}
+
 #[tauri::command]
 fn chat_all(state: State<AppState>) -> R<Vec<store::Chat>> {
     state.store.lock().unwrap().chat_all().map_err(e)
@@ -531,6 +594,7 @@ pub fn run() {
             chat_delete,
             chat_all,
             chat_rename,
+            share_image_save,
             search_key_set,
             search_key_status,
             search_key_delete,
@@ -573,4 +637,19 @@ pub fn run() {
                 engine::stop(app);
             }
         });
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    #[test]
+    fn share_file_name() {
+        assert_eq!(percent_decode("ZAKO%E8%BE%9E%E5%85%B8-%E5%85%A5%E3%82%8C%E3%82%8B"), "ZAKO辞典-入れる");
+        assert_eq!(percent_decode("a%2"), "a%2");
+        assert_eq!(percent_decode("%E5"), "\u{FFFD}");
+        assert_eq!(share_file_stem("ZAKO辞典-〜て/も:いい?"), "ZAKO辞典-〜て も いい");
+        assert_eq!(share_file_stem("..."), "ZAKO辞典");
+        assert_eq!(share_file_stem(&"長".repeat(100)).chars().count(), 60);
+    }
 }

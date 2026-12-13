@@ -168,6 +168,8 @@ VOICEVOX 引擎（選用，從官方 GitHub 下載；量測時的最新版是 0.
 
 像一般 AI 聊天一樣使用，對話會存在左邊的清單裡。回覆中的日文會標振假名，也能用表格比較相近的用法。輸入框裡的模型膠囊可以臨時換模型。
 
+左邊的對話紀錄可以搜尋（標題符合的排前面，其次是對話內容），也可以用鉛筆圖示幫對話改名。
+
 在「設定 › ZAKO先生」打開「日文版與朗讀」後，每則回覆下方會多出「朗讀」和「日本語／中文」切換。「朗讀」不是逐字念，而是 ZAKO先生用日文把內容口頭講一遍。這個功能預設關閉，因為每則回覆會多呼叫一次 AI。
 
 ### 生字本、文法、紀錄
@@ -180,6 +182,10 @@ VOICEVOX 引擎（選用，從官方 GitHub 下載；量測時的最新版是 0.
 - **紀錄**：所有查過的詞和句子。刪除前會先確認，已收藏的只會移出紀錄、不會刪掉。
 
 篩選框打漢字、假名、羅馬拼音或中文（簡繁都行）都找得到，例如「放」「めい」「ire」。
+
+### 分享圖片
+
+單字卡、句型卡、句子卡右上角的分享按鈕會把詞條整理成一張圖（振假名、重音、意思、例句與學習小提醒，也可以選「精簡」只放詞與意思）。可以存到「下載」資料夾、複製到剪貼簿，或按 X、Threads、Facebook：App 會先複製圖片再打開發文頁，在發文框按 Ctrl+V 貼上就好（網站不允許其他程式直接附上圖片）。
 
 ### 設定
 
@@ -253,6 +259,7 @@ Gemini 有免費額度。電腦上已經登入的 AI CLI 也能直接使用。
 - 重音辭典：[Kanjium](https://github.com/mifunetoshiro/kanjium)（Uros O.，CC BY-SA 4.0，底稿為 EDRDG 的 EDICT）
 - 漢字讀音（振假名檢查與補標）：[KANJIDIC2](https://www.edrdg.org/wiki/index.php/KANJIDIC_Project)（Electronic Dictionary Research and Development Group，[CC BY-SA 4.0](https://www.edrdg.org/edrdg/licence.html)）
 - 簡繁轉換：[opencc-js](https://github.com/nk2028/opencc-js)（MIT／Apache-2.0）
+- 分享圖片：[html-to-image](https://github.com/bubkoo/html-to-image)（MIT）
 - 朗讀：[VOICEVOX](https://voicevox.hiroshiba.jp/)（VOICEVOX:ずんだもん）。啟動畫面與導覽完成頁的內建語音也是 VOICEVOX:ずんだもん 預先合成（`public/voice/`）。使用時請遵守 VOICEVOX 與[ずんだもん的使用規約](https://zunko.jp/con_ongen_kiyaku.html)。
 - 詞條與對話內容由使用者選擇的 AI 供應商產生。
 

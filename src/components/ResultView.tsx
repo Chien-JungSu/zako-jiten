@@ -24,6 +24,7 @@ import { Icon } from "./Icons";
 import { clean, Ja, Prose, SentenceDetail, SpeakBtn, WordDetail, zh } from "./Detail";
 import { headwordRuby, TokenLine } from "./TokenLine";
 import { ZakoFab } from "./ZakoFab";
+import { ShareButton } from "./Share";
 
 export interface ResultActions {
   onBack: () => void;
@@ -211,6 +212,7 @@ export function WordCard({ entry, ...a }: { entry: Entry<Core> } & ResultActions
           <button className="round-btn big" title="複製" onClick={() => navigator.clipboard.writeText(c.headword)}>
             <Icon name="copy" size={19} />
           </button>
+          <ShareButton entry={entry} />
         </div>
       </div>
       <div className="meaning" style={{ fontSize: fitSize(c.meaning, 26, 18, 8, 30) }}>
@@ -272,6 +274,7 @@ export function SentenceCard({ entry, ...a }: { entry: Entry<Core> } & ResultAct
         <Tags core={c} />
         <div className="side-actions">
           <FavBtn entry={entry} onChanged={a.onChanged} />
+          <ShareButton entry={entry} />
         </div>
       </div>
       <section className="s-block">
@@ -378,6 +381,7 @@ export function GrammarCard({ entry, ...a }: { entry: Entry<Core> } & ResultActi
           <button className="round-btn big" title="複製" onClick={() => navigator.clipboard.writeText(c.pattern)}>
             <Icon name="copy" size={19} />
           </button>
+          <ShareButton entry={entry} />
         </div>
       </div>
       <div className="meaning" style={{ fontSize: fitSize(c.meaning, 26, 18, 8, 30) }}>{zh(c.meaning)}</div>
