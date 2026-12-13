@@ -17,6 +17,7 @@
         "height": 760,
         "minWidth": 420,
         "minHeight": 560,
+        "maximized": true,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required"
       }
     ],
