@@ -125,7 +125,7 @@
 ## 6.2 分享圖片（使用者 2026-12-13 要求）
 
 - 單字卡、句型卡右上（複製之後）與句子卡右上（收藏旁）有分享按鈕（`components/Share.tsx` 的 `ShareButton`），打開「分享圖片」視窗：預覽、「完整／精簡」切換、「下載圖片」「複製圖片」、「分享到 X／Threads／Facebook」，支援 `navigator.share` 的環境多一顆「系統分享…」。
-- 圖片版面 `ShareCard`：固定 1080px 寬、亮色（`.share-card` 自帶亮色變數，不跟主題）、頂端珊瑚色條；標籤、詞條（振假名）、重音列、核心意思；完整版再加說明框、最多 2 句例句（`usesHeadword` 過濾）、學習小提醒（句子卡是原文逐詞振假名、羅馬拼音、譯文、最多 3 個文法重點、語感提醒；句型卡是讀音、接續、例句、小提醒）；底部 LOGO、「ZAKO辞典」與公開 repo 網址。開視窗時重讀資料庫拿最新的詳細內容。
+- 圖片版面 `ShareCard`：固定 1080px 寬，配色跟 App 目前的外觀（使用者 2026-12-13 要求；`.share-card.light`／`.dark` 自帶變數，跟隨系統時用當下實際深淺色，切換外觀時重新產生，PNG 背景取卡片底色）、頂端珊瑚色條；標籤、詞條（振假名）、重音列、核心意思；完整版再加說明框、最多 2 句例句（`usesHeadword` 過濾）、學習小提醒（句子卡是原文逐詞振假名、羅馬拼音、譯文、最多 3 個文法重點、語感提醒；句型卡是讀音、接續、例句、小提醒）；底部 LOGO、「ZAKO辞典」與公開 repo 網址。開視窗時重讀資料庫拿最新的詳細內容。
 - 產生：版面放在畫面外的 `.share-holder`，等 450ms（辭典補標振假名、重音推定）後用 `html-to-image` 的 `toPng`（pixelRatio 2、`skipFonts`）轉成 2160px 寬的 PNG；CSP 不允許 fetch，所以 LOGO 先用 canvas 轉成 data URL。
 - 下載：後端 `share_image_save` 收原始位元組（不經 JSON，檔名放 `x-name` 標頭並 URL 編碼），檢查 PNG 開頭，存到「下載」資料夾（找不到改「圖片」），同名加 (2)、(3)…，檔名去掉 Windows 不允許的字元、最多 60 字（`share_file_stem`），完成後可「打開資料夾」（`revealItemInDir`）。
 - 社群：網頁發文頁不能由其他程式附上圖片，所以按「分享到」會先複製圖片（`navigator.clipboard.write` image/png），再用系統瀏覽器開發文頁（X、Threads 預填「「詞」：意思 #日文學習 #ZAKO辞典 公開 repo 網址」，Facebook 開首頁），提示按 Ctrl+V 貼上。LINE、Discord 等用「複製圖片」。

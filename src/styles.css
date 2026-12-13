@@ -952,7 +952,7 @@ b.kun { color: var(--kun); }
 .share-status.err { color: var(--accent-ink); }
 .share-holder { position: fixed; left: -12000px; top: 0; pointer-events: none; }
 
-/* 分享圖片的版面：固定亮色、1080px 寬，不跟主題 */
+/* 分享圖片的版面：1080px 寬，配色跟 App 外觀（.light／.dark，自帶變數，不受頁面其他樣式影響） */
 .share-card {
   --bg: #fbf8f6; --panel: #ffffff; --panel-2: #f4f1ef; --text: #1e1f2b; --text-2: #4a4b5e; --muted: #6a6b80; --line: #ebe4df;
   --accent: #ef6f68; --accent-soft: #fde9e7; --accent-ink: #c4413a; --furigana: #c93a56; --on: #c93a56; --kun: #4a5cc4;
@@ -960,12 +960,19 @@ b.kun { color: var(--kun); }
   color-scheme: light; width: 1080px; box-sizing: border-box; padding: 72px 80px 56px; background: var(--bg); color: var(--text);
   font-family: "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", "Yu Gothic UI", "Noto Sans CJK TC", system-ui, sans-serif;
   font-size: 26px; line-height: 1.6; border-top: 14px solid var(--accent);
+  --special-ink: #b07316; --special-label: #a8660c;
+}
+.share-card.dark {
+  --bg: #171925; --panel: #212334; --panel-2: #2a2d42; --text: #f2f2f7; --text-2: #c9cad8; --muted: #9a9cb3; --line: #34374f;
+  --accent: #f27a72; --accent-soft: #3b2c37; --accent-ink: #f27a72; --furigana: #ff8a9b; --on: #ff8a9b; --kun: #9aa8ff;
+  --tip-bg: #3b4170; --tip-text: #eef0ff; --special-bg: #3a3122; --special-line: #e0a64d;
+  --special-ink: #e0a64d; --special-label: #f0bd6e; color-scheme: dark;
 }
 .share-card .jp { font-family: var(--jp); }
 .sc-tags { display: flex; flex-wrap: wrap; gap: 12px; min-height: 44px; }
 .sc-tag { display: inline-flex; align-items: center; font-size: 22px; padding: 4px 18px; border-radius: 999px; border: 2px solid var(--line); color: var(--muted); }
 .sc-tag.jlpt { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
-.sc-tag.special { border-color: var(--special-line); color: #b07316; }
+.sc-tag.special { border-color: var(--special-line); color: var(--special-ink); }
 .sc-head { margin: 24px 0 14px; padding-top: .5em; line-height: 1.2; font-weight: 700; word-break: break-word; }
 .sc-head rt { font-size: 40%; color: var(--furigana); padding-bottom: .04em; font-weight: 600; }
 .sc-pitch { zoom: 1.7; margin-bottom: 4px; }
@@ -990,7 +997,7 @@ b.kun { color: var(--kun); }
 .sc-tip { background: var(--tip-bg); color: var(--tip-text); }
 .sc-note p, .sc-tip p { margin: 0; line-height: 1.9; }
 .sc-tip .sc-label { color: var(--tip-text); }
-.sc-note .sc-label { color: #a8660c; }
+.sc-note .sc-label { color: var(--special-label); }
 .sc-foot { display: flex; align-items: center; gap: 18px; margin-top: 44px; padding-top: 26px; border-top: 2px solid var(--line); }
 .sc-foot img { width: 64px; height: 64px; }
 .sc-brand { display: flex; flex-direction: column; line-height: 1.25; }

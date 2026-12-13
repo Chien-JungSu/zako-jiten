@@ -79,7 +79,10 @@ function Tip({ text, terms, label = "學習小提醒" }: { text: unknown; terms:
 }
 
 /** 分享圖片的版面（固定 1080px 寬、亮色）。 */
-export function ShareCard({ entry, mode, logo }: { entry: Entry<Core>; mode: Mode; logo: string | null }) {
+export type ShareTheme = "light" | "dark";
+const currentTheme = (): ShareTheme => (document.documentElement.dataset.theme === "dark" ? "dark" : "light");
+
+export function ShareCard({ entry, mode, logo, theme = "light" }: { entry: Entry<Core>; mode: Mode; logo: string | null; theme?: ShareTheme }) {
   const c = entry.core;
   const sections = parseDetail(entry.detail ?? "").sections;
   const terms = knownTerms(c, sections);
@@ -162,7 +165,7 @@ export function ShareCard({ entry, mode, logo }: { entry: Entry<Core>; mode: Mod
     );
   }
   return (
-    <div className="share-card" data-kind={c.kind}>
+    <div className={`share-card ${theme}`} data-kind={c.kind}>
       <Tags core={c} />
       {body}
       <footer className="sc-foot">
@@ -231,6 +234,14 @@ export function ShareDialog({ entry: initial, onClose }: { entry: Entry<Core>; o
     logoData().then(setLogo);
   }, [initial.id]);
 
+  // 圖片配色跟 App 目前的外觀（跟隨系統時是當下實際的深淺色），切換時重新產生
+  const [theme, setTheme] = useState(currentTheme);
+  useEffect(() => {
+    const ob = new MutationObserver(() => setTheme(currentTheme()));
+    ob.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => ob.disconnect();
+  }, []);
+
   useEffect(() => {
     if (logo === undefined) return;
     let alive = true;
@@ -243,7 +254,7 @@ export function ShareDialog({ entry: initial, onClose }: { entry: Entry<Core>; o
       const node = holder.current?.firstElementChild as HTMLElement | null;
       if (!node || !alive) return;
       try {
-        const url = await toPng(node, { pixelRatio: 2, skipFonts: true, backgroundColor: "#fbf8f6" });
+        const url = await toPng(node, { pixelRatio: 2, skipFonts: true, backgroundColor: getComputedStyle(node).backgroundColor });
         if (alive) setPng(url);
       } catch (e: any) {
         if (alive) setStatus({ kind: "err", text: `圖片產生失敗：${e?.message ?? e}` });
@@ -254,7 +265,7 @@ export function ShareDialog({ entry: initial, onClose }: { entry: Entry<Core>; o
     return () => {
       alive = false;
     };
-  }, [entry, mode, logo]);
+  }, [entry, mode, logo, theme]);
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -350,7 +361,7 @@ export function ShareDialog({ entry: initial, onClose }: { entry: Entry<Core>; o
       </div>
       {/* 產生圖片用的版面，放在畫面外 */}
       <div ref={holder} className="share-holder" aria-hidden="true">
-        {logo !== undefined && <ShareCard entry={entry} mode={mode} logo={logo} />}
+        {logo !== undefined && <ShareCard entry={entry} mode={mode} logo={logo} theme={theme} />}
       </div>
     </div>,
     document.body,
