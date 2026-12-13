@@ -1,6 +1,6 @@
 [package]
 name = "jp-smart-dictionary"
-version = "0.1.0"
+version = "0.1.1"
 description = "日文智慧詞典"
 authors = ["Su"]
 license = "MIT"

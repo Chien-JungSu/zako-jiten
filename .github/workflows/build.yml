@@ -278,6 +278,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           draft: true
+          body_path: release-notes.md
           # v1.2.0-beta.1 這類有連字號的版本標成預先發行版
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |

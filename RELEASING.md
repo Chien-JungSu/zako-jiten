@@ -55,9 +55,9 @@ ZAKO辞典 在私人 repo 開發，正式版從公開 repo `Chien-JungSu/zako-ji
 4. CI 會：
    - 檢查 tag 和三個檔案的版本號一致（`scripts/check-version.mjs`），不一致就失敗。
    - 在 x64 與 ARM64 機器上原生建置，確認執行檔架構。
-   - 建立 **草稿** Release，附上 `zako-jiten-0.4.0-x64.zip`、`zako-jiten-0.4.0-arm64.zip`、App 內更新用的 `zako-jiten-0.4.0-<架構>-setup.exe`（已簽章）與 `latest.json`，以及 `SHA256SUMS.txt`。
+   - 建立 **草稿** Release，附上 `zako-jiten-0.4.0-x64.zip`、`zako-jiten-0.4.0-arm64.zip`、App 內更新用的 `zako-jiten-0.4.0-<架構>-setup.exe`（已簽章）與 `latest.json`，以及 `SHA256SUMS.txt`；草稿的說明自動帶入 CHANGELOG 該版段落與下載說明（`release-notes.md`）。
 5. 下載兩個 zip，各在對應的電腦上安裝、開啟、查一個詞、朗讀一次。
-6. 把 CHANGELOG 該版的內容貼進 Release 說明，按「發佈」。發佈後已安裝的正式版會在下次開啟（或設定 › 更新 › 檢查更新）時看到新版本；草稿與預先發行版不會被 App 當成更新。
+6. 確認 Release 說明（已自動帶入 CHANGELOG），按「發佈」。發佈後已安裝的正式版會在下次開啟（或設定 › 更新 › 檢查更新）時看到新版本；草稿與預先發行版不會被 App 當成更新。
 
 tag 一旦公開就不刪、不移動。發現問題就發下一個修訂版（0.4.1）。
 

@@ -389,6 +389,7 @@ function EngineRow() {
 function plainNotes(md: string): string {
   return md
     .replace(/^#{1,6}\s*(.+)$/gm, "【$1】")
+    .replace(/^>\s?/gm, "")
     .replace(/^(\s*)[-*]\s+/gm, "$1・")
     .replace(/\*\*(.+?)\*\*/g, "$1")
     .replace(/`([^`]+)`/g, "$1")
