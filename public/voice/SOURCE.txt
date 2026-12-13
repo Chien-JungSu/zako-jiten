@@ -1,2 +1,4 @@
 VOICEVOX ENGINE 0.26.2 / speaker 5（VOICEVOX:ずんだもん）
 由 scripts/gen-voice-clips.mjs 產生。
+zako-jiten: ザコジテン → ザコジテン
+greeting: 準備しました、よろしくお願いします！ → ジュンビシマシタ、ヨロシクオネガイシマス
