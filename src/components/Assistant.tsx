@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, Chat, onDataChanged } from "../lib/api";
+import { findSnippet, searchChats } from "../lib/chatSearch";
+import { normalizeSearch } from "../lib/search";
 import { AskSamples, ChatView } from "./ChatView";
 import { Icon } from "./Icons";
 import { Zako } from "./Zako";
@@ -28,6 +30,19 @@ function when(t: number) {
   return today ? d.toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString("zh-TW", { month: "numeric", day: "numeric" });
 }
 
+/** 標題中符合搜尋的部分加上底色。 */
+function Highlight({ text, query }: { text: string; query: string }) {
+  const s = findSnippet(text, query, 999, 999);
+  if (!s || !s.hit) return <>{text}</>;
+  return (
+    <>
+      {s.pre}
+      <mark>{s.hit}</mark>
+      {s.post}
+    </>
+  );
+}
+
 /** 問ZAKO先生：多段對話，全部存在本機，可單獨刪除；切換分頁不會清掉對話與打到一半的問題。 */
 const HELLO_SAMPLES = ["「入る」和「入れる」差在哪？", "「〜てもいい」怎麼用？舉幾個例句", "幫我看這句日文對不對：", "「推し」是什麼意思？怎麼用？"];
 
@@ -37,13 +52,36 @@ export function Assistant({ goSettings }: { goSettings: () => void }) {
   const [confirm, setConfirm] = useState<number | null>(null);
   const [showList, setShowList] = useState(false);
   const [fill, setFill] = useState<{ text: string; n: number } | null>(null);
+  const [query, setQuery] = useState("");
+  /** 搜尋才需要訊息內容：有輸入時才載入全部對話，清單變動時重新載入 */
+  const [full, setFull] = useState<Chat[] | null>(null);
+  const [renaming, setRenaming] = useState<{ id: number; text: string } | null>(null);
 
   const refresh = useCallback(() => {
+    setFull(null);
     api.chatList().then((l) => {
       setList(l);
       setCurrent((c) => (c != null && !l.some((x) => x.id === c) ? null : c));
     });
   }, []);
+  const searching = normalizeSearch(query) !== "";
+  useEffect(() => {
+    if (searching && full == null) api.chatAll().then(setFull);
+  }, [searching, full]);
+  const hits = useMemo(
+    () => (searching ? searchChats(full ?? [], query) : list.map((chat) => ({ chat, inTitle: false, snippet: null }))),
+    [searching, full, list, query],
+  );
+
+  const saveRename = async () => {
+    if (!renaming) return;
+    const t = renaming.text.trim();
+    setRenaming(null);
+    const old = list.find((c) => c.id === renaming.id)?.title;
+    if (!t || t === old) return;
+    await api.chatRename(renaming.id, t);
+    refresh();
+  };
   useEffect(() => {
     migrateOldChat().then(refresh);
   }, [refresh]);
@@ -73,9 +111,21 @@ export function Assistant({ goSettings }: { goSettings: () => void }) {
           <button className="btn new-chat" onClick={() => open(null)}>
             <Icon name="plus" size={16} /> 新對話
           </button>
+          {list.length > 0 && (
+            <div className="filter-box chat-search">
+              <Icon name="search" size={15} />
+              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜尋對話" aria-label="搜尋對話" />
+              {query && (
+                <button className="icon-btn" title="清除" onClick={() => setQuery("")}>
+                  <Icon name="x" size={14} />
+                </button>
+              )}
+            </div>
+          )}
           {list.length === 0 && <p className="muted small">還沒有對話紀錄。</p>}
+          {searching && full != null && hits.length === 0 && <p className="muted small">找不到符合「{query.trim()}」的對話。</p>}
           <ul>
-            {list.map((c) => (
+            {hits.map(({ chat: c, inTitle, snippet }) => (
               <li key={c.id} className={c.id === current ? "on" : ""}>
                 {confirm === c.id ? (
                   <div className="chat-del">
@@ -95,17 +145,47 @@ export function Assistant({ goSettings }: { goSettings: () => void }) {
                     <button className="btn small" onClick={() => setConfirm(null)}>取消</button>
                     </div>
                   </div>
+                ) : renaming?.id === c.id ? (
+                  <div className="chat-rename">
+                    <input
+                      autoFocus
+                      value={renaming.text}
+                      maxLength={80}
+                      aria-label="對話名稱"
+                      onChange={(e) => setRenaming({ id: c.id, text: e.target.value })}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing) saveRename();
+                        if (e.key === "Escape") setRenaming(null);
+                      }}
+                      onBlur={saveRename}
+                    />
+                  </div>
                 ) : (
                   <>
                     <button className="chat-item" onClick={() => open(c.id)}>
                       <span className="chat-title">
-                        {c.entry_id != null && <Icon name="book" size={13} />} {c.title}
+                        {c.entry_id != null && <Icon name="book" size={13} />}
+                        <span className="chat-title-text">{inTitle ? <Highlight text={c.title} query={query} /> : c.title}</span>
                       </span>
-                      <span className="chat-time">{when(c.updated_at)}</span>
+                      {snippet ? (
+                        <span className="chat-snippet">
+                          {snippet.pre}
+                          <mark>{snippet.hit}</mark>
+                          {snippet.post}
+                        </span>
+                      ) : (
+                        <span className="chat-time">{when(c.updated_at)}</span>
+                      )}
                     </button>
-                    <button className="icon-btn" title="刪除對話" onClick={() => setConfirm(c.id)}>
-                      <Icon name="trash" size={15} />
-                    </button>
+                    <div className="chat-acts">
+                      <button className="icon-btn" title="重新命名" onClick={() => setRenaming({ id: c.id, text: c.title })}>
+                        <Icon name="pencil" size={14} />
+                      </button>
+                      <button className="icon-btn" title="刪除對話" onClick={() => setConfirm(c.id)}>
+                        <Icon name="trash" size={15} />
+                      </button>
+                    </div>
                   </>
                 )}
               </li>

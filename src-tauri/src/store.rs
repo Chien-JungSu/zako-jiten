@@ -410,8 +410,9 @@ impl Store {
         let t = now();
         if chat.id > 0 {
             let n = self.conn.execute(
-                "UPDATE chats SET title = ?2, context = ?3, entry_id = ?4, messages = ?5, updated_at = ?6 WHERE id = ?1",
-                params![chat.id, chat.title, chat.context, chat.entry_id, chat.messages.to_string(), t],
+                // 標題只在新增時設定，之後只能用 chat_rename 改（使用者手動改名不會被存檔蓋掉）
+                "UPDATE chats SET context = ?2, entry_id = ?3, messages = ?4, updated_at = ?5 WHERE id = ?1",
+                params![chat.id, chat.context, chat.entry_id, chat.messages.to_string(), t],
             )?;
             if n > 0 {
                 return Ok(chat.id);
@@ -466,6 +467,21 @@ impl Store {
                 Self::chat_row,
             )
             .optional()
+    }
+
+    /// 所有對話（含訊息），給對話紀錄搜尋用。
+    pub fn chat_all(&self) -> rusqlite::Result<Vec<Chat>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, context, entry_id, messages, created_at, updated_at FROM chats ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], Self::chat_row)?;
+        rows.collect()
+    }
+
+    /// 手動改對話名稱：只改標題，不動 entry_id 與排序時間。
+    pub fn chat_rename(&self, id: i64, title: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE chats SET title = ?2 WHERE id = ?1", params![id, title])?;
+        Ok(())
     }
 
     pub fn chat_delete(&self, id: i64) -> rusqlite::Result<()> {
@@ -687,6 +703,13 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].id, c.id, "最近更新的在前");
         assert_eq!(s.chat_for_entry(7).unwrap().unwrap().messages.as_array().unwrap().len(), 2);
+        s.chat_rename(c.id, "改過的名字").unwrap();
+        c.title = "舊標題".into();
+        s.chat_save(&c).unwrap();
+        let got = s.chat_for_entry(7).unwrap().unwrap();
+        assert_eq!(got.title, "改過的名字", "存檔不會蓋掉手動改的名稱");
+        assert_eq!(got.entry_id, Some(7), "改名後仍屬於同一個詞條");
+        assert_eq!(s.chat_all().unwrap().len(), 2);
         s.chat_delete(o).unwrap();
         assert_eq!(s.chat_list().unwrap().len(), 1);
         assert_eq!(s.clear(&ClearOptions { chats: true, ..Default::default() }).unwrap().chats, 1);

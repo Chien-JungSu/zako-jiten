@@ -414,6 +414,8 @@ export const api = {
   chatForEntry: (entryId: number) => invoke<Chat | null>("chat_for_entry", { entryId }),
   chatSave: (chat: Partial<Chat> & { title: string }) => invoke<number>("chat_save", { chat }),
   chatDelete: (id: number) => invoke<void>("chat_delete", { id }),
+  chatAll: () => invoke<Chat[]>("chat_all"),
+  chatRename: (id: number, title: string) => invoke<void>("chat_rename", { id, title }),
 
   voicevoxInstallInfo: () => invoke<InstallInfo>("voicevox_install_info"),
   voicevoxUninstall: () => invoke<void>("voicevox_uninstall"),

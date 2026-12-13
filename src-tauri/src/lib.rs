@@ -257,6 +257,21 @@ fn chat_save(state: State<AppState>, chat: store::Chat) -> R<i64> {
 }
 
 #[tauri::command]
+fn chat_all(state: State<AppState>) -> R<Vec<store::Chat>> {
+    state.store.lock().unwrap().chat_all().map_err(e)
+}
+
+#[tauri::command]
+fn chat_rename(state: State<AppState>, id: i64, title: String) -> R<()> {
+    let t = title.trim();
+    if t.is_empty() {
+        return Err("名稱不能是空的".into());
+    }
+    let t: String = t.chars().take(80).collect();
+    state.store.lock().unwrap().chat_rename(id, &t).map_err(e)
+}
+
+#[tauri::command]
 fn chat_delete(state: State<AppState>, id: i64) -> R<()> {
     state.store.lock().unwrap().chat_delete(id).map_err(e)
 }
@@ -514,6 +529,8 @@ pub fn run() {
             chat_for_entry,
             chat_save,
             chat_delete,
+            chat_all,
+            chat_rename,
             search_key_set,
             search_key_status,
             search_key_delete,
