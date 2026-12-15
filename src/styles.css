@@ -1067,3 +1067,11 @@ b.kun { color: var(--kun); }
   .lp-quote { color: var(--muted); font-size: 10pt; }
   .lp-foot { margin-top: 20pt; padding-top: 6pt; border-top: 0.6pt solid var(--line); color: var(--muted); font-size: 8.5pt; text-align: center; break-inside: avoid; }
 }
+
+/* 歌詞翻譯進度與等待秒數 */
+.ly-progress { margin: 4px 0 14px; font-size: 13px; }
+.ly-progress-text { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; color: var(--text); }
+.ly-progress-bar { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.ly-progress-bar span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .4s ease; }
+.loading-card .elapsed { margin-top: 6px; }
+.msg-truncated { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }

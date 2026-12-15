@@ -102,6 +102,16 @@ export function lookupLyrics(query: string, onSearch?: (q: string) => void, onSt
     }
     let searched = false;
     const jq = toJaGlyphs(q);
+    const step1 = "步驟 1/3：正在上網查這首歌的原名與演唱者…";
+    onStatus?.(step1);
+    // 提速：AI 查歌名的同時，先用使用者輸入向 LRCLIB 查（使用者常直接打日文原名），AI 查到的名稱對得上就直接用
+    const pre = new Map<string, Promise<Lyrics | null>>();
+    const prefetch = (t: string, a: string) => {
+      const k = `${t}\u0000${a}`;
+      if (!pre.has(k)) pre.set(k, lyricsGet(t, a).catch(() => null));
+      return pre.get(k)!;
+    };
+    [jq, q].forEach((t) => prefetch(t, ""));
     const id = parseJson<{
       title?: string;
       title_reading?: string;
@@ -121,7 +131,8 @@ export function lookupLyrics(query: string, onSearch?: (q: string) => void, onSt
         searchAlts: jq !== q ? [jq] : [],
         onSearch: (s) => {
           searched = true;
-          onSearch?.(s);
+          if (onStatus) onStatus(s ? `步驟 1/3：正在網路搜尋：${s}` : step1);
+          else onSearch?.(s);
         },
         maxTokens: tokenLimit("core"),
         label: "core",
@@ -136,15 +147,21 @@ export function lookupLyrics(query: string, onSearch?: (q: string) => void, onSt
     const title = (id.title ?? "").trim();
     const artist = (id.artist ?? "").trim();
     if (!title || id.found === false) throw new Error(`找不到「${q}」這首歌。可以試試日文原名，或在歌名後面加上演唱者。`);
-    onStatus?.(`正在取得歌詞：${title}${artist ? `／${artist}` : ""}`);
+    onStatus?.(`步驟 2/3：正在從 LRCLIB 取得歌詞：${title}${artist ? `／${artist}` : ""}`);
     // 依序試：AI 查到的原名、其他寫法、使用者輸入（可能含演唱者，先去掉看看）
     const tries = [title, ...(id.alt_titles ?? []).map((t) => String(t ?? "").trim()), jq, q].filter(
       (t, i, a) => t && a.indexOf(t) === i,
     );
-    let lyr: Lyrics | null = null;
-    for (const t of tries) {
-      lyr = await lyricsGet(t, artist);
-      if (lyr) break;
+    // AI 查到的原名先查；沒有再把其他寫法同時查（不再一個一個等），照優先順序取第一個有結果的；
+    // 先前用輸入預查到、歌名又對得上 AI 查到的名稱時直接用
+    const norm = (t: string) => t.toLowerCase().replace(/[\s・･'’"“”「」『』()（）\[\]!！?？.,、。〜~-]/g, "");
+    const names = new Set(tries.map(norm));
+    const early = (await Promise.all([...pre.values()])).find((l) => l && names.has(norm(l.track)) && (!artist || norm(l.artist).includes(norm(artist)) || norm(artist).includes(norm(l.artist))));
+    let lyr: Lyrics | null = early ?? null;
+    if (!lyr) lyr = await prefetch(tries[0], artist);
+    if (!lyr && tries.length > 1) {
+      const all = await Promise.all(tries.slice(1).map((t) => prefetch(t, artist)));
+      lyr = all.find((l) => !!l) ?? null;
     }
     if (!lyr) throw new Error(`LRCLIB 沒有收錄「${title}」${artist ? `（${artist}）` : ""}的歌詞。可以試試換個寫法，或加上演唱者。`);
     const core: LyricsCore = {
@@ -244,59 +261,131 @@ function keepComplete(text: string): string {
  * 逐行翻譯（每批 12 行，邊串流邊顯示），翻完再寫寓意總結、重點單字與文法。
  * 中斷時已翻好的行保留（存成 partial），重試只補還沒翻的部分。
  */
+export interface LyricsProgress {
+  /** 已翻好的行數／要翻的行數 */
+  done: number;
+  total: number;
+  /** 寓意、重點單字、文法是否已寫好 */
+  notes: boolean;
+}
+
+/** 同時翻譯的批數（每批 12 行）。太多容易撞到供應商的速率限制。 */
+const PARALLEL = 3;
+
+/**
+ * 逐行翻譯（每批 12 行，同時跑 3 批，邊串流邊顯示），寓意總結、重點單字與文法和翻譯同時寫（提速，使用者 2026-12-15 要求）。
+ * 中斷時已翻好的行保留（存成 partial），重試只補還沒翻的部分。
+ */
 export async function streamLyrics(entry: Entry, onText: (full: string) => void, partial = "", signal?: AbortSignal): Promise<string> {
   const c = entry.core as LyricsCore;
-  let text = keepComplete(partial);
-  if (text) text += "\n";
-  onText(text);
+  let base = keepComplete(partial);
+  if (base) base += "\n";
+  // 同時進行的串流各自累積，畫面上依開始順序接在已完成內容後面
+  const live = new Map<number, string>();
+  let seq = 0;
+  const full = () => base + [...live.values()].join("");
+  onText(full());
   const numbered = c.lines.map((l, i) => (l ? `${i}: ${l}` : "")).join("\n");
   const head = `歌名：${c.title}（演唱：${c.artist}）`;
+  // 存檔排隊，避免同時寫入時舊內容蓋掉新內容
+  let saving = Promise.resolve();
+  const save = (t: string) => (saving = saving.then(() => api.saveDetail(entry.id, t)).catch(() => {}));
   const run = async (system: string, content: string, feature: "lyrics" | "detail") => {
-    await streamAI({
-      system,
-      messages: [{ role: "user", content }],
-      maxTokens: tokenLimit(feature),
-      label: "lyrics",
-      signal,
-      onDelta: (d) => {
-        text += d;
-        onText(text);
-      },
-    });
-    if (!text.endsWith("\n")) text += "\n";
-    await api.saveDetail(entry.id, text + "<!--partial-->");
+    const k = seq++;
+    live.set(k, "");
+    try {
+      await streamAI({
+        system,
+        messages: [{ role: "user", content }],
+        maxTokens: tokenLimit(feature),
+        label: "lyrics",
+        signal,
+        onDelta: (d) => {
+          live.set(k, live.get(k)! + d);
+          onText(full());
+        },
+      });
+    } finally {
+      // 完成（或失敗）的部分併進 base；失敗時打到一半的行由 keepComplete 在重試時丟掉
+      const out = live.get(k)!;
+      live.delete(k);
+      base += out.endsWith("\n") || !out ? out : out + "\n";
+      onText(full());
+    }
+    await save(base + "<!--partial-->");
+  };
+  /** 最多 n 個同時跑 */
+  const pool = async (jobs: (() => Promise<void>)[], n: number) => {
+    let next = 0;
+    let failed: unknown = null;
+    const worker = async () => {
+      while (next < jobs.length && !failed) {
+        const j = jobs[next++];
+        try {
+          await j();
+        } catch (e) {
+          failed ??= e;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(n, jobs.length) }, worker));
+    if (failed) throw failed;
+  };
+  const notesJob = async () => {
+    const parsed = parseLyrics(base, true);
+    const missing = LYRICS_NOTES.filter((s) => !parsed.sections.has(s));
+    if (!missing.length) return;
+    // 和翻譯同時寫：只用原文（已有翻譯的行附上翻譯）
+    const pairs = c.lines.map((l, i) => (l ? `${l}${parsed.lines.get(i)?.zh ? `\n→ ${parsed.lines.get(i)!.zh}` : ""}` : "")).join("\n");
+    await run(
+      LYRICS_NOTES_SYSTEM,
+      `${head}\n\n歌詞${parsed.lines.size ? "與翻譯" : ""}：\n${pairs}${missing.length < LYRICS_NOTES.length ? `\n\n前面的段落已完成，這次只輸出這些 type：${missing.join("、")}。` : ""}`,
+      "detail",
+    );
   };
   try {
-    // 逐行翻譯；AI 漏掉的行再補一輪
+    // 逐行翻譯；AI 漏掉的行再補一輪。寓意等整理在第一輪和翻譯一起開始
+    let notes: Promise<void> | null = null;
     for (let round = 0; round < 2; round++) {
-      const done = parseLyrics(text, true).lines;
+      const done = parseLyrics(base, true).lines;
       const todo = lineIndexes(c).filter((i) => !done.has(i));
       if (!todo.length) break;
+      const jobs: (() => Promise<void>)[] = [];
       for (let k = 0; k < todo.length; k += BATCH) {
         const batch = todo.slice(k, k + BATCH);
-        await run(
-          LYRICS_LINES_SYSTEM,
-          `${head}\n\n完整歌詞（行號: 歌詞）：\n${numbered}\n\n這次只翻第 ${batch.join("、")} 行，依行號順序輸出 ${batch.length} 行 JSON。`,
-          "lyrics",
+        jobs.push(() =>
+          run(
+            LYRICS_LINES_SYSTEM,
+            `${head}\n\n完整歌詞（行號: 歌詞）：\n${numbered}\n\n這次只翻第 ${batch.join("、")} 行，依行號順序輸出 ${batch.length} 行 JSON。`,
+            "lyrics",
+          ),
         );
       }
+      if (!notes) {
+        notes = notesJob();
+        notes.catch(() => {}); // 錯誤在下面 await 時才拋出
+      }
+      await pool(jobs, PARALLEL);
     }
-    const parsed = parseLyrics(text, true);
-    const missing = LYRICS_NOTES.filter((s) => !parsed.sections.has(s));
-    if (missing.length) {
-      const pairs = c.lines.map((l, i) => (l ? `${l}\n→ ${parsed.lines.get(i)?.zh ?? ""}` : "")).join("\n");
-      await run(
-        LYRICS_NOTES_SYSTEM,
-        `${head}\n\n歌詞與翻譯：\n${pairs}${missing.length < LYRICS_NOTES.length ? `\n\n前面的段落已完成，這次只輸出這些 type：${missing.join("、")}。` : ""}`,
-        "detail",
-      );
-    }
+    if (notes) await notes;
+    else await notesJob();
+    // 整理那一輪如果漏了段落，再補一次
+    await notesJob();
   } catch (e) {
-    if (text.trim()) await api.saveDetail(entry.id, text + "<!--partial-->");
+    await saving;
+    if (base.trim()) await api.saveDetail(entry.id, base + "<!--partial-->");
     throw e;
   }
-  await api.saveDetail(entry.id, text);
-  return text;
+  await saving;
+  await api.saveDetail(entry.id, base);
+  return base;
+}
+
+/** 目前的翻譯進度（給畫面上的進度條）。 */
+export function lyricsProgress(c: LyricsCore, text: string): LyricsProgress {
+  const { lines, sections } = parseLyrics(text);
+  const total = lineIndexes(c).length;
+  return { done: lineIndexes(c).filter((i) => lines.has(i)).length, total, notes: LYRICS_NOTES.every((s) => sections.has(s)) };
 }
 
 /** 給問ZAKO先生的背景：歌名、演唱者、逐行歌詞與翻譯、寓意總結。 */

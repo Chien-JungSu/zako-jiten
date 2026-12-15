@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, Entry, Grammar } from "../lib/api";
+import { api, TRUNCATED_MSG, Entry, Grammar } from "../lib/api";
 import {
   Core,
   GrammarCore,
@@ -108,8 +108,8 @@ function Detail({ entry, onOpen, onAsk }: { entry: Entry<Core>; onOpen: (e: Entr
       {entry.kind === "sentence" ? <SentenceDetail {...props} /> : <WordDetail {...props} />}
       {d.error && (
         <div className="error-box">
-          <span>載入中斷：{d.error}</span>
-          <button className="btn" onClick={d.retry}>從中斷處重試</button>
+          <span>{d.error === TRUNCATED_MSG ? "內容達到輸出上限，被截斷了。可以接著寫下去，或到「設定 › AI 用量」調高上限。" : `載入中斷：${d.error}`}</span>
+          <button className="btn" onClick={d.retry}>{d.error === TRUNCATED_MSG ? "繼續生成" : "從中斷處重試"}</button>
         </div>
       )}
     </>

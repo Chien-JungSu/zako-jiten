@@ -2,11 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, Entry } from "../lib/api";
+import { api, TRUNCATED_MSG, Entry } from "../lib/api";
 import { Core, lookupCore, SentenceToken } from "../lib/lookup";
 import {
   highlightRange,
   isLyricsComplete,
+  lyricsProgress,
   LyricsCore,
   LyricsLine,
   musicPreview,
@@ -50,6 +51,29 @@ function useLyricsDetail(entry: Entry) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entry.id]);
   return { text, streaming, error, retry: () => run(text) };
+}
+
+/** 翻譯進度（使用者 2026-12-15 要求即時進度提示）：已翻行數、整理進度與經過秒數。 */
+function LyricsProgressBar({ core, text }: { core: LyricsCore; text: string }) {
+  const p = lyricsProgress(core, text);
+  const [t0] = useState(() => Date.now());
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const sec = Math.floor((Date.now() - t0) / 1000);
+  // 整理算兩成，翻譯算八成
+  const pct = Math.round((p.total ? (p.done / p.total) * 80 : 80) + (p.notes ? 20 : 0));
+  return (
+    <div className="ly-progress" role="status" aria-live="polite">
+      <div className="ly-progress-text">
+        <span>步驟 3/3：逐句翻譯 {p.done} / {p.total} 行{p.notes ? "・寓意與重點已整理好" : "・同時整理寓意與重點"}</span>
+        <span className="muted">{sec} 秒</span>
+      </div>
+      <div className="ly-progress-bar"><span style={{ width: `${pct}%` }} /></div>
+    </div>
+  );
 }
 
 /** 中文譯文：滑鼠停在日文詞上時，對應的那段標底色。 */
@@ -383,6 +407,7 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
 
       <section className="d-block">
         <div className="d-label">歌詞與翻譯</div>
+        {d.streaming && <LyricsProgressBar core={c} text={d.text} />}
         <p className="hint">點單字看解釋；滑鼠停在單字上，下面的中文會標出對應的部分。</p>
         <div className="ly-lines">
           {c.lines.map((l, i) =>
@@ -420,8 +445,8 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
       </Block>
       {d.error && (
         <div className="error-box">
-          <span>載入中斷：{d.error}</span>
-          <button className="btn" onClick={d.retry}>從中斷處重試</button>
+          <span>{d.error === TRUNCATED_MSG ? "內容達到輸出上限，被截斷了。可以接著寫下去，或到「設定 › AI 用量」調高上限。" : `載入中斷：${d.error}`}</span>
+          <button className="btn" onClick={d.retry}>{d.error === TRUNCATED_MSG ? "繼續生成" : "從中斷處重試"}</button>
         </div>
       )}
     </article>

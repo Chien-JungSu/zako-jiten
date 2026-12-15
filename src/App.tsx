@@ -181,7 +181,7 @@ export default function App() {
             <Icon name="alert" size={16} />
             <span>
               AI 回覆被輸出上限截斷了{TOKEN_FEATURES.find((f) => f.id === truncated) ? `（${TOKEN_FEATURES.find((f) => f.id === truncated)!.label}）` : ""}
-              ，內容可能不完整。可以到設定把上限調高再重試。
+              {["detail", "chat", "lyrics"].includes(truncated) ? "。可以按內容下方的「繼續生成」接著寫，或到設定把上限調高。" : "，內容可能不完整。可以到設定把上限調高再重試。"}
             </span>
             <button className="btn small" onClick={() => { setTab("settings"); setTruncated(null); }}>前往設定</button>
             <button className="icon-btn" aria-label="關閉" onClick={() => setTruncated(null)}><Icon name="x" size={15} /></button>

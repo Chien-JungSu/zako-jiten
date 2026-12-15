@@ -325,7 +325,7 @@ export function ChatView({
     return (
       <>
         {jaOn && ja && m.ja ? <Markdown text={m.ja.text} jaTerms={m.ja.terms} /> : jaOn && ja && wait ? <Dots /> : <Markdown text={m.content} />}
-        {jaOn && <div className="msg-actions">
+        {jaOn && !m.truncated && <div className="msg-actions">
           <button className={`msg-act${playing === i ? " on" : ""}`} onClick={() => toggleSpeak(i)} disabled={wait} title={wait ? "日文版準備中" : "用日文朗讀這則回覆"}>
             <Icon name={playing === i ? "stop" : "volume"} size={14} /> {playing === i ? "停止" : "朗讀"}
           </button>
@@ -335,21 +335,29 @@ export function ChatView({
           {wait && <span className="muted small ja-wait"><span className="spin-dot" aria-hidden />日文版準備中…</span>}
           {jaFailed(i) && !wait && <span className="muted small">日文版產生失敗，再按一次重試</span>}
         </div>}
+        {m.truncated && i === messages.length - 1 && streaming === null && (
+          <div className="msg-truncated">
+            <span className="muted small">回覆達到輸出上限，被截斷了。</span>
+            <button className="msg-act" onClick={continueReply} title="從斷掉的地方接著寫">
+              <Icon name="refresh" size={14} /> 繼續生成
+            </button>
+          </div>
+        )}
       </>
     );
   };
 
-  const send = async () => {
-    const q = draft.trim();
-    if (!q || streaming !== null) return;
-    const msgs: ChatMessage[] = [...messages, { role: "user", content: q }];
+  /**
+   * 串流一則回覆。msgs 是畫面上的對話（最後一則是使用者的問題）；
+   * prefix 是被截斷、要接著寫的那則回覆（使用者 2026-12-15 要求「繼續生成」）。
+   */
+  const reply = async (msgs: ChatMessage[], prefix = "") => {
     setMessages(msgs);
-    setDraft("");
     setError(null);
-    setStreaming("");
+    setStreaming(prefix);
     const c = new AbortController();
     ctl.current = c;
-    let acc = "";
+    let acc = prefix;
     let final = msgs;
     let complete = false;
     let ctx = baseCtx;
@@ -359,13 +367,21 @@ export function ChatView({
       const search = getSettings().webSearch;
       const base = search ? `${ASSISTANT_SYSTEM}\n\n${SEARCH_RULES}` : ASSISTANT_SYSTEM;
       const system = ctx ? `${base}\n\n使用者正在看下面這個詞條，問題多半和它有關，回答時以這些內容為準：\n${ctx}` : base;
+      const apiMsgs = msgs.map((m) => ({ role: m.role, content: m.content }));
+      if (prefix) {
+        // 接著寫：把寫到一半的回覆和一句指示送回去（新模型不支援直接續寫 assistant 訊息）
+        apiMsgs.push(
+          { role: "assistant", content: prefix },
+          { role: "user", content: "（你上一則回覆因為長度上限被截斷了。請從斷掉的地方直接接著寫下去：不要重複已經寫過的內容、不要加開場白，句子斷在一半就把它接完。）" },
+        );
+      }
       await streamAI({
         prefer: getSettings().chatModel,
         system,
-        messages: msgs.map((m) => ({ role: m.role, content: m.content })),
+        messages: apiMsgs,
         maxTokens: tokenLimit("chat"),
         label: "chat",
-        search,
+        search: search && !prefix,
         onSearch: (s) => setSearching(s || "相關資料"),
         signal: c.signal,
         onDelta: (d) => {
@@ -377,8 +393,13 @@ export function ChatView({
       final = [...msgs, { role: "assistant", content: acc }];
       complete = !!acc.trim();
     } catch (e: any) {
-      if (acc) final = [...msgs, { role: "assistant", content: acc + "\n\n（回覆中斷）" }];
-      if (e?.name !== "AbortError") setError(String(e?.message ?? e));
+      if (e?.name === "TruncatedError" && acc.trim()) {
+        // 被輸出上限截斷：保留內容，回覆下方顯示「繼續生成」
+        final = [...msgs, { role: "assistant", content: acc, truncated: true }];
+      } else {
+        if (acc) final = [...msgs, { role: "assistant", content: acc + "\n\n（回覆中斷）" }];
+        if (e?.name !== "AbortError") setError(String(e?.message ?? e));
+      }
     } finally {
       setMessages(final);
       setStreaming(null);
@@ -391,6 +412,20 @@ export function ChatView({
         })
         .catch(() => {});
     }
+  };
+
+  const send = async () => {
+    const q = draft.trim();
+    if (!q || streaming !== null) return;
+    setDraft("");
+    await reply([...messages, { role: "user", content: q }]);
+  };
+
+  /** 被截斷的最後一則回覆：接著寫，接在同一則後面。 */
+  const continueReply = () => {
+    const last = messages[messages.length - 1];
+    if (streaming !== null || last?.role !== "assistant" || !last.truncated) return;
+    reply(messages.slice(0, -1), last.content);
   };
 
   return (

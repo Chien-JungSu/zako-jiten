@@ -92,6 +92,17 @@ export interface LookupRequest {
   n: number;
 }
 
+/** 等待時顯示已經過的秒數（超過 3 秒才出現），讓使用者知道還在進行。 */
+function Elapsed() {
+  const [sec, setSec] = useState(0);
+  useEffect(() => {
+    const t0 = Date.now();
+    const t = setInterval(() => setSec(Math.floor((Date.now() - t0) / 1000)), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return sec >= 3 ? <div className="muted small elapsed">已等待 {sec} 秒</div> : null;
+}
+
 export function Home({
   entry,
   setEntry,
@@ -242,7 +253,8 @@ export function Home({
         <div className="card loading-card">
           <div className="skeleton tall" />
           <div className="skeleton" />
-          {searching && <div className="search-status"><Icon name="search" size={14} /> {searching.startsWith("正在") ? searching : `正在網路搜尋：${searching}`}</div>}
+          {searching && <div className="search-status"><Icon name="search" size={14} /> {/^(正在|步驟)/.test(searching) ? searching : `正在網路搜尋：${searching}`}</div>}
+          <Elapsed />
           <Dots />
         </div>
       )}

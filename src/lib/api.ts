@@ -59,6 +59,8 @@ export interface ChatMessage {
   content: string;
   /** ZAKO先生回覆的日文版（內容相同），朗讀與切換顯示用；只存在本機，不送回給 AI */
   ja?: { text: string; speech: string[]; terms: { ja: string; reading: string }[] } | null;
+  /** 回覆被輸出上限截斷（顯示「繼續生成」） */
+  truncated?: boolean;
 }
 
 export interface Entry<C = any> {
@@ -161,7 +163,23 @@ async function withDictAccent<T extends Entry | null>(e: T): Promise<T> {
 // ---------- 串流 ----------
 
 let seq = 0;
-const handlers = new Map<string, { onDelta: (t: string) => void; onSearch: (q: string) => void; resolve: (t: string) => void; reject: (e: Error) => void; label: string }>();
+const handlers = new Map<string, { onDelta: (t: string) => void; onSearch: (q: string) => void; resolve: (t: string) => void; reject: (e: Error) => void; label: string; json: boolean; truncated?: boolean }>();
+
+/** 回覆達到輸出上限被截斷時的錯誤訊息（畫面依這個顯示「繼續生成」）。 */
+export const TRUNCATED_MSG = "回覆達到輸出上限，被截斷了。";
+
+/**
+ * 回覆被輸出上限截斷（使用者 2026-12-15 要求給「繼續生成」按鈕）。只用在非 JSON 的串流：
+ * 已輸出的內容照常交給 onDelta，最後以這個錯誤結束，呼叫端保留內容並提供接著寫。
+ */
+export class TruncatedError extends Error {
+  partial: string;
+  constructor(partial: string) {
+    super(TRUNCATED_MSG);
+    this.name = "TruncatedError";
+    this.partial = partial;
+  }
+}
 
 /** 供應商回報的 token 用量（本機 CLI 不回報）。 */
 export interface Usage {
@@ -220,13 +238,17 @@ function ensureListeners() {
       listen<{ id: string; text: string }>("ai-search", (e) => handlers.get(e.payload.id)?.onSearch(e.payload.text)),
       listen<{ id: string; usage: Usage }>("ai-usage", (e) => {
         const h = handlers.get(e.payload.id);
-        if (h) recordUsage(h.label, e.payload.usage);
+        if (h) {
+          if (e.payload.usage.truncated) h.truncated = true;
+          recordUsage(h.label, e.payload.usage);
+        }
       }),
       listen<{ id: string; text: string; error: string | null }>("ai-done", (e) => {
         const h = handlers.get(e.payload.id);
         if (!h) return;
         handlers.delete(e.payload.id);
         if (e.payload.error) h.reject(new Error(e.payload.error));
+        else if (h.truncated && !h.json) h.reject(new TruncatedError(e.payload.text));
         else h.resolve(e.payload.text);
       }),
     ]);
@@ -261,7 +283,7 @@ export async function streamChat(o: StreamOptions): Promise<string> {
   await ensureListeners();
   const id = `req-${Date.now()}-${seq++}`;
   return new Promise<string>((resolve, reject) => {
-    handlers.set(id, { onDelta: o.onDelta ?? (() => {}), onSearch: o.onSearch ?? (() => {}), resolve, reject, label: o.label ?? "" });
+    handlers.set(id, { onDelta: o.onDelta ?? (() => {}), onSearch: o.onSearch ?? (() => {}), resolve, reject, label: o.label ?? "", json: !!o.json });
     o.signal?.addEventListener("abort", () => {
       handlers.delete(id);
       invoke("ai_cancel", { id });
