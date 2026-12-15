@@ -40,6 +40,7 @@ Windows 10／11 · x64 與 ARM64 原生版 · 自備 AI key 或使用電腦上�
 | 🗣️ **真人感朗讀** | 用 VOICEVOX（預設ずんだもん）朗讀，助詞は／へ念成わ／え。沒裝引擎時改用 Windows 內建日文語音。 |
 | 💬 **問ZAKO先生** | 有個性的銀髮小老師，會用初學者聽得懂的白話講解。回覆裡的日文標振假名，也能切換成日文版並朗讀。 |
 | 🌐 **查證後再回答** | 作品名、流行用法這類容易過時的內容，AI 會先上網搜尋，並標示是官方譯名、中文圈通稱還是直譯。 |
+| 🎵 **看懂日文歌（Beta）** | 輸入歌名就有整首歌詞的振假名與逐句中文翻譯，還會整理寓意、單字和文法，可以匯出 PDF。 |
 | 📒 **生字本、文法、歌詞、紀錄** | 收藏單字、句型與歌詞翻譯，依查詢紀錄推薦新單字，所有清單都能邊打邊篩選。 |
 | 🔐 **資料留在你的電腦** | API key 存在 Windows 認證管理員，詞條與對話存在本機，App 不會自動上傳任何東西。 |
 
@@ -93,13 +94,15 @@ VOICEVOX 引擎（選用，從官方 GitHub 下載；量測時的最新版是 0.
 
 ## 第一次使用
 
-打開 App 會先看到啟動畫面。裝了 VOICEVOX 的話，ZAKO先生會跳出來念一聲「雑魚辞典」；沒裝就安靜地播完動畫。
+打開 App 會先看到啟動畫面，ZAKO先生會跳出來念一聲「雑魚辞典」。這段語音是內建的音檔，沒裝 VOICEVOX 也會播。
 
 第一次開啟還會跟著導覽走一遍設定，順序是：
 
 **歡迎 → 朗讀 → 外觀 → AI 供應商 → 使用順序 → 網路搜尋 → 完成**
 
 <img src="docs/images/onboard.png" alt="首次導覽的朗讀步驟：顯示 VOICEVOX 下載大小與需要的空間">
+
+走到最後的完成頁會噴彩帶，ZAKO先生也會說一聲「準備しました、よろしくお願いします！」（同樣是內建音檔）。
 
 每一步都可以略過。略過會讓某些功能不能用時（例如沒設定 AI），會先告訴你影響，再按一次「仍要略過」才會跳過。之後隨時能到「設定」修改，或按設定頁標題旁的「重新開啟導覽」再走一次。
 
@@ -128,7 +131,7 @@ VOICEVOX 引擎（選用，從官方 GitHub 下載；量測時的最新版是 0.
 
 在輸入框打字，按右邊的放大鏡或 Enter。單字、句型、整句、作品名稱都可以直接丟進來，中文或日文都行。
 
-<img src="docs/images/modes.png" alt="搜尋模式選單：自動、日→中、中→日、作品・流行語、外來語、人名・地名">
+<img src="docs/images/modes.png" alt="搜尋模式選單：自動、日→中、中→日、作品・流行語、歌詞（Beta）、外來語、人名・地名">
 
 一般用「自動」就好。AI 判斷錯了，或你想指定查法時，點輸入框右邊的膠囊切換模式：
 
@@ -205,7 +208,7 @@ VOICEVOX 引擎（選用，從官方 GitHub 下載；量測時的最新版是 0.
 
 <img src="docs/images/settings.png" alt="設定頁">
 
-AI 模型與使用順序、網路搜尋、朗讀、外觀、AI 用量、資料管理、更新和回報問題都在這裡。每一項的說明收在標籤旁的 ⓘ 圖示，滑鼠移上去就會顯示。
+外觀、AI 模型與使用順序（含歌詞翻譯模型）、網路搜尋、朗讀、ZAKO先生（打招呼泡泡、日文版與朗讀）、AI 用量（各功能的 token 與等待時間、輸出上限）、資料管理、更新和回報問題都在這裡。每一項的說明收在標籤旁的 ⓘ 圖示，滑鼠移上去就會顯示。
 
 ## 資料與隱私
 
@@ -294,7 +297,7 @@ Gemini 有免費額度。電腦上已經登入的 AI CLI 也能直接使用。
 - 重音辭典：[Kanjium](https://github.com/mifunetoshiro/kanjium)（Uros O.，CC BY-SA 4.0，底稿為 EDRDG 的 EDICT）
 - 漢字讀音（振假名檢查與補標）：[KANJIDIC2](https://www.edrdg.org/wiki/index.php/KANJIDIC_Project)（Electronic Dictionary Research and Development Group，[CC BY-SA 4.0](https://www.edrdg.org/edrdg/licence.html)）
 - 歌詞分詞與讀音（本機形態素解析）：[mecab_rs](https://github.com/gembleman/mecab_rs)（BSD-3-Clause）＋ IPADIC 2.7.0（Nara Institute of Science and Technology；大部分詞條源自 ICOT Free Software，NO WARRANTY，完整通知見 [`src-tauri/licenses/IPADIC.txt`](src-tauri/licenses/IPADIC.txt)）
-- JLPT 等級（小字卡）：[open-anki-jlpt-decks](https://github.com/jamsinclair/open-anki-jlpt-decks)（MIT），原始資料為 Jonathan Waller 的 JLPT 詞彙表（[tanos.co.uk](https://www.tanos.co.uk/jlpt/)，CC BY）
+- JLPT 等級（句中小單字卡）：[open-anki-jlpt-decks](https://github.com/jamsinclair/open-anki-jlpt-decks)（MIT），原始資料為 Jonathan Waller 的 JLPT 詞彙表（[tanos.co.uk](https://www.tanos.co.uk/jlpt/)，CC BY）
 - 簡繁轉換：[opencc-js](https://github.com/nk2028/opencc-js)（MIT／Apache-2.0）
 - 分享圖片：[html-to-image](https://github.com/bubkoo/html-to-image)（MIT）
 - 朗讀：[VOICEVOX](https://voicevox.hiroshiba.jp/)（VOICEVOX:ずんだもん）。啟動畫面與導覽完成頁的內建語音也是 VOICEVOX:ずんだもん 預先合成（`public/voice/`）。使用時請遵守 VOICEVOX 與[ずんだもん的使用規約](https://zunko.jp/con_ongen_kiyaku.html)。
