@@ -112,10 +112,14 @@ export function Home({
     const t = setTimeout(() => setBlockedHint(null), 6000);
     return () => clearTimeout(t);
   }, [blockedHint]);
-  const changeInput = (v: string) => {
-    const { text, blocked } = filterQuery(v);
-    setInput(text);
-    if (blocked.length) setBlockedHint(blockedMessage(blocked));
+  // 送出（Enter 或查詢鈕）時才過濾：打字時不動輸入框，注音等輸入法組字中的符號才看得到（使用者 2026-12-15 要求）
+  const submitInput = () => {
+    const { text, blocked } = filterQuery(input);
+    if (blocked.length) {
+      setInput(text);
+      setBlockedHint(blockedMessage(blocked));
+    } else setBlockedHint(null);
+    search(text, false, undefined, mode);
   };
   const [history, setHistory] = useState<Entry[]>([]);
   const [version, setVersion] = useState(0);
@@ -188,13 +192,17 @@ export function Home({
         className="search"
         onSubmit={(e) => {
           e.preventDefault();
-          search(input, false, undefined, mode);
+          submitInput();
         }}
       >
         <div className="search-box">
           <input
             value={input}
-            onChange={(e) => changeInput(e.target.value)}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              // 輸入法組字中的 Enter 是確認選字，不送出
+              if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault();
+            }}
             aria-describedby={blockedHint ? "blocked-hint" : undefined}
             placeholder={PLACEHOLDER[mode]}
             autoFocus
