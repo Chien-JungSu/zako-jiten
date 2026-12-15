@@ -20,6 +20,7 @@ import {
   Preview,
   resolveLines,
   streamLyrics,
+  fixRomajiEntry,
 } from "../lib/lyrics";
 import { retryJob, runJob, useJob } from "../lib/jobs";
 import { fitSize } from "../lib/kana";
@@ -592,7 +593,47 @@ function NoteBlock({ type, st, has, ready, onRetry, children }: { type: NoteType
   );
 }
 
+/**
+ * 先確認存著的歌詞是日文原文：之前存下的羅馬拼音版會在這裡換成日文版（使用者 2026-12-15 規格），
+ * 找不到日文版就只顯示說明，不顯示羅馬拼音（羅馬拼音沒辦法標振假名、分詞與查單字）。
+ */
 export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
+  const [st, setSt] = useState<{ id: number; entry?: Entry; error?: string } | null>(null);
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    setSt(null);
+    fixRomajiEntry(entry)
+      .then((r) => {
+        if (!alive) return;
+        if (r && "entry" in r) {
+          a.onChanged();
+          setSt({ id: entry.id, entry: r.entry });
+        } else setSt({ id: entry.id, error: r && "error" in r ? r.error : undefined });
+      })
+      .catch(() => alive && setSt({ id: entry.id }));
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entry.id, n]);
+  if (!st || st.id !== entry.id) return <article className="card lyrics-card"><div className="skeleton" /></article>;
+  if (st.error)
+    return (
+      <article className="card lyrics-card">
+        <div className="tag-row">
+          <span className="tag special"><Icon name="music" size={14} /> 歌詞</span>
+        </div>
+        <h1 className="headword jp" style={{ fontSize: fitSize((entry.core as LyricsCore).title, 44, 22, 6, 24) }}>{(entry.core as LyricsCore).title}</h1>
+        <div className="error-box">{st.error}</div>
+        <button className="btn" onClick={() => setN((x) => x + 1)}>重新查詢</button>
+      </article>
+    );
+  const e = st.entry ?? entry;
+  return <LyricsBody key={`${e.id}:${(e.core as LyricsCore).lrclib_id}`} entry={e} {...a} />;
+}
+
+function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
   // 不經 AI 找到的歌：中文歌名與介紹在背景補齊後更新（lyrics-core-updated）
   const [c, setCore] = useState(entry.core as LyricsCore);
   useEffect(() => {

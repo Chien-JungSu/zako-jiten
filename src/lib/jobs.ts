@@ -99,6 +99,12 @@ export function retryJob(key: string) {
 
 export const jobState = (key: string): JobState | undefined => JOBS.get(key);
 
+/** 停掉並忘記一個工作（歌詞換成日文版後，舊的翻譯工作作廢）。 */
+export function dropJob(key: string) {
+  JOBS.get(key)?.ctl.abort();
+  JOBS.delete(key);
+}
+
 /** 清除資料後：停掉所有背景生成。 */
 export function clearJobs() {
   JOBS.forEach((j) => j.ctl.abort());

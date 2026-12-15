@@ -416,7 +416,7 @@ async fn lyrics_get(track: String, artist: String) -> R<Option<music::Lyrics>> {
     debuglog::log(&format!(
         "lyrics[{track} / {artist}] {}",
         match &r {
-            Ok(Some(l)) => format!("LRCLIB #{} {} / {}", l.id, l.track, l.artist),
+            Ok(Some(l)) => format!("LRCLIB #{} {} / {} [{:?} {}]", l.id, l.track, l.artist, l.script, l.from),
             Ok(None) => "查無".into(),
             Err(e) => e.clone(),
         }
@@ -438,12 +438,18 @@ async fn lyrics_quick(inputs: Vec<String>) -> R<Option<music::Lyrics>> {
         "lyrics-quick[{}] {}",
         inputs.join(" | "),
         match &r {
-            Ok(Some(l)) => format!("LRCLIB #{} {} / {}", l.id, l.track, l.artist),
+            Ok(Some(l)) => format!("LRCLIB #{} {} / {} [{:?} {}]", l.id, l.track, l.artist, l.script, l.from),
             Ok(None) => "查無".into(),
             Err(e) => e.clone(),
         }
     ));
     r
+}
+
+/// 歌詞文字系統（ja／mixed／romaji／other）：打開舊歌詞條目時檢查是不是羅馬拼音版。
+#[tauri::command]
+fn lyrics_script(text: String) -> music::Script {
+    music::classify(&text)
 }
 
 /// 用 iTunes 找正式歌名與演唱者（輸入要對得上）。
@@ -726,6 +732,7 @@ pub fn run() {
             lyrics_get,
             music_preview,
             lyrics_quick,
+            lyrics_script,
             music_identify,
             morph_tokenize,
             word_local,

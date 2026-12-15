@@ -25,6 +25,11 @@ pub struct Lyrics {
     pub duration: f64,
     pub plain: String,
     pub synced: bool,
+    /// 歌詞的文字系統（使用者 2026-12-15 規格「避免羅馬拼音歌詞」）：只有 `ja` 會被採用；
+    /// `romaji`／`other`＝這首歌在 LRCLIB 只找到羅馬拼音或英文等版本，plain 是空的，前端當作查無日文歌詞。
+    pub script: Script,
+    /// 日文歌詞的來源：plain、synced、mixed（日文行夾羅馬拼音行，已拿掉羅馬拼音行）、lyricsfile（從 lyricsfile 救回）
+    pub from: &'static str,
 }
 
 /// 比對用：轉小寫、去掉空白與常見標點（全形半形都算）。
@@ -40,23 +45,221 @@ pub fn norm(s: &str) -> String {
         .collect()
 }
 
+/// 歌詞文字系統。
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Script {
+    /// 日文原文（可夾英文段落）
+    Ja,
+    /// 日文行和羅馬拼音行交錯（同一首歌兩種寫法並列）
+    Mixed,
+    /// 羅馬拼音
+    Romaji,
+    /// 英文翻譯、中文等其他文字，或沒有內容
+    Other,
+}
+
+fn is_kana(c: char) -> bool {
+    matches!(c, '\u{3041}'..='\u{309F}' | '\u{30A1}'..='\u{30FA}' | '\u{30FC}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9D}')
+}
+fn is_kanji(c: char) -> bool {
+    matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{F900}'..='\u{FAFF}' | '々' | '〆')
+}
+
+const ONSETS: [&str; 28] = ["ch", "sh", "ts", "ky", "gy", "ny", "hy", "by", "py", "my", "ry", "j", "f", "k", "g", "s", "z", "t", "d", "n", "h", "b", "p", "m", "y", "r", "w", "v"];
+fn is_vowel(c: char) -> bool {
+    "aiueoāīūēō".contains(c)
+}
+
+/// 這個英文字能不能完整拆成日文音節（ka、shi、tsu、kyo、っ的重複子音、ん）。英文單字大多拆不完（the、love、you）。
+pub fn romaji_word(w: &str) -> bool {
+    let w: Vec<char> = w.to_lowercase().chars().collect();
+    if w.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    'outer: while i < w.len() {
+        if is_vowel(w[i]) {
+            i += 1;
+            continue;
+        }
+        // 促音：kk、tt、ss、pp… 或 tch
+        if i + 1 < w.len() && w[i] == w[i + 1] && "kgsztdpbcmfjhrwy".contains(w[i]) {
+            i += 1;
+        } else if w[i..].starts_with(&['t', 'c', 'h']) {
+            i += 1;
+        }
+        for o in ONSETS {
+            let oc: Vec<char> = o.chars().collect();
+            if w[i..].starts_with(&oc) && i + oc.len() < w.len() && is_vowel(w[i + oc.len()]) {
+                i += oc.len() + 1;
+                continue 'outer;
+            }
+        }
+        if w[i] == 'n' {
+            i += 1; // ん
+            continue;
+        }
+        return false;
+    }
+    true
+}
+
+fn latin_words(line: &str) -> Vec<&str> {
+    line.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()).collect()
+}
+
+/// 整行都是羅馬拼音（沒有假名漢字、至少兩個字、每個字都拆得成日文音節）。
+fn romaji_line(line: &str) -> bool {
+    if line.chars().any(|c| is_kana(c) || is_kanji(c)) {
+        return false;
+    }
+    let w = latin_words(line);
+    w.len() >= 2 && w.iter().all(|x| romaji_word(x))
+}
+
+/// 判定歌詞的文字系統。門檻用 LRCLIB 的實際資料校準（見 tests 與 CLAUDE.md）：
+/// - 日文：假名至少 10 個、假名占「假名＋漢字」至少 20%（排除中文翻譯版），
+///   而且「含假名或漢字的行」占一半以上，或假名占所有字母（假名＋漢字＋英文字母）15% 以上。
+///   英文多的日文歌（Bling-Bang-Bang-Born：日文行 71%、假名占比 26%；SPECIALZ：66%、34%）照樣算日文。
+/// - 日文裡整行羅馬拼音的行占 15% 以上＝日文與羅馬拼音並列（Mixed）。
+/// - 不是日文時，英文單字有 60% 以上拆得成日文音節＝羅馬拼音（實測羅馬拼音版約 83%，英文翻譯約 26～34%），否則是其他。
+pub fn classify(text: &str) -> Script {
+    let (mut kana, mut kanji, mut latin, mut lines, mut ja_lines, mut ro_lines) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut words, mut ro_words) = (0usize, 0usize);
+    for l in text.lines() {
+        let k = l.chars().filter(|&c| is_kana(c)).count();
+        let h = l.chars().filter(|&c| is_kanji(c)).count();
+        let a = l.chars().filter(|c| c.is_ascii_alphabetic()).count();
+        if k + h + a == 0 {
+            continue;
+        }
+        lines += 1;
+        if k + h > 0 {
+            ja_lines += 1;
+        }
+        if romaji_line(l) {
+            ro_lines += 1;
+        }
+        kana += k;
+        kanji += h;
+        latin += a;
+        for w in latin_words(l) {
+            words += 1;
+            ro_words += romaji_word(w) as usize;
+        }
+    }
+    if lines == 0 {
+        return Script::Other;
+    }
+    let ja = kana >= 10 && kana * 5 >= kana + kanji && (ja_lines * 2 >= lines || kana * 100 >= 15 * (kana + kanji + latin));
+    if ja {
+        return if ro_lines * 100 >= 15 * lines { Script::Mixed } else { Script::Ja };
+    }
+    if words >= 5 && ro_words * 10 >= words * 6 {
+        Script::Romaji
+    } else {
+        Script::Other
+    }
+}
+
+/// 日文與羅馬拼音並列的歌詞：拿掉整行羅馬拼音的行，剩下的是日文才採用。
+fn drop_romaji_lines(text: &str) -> Option<String> {
+    let out = text.lines().filter(|l| !romaji_line(l)).collect::<Vec<_>>().join("\n");
+    (classify(&out) == Script::Ja).then_some(out)
+}
+
+/// LRCLIB 的 lyricsfile（YAML 字串，或物件）裡 lines[].text 的逐行文字；解析不了回傳 None。
+/// 羅馬拼音條目的 lyricsfile 常有日文原文（〈怪獣の花唄〉#1408236）。只取最上層 lines 清單的 text，
+/// 後面另外附的羅馬拼音段落不會混進來。
+pub fn lyricsfile_lines(v: &Value) -> Option<String> {
+    let lf = v.get("lyricsfile")?;
+    let out: Vec<String> = match lf {
+        Value::Object(_) => lf.get("lines")?.as_array()?.iter().map(|x| x.get("text").and_then(Value::as_str).unwrap_or("").to_string()).collect(),
+        Value::String(s) => {
+            let mut in_lines = false;
+            let mut out = Vec::new();
+            for l in s.lines() {
+                if l.trim_end() == "lines:" {
+                    in_lines = true;
+                    continue;
+                }
+                if !in_lines {
+                    continue;
+                }
+                // 另一個最上層的鍵：lines 結束
+                if !l.is_empty() && !l.starts_with(' ') && !l.starts_with('-') {
+                    break;
+                }
+                if let Some(rest) = l.strip_prefix("- text:") {
+                    out.push(yaml_scalar(rest.trim())?);
+                }
+            }
+            out
+        }
+        _ => return None,
+    };
+    let text = out.join("\n").trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// YAML 單行純量：'單引號'（'' 是 '）、"雙引號"（照 JSON 跳脫）或不加引號。
+fn yaml_scalar(s: &str) -> Option<String> {
+    if let Some(inner) = s.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
+        return Some(inner.replace("''", "'"));
+    }
+    if s.starts_with('"') {
+        return serde_json::from_str::<String>(s).ok();
+    }
+    Some(s.to_string())
+}
+
+/// 把一筆 LRCLIB 結果轉成歌詞。plain 與 synced 分開判定，用是日文的那個（plain 優先）；
+/// 都不是日文時依序試：拿掉羅馬拼音行、lyricsfile 救援。還是沒有就回傳 script＝romaji／other、plain 空白。
 fn to_lyrics(v: &Value) -> Option<Lyrics> {
-    let plain = v.get("plainLyrics").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    let synced_text = v.get("syncedLyrics").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    // 只有同步歌詞時，把時間標記拿掉當純文字用
-    let plain = if plain.is_empty() && !synced_text.is_empty() { strip_lrc(&synced_text) } else { plain };
-    if plain.is_empty() || v.get("instrumental").and_then(Value::as_bool).unwrap_or(false) {
+    if v.get("instrumental").and_then(Value::as_bool).unwrap_or(false) {
         return None;
     }
+    // 有些條目的 plainLyrics 也夾著時間標記或 [ti:…] 標籤
+    let plain = strip_lrc(v.get("plainLyrics").and_then(Value::as_str).unwrap_or(""));
+    let synced_raw = v.get("syncedLyrics").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let synced = strip_lrc(&synced_raw);
+    if plain.is_empty() && synced.is_empty() {
+        return None;
+    }
+    let (sp, ss) = (classify(&plain), classify(&synced));
+    let (text, script, from) = if sp == Script::Ja {
+        (plain, Script::Ja, "plain")
+    } else if ss == Script::Ja {
+        (synced, Script::Ja, "synced")
+    } else if let Some(t) = [(sp, &plain), (ss, &synced)].iter().find(|(s, _)| *s == Script::Mixed).and_then(|(_, t)| drop_romaji_lines(t)) {
+        (t, Script::Ja, "mixed")
+    } else if let Some(t) = lyricsfile_lines(v).filter(|t| classify(t) == Script::Ja) {
+        (t, Script::Ja, "lyricsfile")
+    } else {
+        let s = if sp == Script::Romaji || ss == Script::Romaji { Script::Romaji } else { Script::Other };
+        (String::new(), s, "")
+    };
     Some(Lyrics {
         id: v.get("id").and_then(Value::as_i64).unwrap_or(0),
         track: v.get("trackName").and_then(Value::as_str).unwrap_or("").to_string(),
         artist: v.get("artistName").and_then(Value::as_str).unwrap_or("").to_string(),
         album: v.get("albumName").and_then(Value::as_str).unwrap_or("").to_string(),
         duration: v.get("duration").and_then(Value::as_f64).unwrap_or(0.0),
-        plain,
-        synced: !synced_text.is_empty(),
+        plain: text,
+        synced: !synced_raw.is_empty() && ss == Script::Ja,
+        script,
+        from,
     })
+}
+
+/// 選歌詞的優先順序：原本就是日文（plain／synced）> 拿掉羅馬拼音行或 lyricsfile 救回的日文 > 不採用。
+fn tier(l: &Lyrics) -> i32 {
+    match (l.script, l.from) {
+        (Script::Ja, "plain" | "synced") => 2,
+        (Script::Ja, _) => 1,
+        _ => 0,
+    }
 }
 
 /// 「[01:23.45] 歌詞」→「歌詞」
@@ -64,19 +267,23 @@ pub fn strip_lrc(s: &str) -> String {
     s.lines()
         .map(|l| {
             let mut t = l.trim();
+            // 只拿掉時間標記與 [ti:…] 這類標籤（括號裡有冒號）；[Chorus] 之類的歌詞照留
             while t.starts_with('[') {
                 match t.find(']') {
-                    Some(i) => t = t[i + 1..].trim_start(),
-                    None => break,
+                    Some(i) if t[..i].contains(':') => t = t[i + 1..].trim_start(),
+                    _ => break,
                 }
             }
             t.to_string()
         })
         .collect::<Vec<_>>()
         .join("\n")
+        .trim()
+        .to_string()
 }
 
-/// 從搜尋結果挑最符合的：歌名相同優先，再看演唱者；有歌詞的才算。
+/// 從搜尋結果挑最符合的：先看文字系統（日文原文優先，羅馬拼音／英文不採用），同為日文再看歌名、演唱者、同步歌詞。
+/// 所有候選都判定完才選，不是先到先贏。對得上歌名的只有羅馬拼音／英文版時，回傳 script≠ja 的那筆（plain 空白）讓前端說明原因。
 pub fn pick(results: &[Value], track: &str, artist: &str) -> Option<Lyrics> {
     let (nt, na) = (norm(track), norm(artist));
     let score = |l: &Lyrics| {
@@ -95,23 +302,32 @@ pub fn pick(results: &[Value], track: &str, artist: &str) -> Option<Lyrics> {
             }
         }
         if l.synced {
-            s += 1; // 同步歌詞通常比較完整、有人校對過
+            s += 1; // 同步歌詞通常比較完整、有人校對過（只算日文的同步歌詞）
         }
-        s
+        // 文字系統的權重高於歌名、演唱者與同步歌詞的總和（最多 8 分）
+        s + tier(l) * 100
     };
     let mut best: Option<(i32, Lyrics)> = None;
     for l in results.iter().filter_map(to_lyrics) {
-        let s = score(&l);
         // 歌名完全對不上就不採用，避免拿到別首歌的歌詞
         let lt = norm(&l.track);
         if !(lt == nt || (!nt.is_empty() && (lt.contains(&nt) || nt.contains(&lt)))) {
             continue;
         }
+        let s = score(&l);
         if best.as_ref().map_or(true, |(b, _)| s > *b) {
             best = Some((s, l));
         }
     }
     best.map(|(_, l)| l)
+}
+
+/// 兩個結果取比較好的（日文優先；都不是日文時留第一個，給前端說明用）。
+fn better(a: Option<Lyrics>, b: Option<Lyrics>) -> Option<Lyrics> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if tier(&b) > tier(&a) { b } else { a }),
+        (a, b) => a.or(b),
+    }
 }
 
 async fn get_json(url: &str, query: &[(&str, &str)]) -> Result<Option<Value>, String> {
@@ -127,32 +343,35 @@ async fn get_json(url: &str, query: &[(&str, &str)]) -> Result<Option<Value>, St
 }
 
 /// 依歌名與演唱者向 LRCLIB 取歌詞：先精確查詢，再用歌名＋演唱者搜尋，最後只用歌名搜尋。
+/// 精確查詢的結果也要判定文字系統：原本就是日文才直接用，否則留著當候選、繼續搜尋日文版
+/// （〈怪獣の花唄〉的 /api/get 回的正是羅馬拼音那筆）。
 pub async fn lyrics(track: &str, artist: &str) -> Result<Option<Lyrics>, String> {
     let track = track.trim();
     let artist = artist.trim();
     if track.is_empty() {
         return Ok(None);
     }
+    let mut got: Option<Lyrics> = None;
     if !artist.is_empty() {
         if let Some(v) = get_json("https://lrclib.net/api/get", &[("track_name", track), ("artist_name", artist)]).await? {
-            if let Some(l) = to_lyrics(&v) {
-                return Ok(Some(l));
+            got = to_lyrics(&v);
+            if got.as_ref().is_some_and(|l| tier(l) == 2) {
+                return Ok(got);
             }
         }
         if let Some(Value::Array(a)) =
             get_json("https://lrclib.net/api/search", &[("track_name", track), ("artist_name", artist)]).await?
         {
-            if let Some(l) = pick(&a, track, artist) {
-                return Ok(Some(l));
+            got = better(got, pick(&a, track, artist));
+            if got.as_ref().is_some_and(|l| tier(l) == 2) {
+                return Ok(got);
             }
         }
     }
     if let Some(Value::Array(a)) = get_json("https://lrclib.net/api/search", &[("track_name", track)]).await? {
-        if let Some(l) = pick(&a, track, artist) {
-            return Ok(Some(l));
-        }
+        got = better(got, pick(&a, track, artist));
     }
-    Ok(None)
+    Ok(got)
 }
 
 /// 使用者輸入就是「歌名」或「歌名 演唱者」（含反過來）時，對得上的才採用。
@@ -170,31 +389,36 @@ pub async fn quick(inputs: &[String]) -> Result<Option<Lyrics>, String> {
     });
     let results = futures_util::future::join_all(jobs).await;
     let mut err = None;
+    let mut got: Option<Lyrics> = None;
     for (q, r) in results {
         match r {
-            Ok(Some(Value::Array(a))) => {
-                let mut best: Option<(i32, Lyrics)> = None;
-                for l in a.iter().filter_map(to_lyrics) {
-                    if !input_matches(&q, &l.track, &l.artist) {
-                        continue;
-                    }
-                    let s = (norm(&q) != norm(&l.track)) as i32 * 2 + l.synced as i32;
-                    if best.as_ref().map_or(true, |(b, _)| s > *b) {
-                        best = Some((s, l));
-                    }
-                }
-                if let Some((_, l)) = best {
-                    return Ok(Some(l));
-                }
-            }
+            Ok(Some(Value::Array(a))) => got = better(got, quick_pick(&a, &q)),
             Ok(_) => {}
             Err(e) => err = Some(e),
         }
+        if got.as_ref().is_some_and(|l| tier(l) > 0) {
+            return Ok(got);
+        }
     }
     match err {
-        Some(e) if inputs.len() == 1 => Err(e),
-        _ => Ok(None),
+        Some(e) if inputs.len() == 1 && got.is_none() => Err(e),
+        _ => Ok(got),
     }
+}
+
+/// quick 的選法：輸入要和歌名（或歌名＋演唱者）完全對得上；文字系統優先，其次是「輸入含演唱者」與同步歌詞。
+pub fn quick_pick(results: &[Value], q: &str) -> Option<Lyrics> {
+    let mut best: Option<(i32, Lyrics)> = None;
+    for l in results.iter().filter_map(to_lyrics) {
+        if !input_matches(q, &l.track, &l.artist) {
+            continue;
+        }
+        let s = tier(&l) * 100 + (norm(q) != norm(&l.track)) as i32 * 2 + l.synced as i32;
+        if best.as_ref().map_or(true, |(b, _)| s > *b) {
+            best = Some((s, l));
+        }
+    }
+    best.map(|(_, l)| l)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -305,9 +529,9 @@ mod tests {
     #[test]
     fn picks_matching_lyrics() {
         let r = vec![
-            json!({"id":1,"trackName":"別の歌","artistName":"tuki.","plainLyrics":"x"}),
-            json!({"id":2,"trackName":"晩餐歌","artistName":"someone","plainLyrics":"a"}),
-            json!({"id":3,"trackName":"晩餐歌","artistName":"tuki.","plainLyrics":"b","syncedLyrics":"[00:01.00]b"}),
+            json!({"id":1,"trackName":"別の歌","artistName":"tuki.","plainLyrics":KAIJU_JA}),
+            json!({"id":2,"trackName":"晩餐歌","artistName":"someone","plainLyrics":KAIJU_JA}),
+            json!({"id":3,"trackName":"晩餐歌","artistName":"tuki.","plainLyrics":KAIJU_JA,"syncedLyrics":"[00:01.00]思い出すのは君の歌\n[00:02.00]会話よりも鮮明だ\n[00:03.00]いつも探すんだよ"}),
             json!({"id":4,"trackName":"晩餐歌","artistName":"tuki.","instrumental":true}),
         ];
         assert_eq!(pick(&r, "晩餐歌", "tuki").map(|l| l.id), Some(3));
@@ -339,4 +563,99 @@ mod tests {
         assert_eq!(p.artwork, "a/300x300bb.jpg");
         assert!(pick_preview(&r, "晩餐歌", "米津玄師").is_none());
     }
+
+    // ---- 羅馬拼音歌詞（使用者 2026-12-15 規格）：fixture 取自 LRCLIB 實際資料的開頭幾行，不打真實 API ----
+    const KAIJU_JA: &str = "思い出すのは君の歌\n会話よりも鮮明だ\nどこに行ってしまったの\nいつも探すんだよ\n思い出すのは\n君の歌\n歌い笑う顔が鮮明だ\n君に似合うんだよ";
+    const KAIJU_RO: &str = "Omoidasu no wa kimi no uta\nKaiwa yori mo senmei da\nDoko ni itte shimatta no\nItsumo sagasun da yo\nOmoidasu no wa\nKimi no uta\nUtai warau kao ga senmei da\nKimi ni niau n da yo";
+    const KAIJU_LF: &str = "version: '1.0'\nmetadata:\n  title: 怪獣の花唄\n  artist: Vaundy\n  language: ja\nlines:\n- text: 思い出すのは君の歌\n  start_ms: 212\n  words:\n  - text: 思い出すのは君の歌\n    start_ms: 212\n- text: 会話よりも鮮明だ\n  start_ms: 3467\n- text: ''\n- text: どこに行ってしまったの\n- text: \"いつも探すんだよ\"\nromanization:\n  - Omoidasu no wa kimi no uta\n";
+    const MIXED_EN: &str = "(Yeah, born)\nチート、gifted、荒くれ\nBling-bang-bang, bling-bang-bang-born\nBling-bang-bang, bling-bang-bang-born\n一番勝者は誰だ\n文句なしの最強だ\nI'm the one, I'm the one\n死ぬほど眩しい";
+    const EN: &str = "The smile that conquers the media\nThe mysterious secret that keeps them guessing\nEverything about her is so alluring\nYou're my savior, you're my saving grace\nYou're the perfect idol";
+    const ZH: &str = "回想起來的是你的歌\n比對話還要鮮明\n你到底去了哪裡\n我總是在尋找";
+
+    fn entry(id: i64, plain: &str, synced: &str) -> Value {
+        let synced = synced.lines().enumerate().map(|(i, l)| format!("[00:{i:02}.00] {l}")).collect::<Vec<_>>().join("\n");
+        json!({"id": id, "trackName": "怪獣の花唄", "artistName": "Vaundy", "albumName": "strobo", "plainLyrics": plain, "syncedLyrics": synced})
+    }
+
+    #[test]
+    fn classifies_scripts() {
+        assert_eq!(classify(KAIJU_JA), Script::Ja);
+        assert_eq!(classify(KAIJU_RO), Script::Romaji);
+        assert_eq!(classify(MIXED_EN), Script::Ja, "英文副歌多的日文歌不能誤殺");
+        assert_eq!(classify(EN), Script::Other, "英文翻譯版不採用");
+        assert_eq!(classify(ZH), Script::Other, "中文翻譯（沒有假名）不採用");
+        // 日文行和羅馬拼音行交錯（實例：〈アイドル〉#2116394）
+        let inter = KAIJU_JA.lines().zip(KAIJU_RO.lines()).flat_map(|(a, b)| [a, b]).collect::<Vec<_>>().join("\n");
+        assert_eq!(classify(&inter), Script::Mixed);
+        assert_eq!(drop_romaji_lines(&inter).as_deref(), Some(KAIJU_JA));
+        assert!(romaji_word("shimatta") && romaji_word("sagasun") && romaji_word("kyou") && romaji_word("tsuzuku"));
+        assert!(!romaji_word("the") && !romaji_word("love") && !romaji_word("smile") && !romaji_word("oh"));
+    }
+
+    #[test]
+    fn plain_and_synced_judged_separately() {
+        // plain 羅馬拼音、synced 日文 → 用 synced
+        let l = to_lyrics(&entry(1, KAIJU_RO, KAIJU_JA)).unwrap();
+        assert_eq!((l.script, l.from, l.synced), (Script::Ja, "synced", true));
+        assert!(l.plain.starts_with("思い出すのは"));
+        // plain 日文、synced 羅馬拼音 → 用 plain，不算同步歌詞
+        let l = to_lyrics(&entry(2, KAIJU_JA, KAIJU_RO)).unwrap();
+        assert_eq!((l.script, l.from, l.synced), (Script::Ja, "plain", false));
+    }
+
+    #[test]
+    fn kaiju_picks_japanese_over_romaji() {
+        // 實際順序：羅馬拼音＋同步歌詞排前面（#1408236、#30436183），日文版在後面
+        let r = vec![entry(1408236, KAIJU_RO, KAIJU_RO), entry(30436183, KAIJU_RO, KAIJU_RO), entry(19912792, KAIJU_JA, KAIJU_JA), entry(20532666, KAIJU_JA, "")];
+        let l = pick(&r, "怪獣の花唄", "Vaundy").unwrap();
+        assert_eq!((l.id, l.script), (19912792, Script::Ja));
+        let q = quick_pick(&r, "怪獣の花唄 Vaundy").unwrap();
+        assert_eq!(q.id, 19912792);
+    }
+
+    #[test]
+    fn exact_get_romaji_does_not_stop_search() {
+        // /api/get 回羅馬拼音那筆：不是日文原文（tier 2），lyrics() 會繼續搜尋，搜尋到的日文版勝出
+        let got = to_lyrics(&entry(1408236, KAIJU_RO, KAIJU_RO));
+        assert!(got.as_ref().is_some_and(|l| tier(l) < 2));
+        let r = vec![entry(1408236, KAIJU_RO, KAIJU_RO), entry(19912792, KAIJU_JA, KAIJU_JA)];
+        assert_eq!(better(got, pick(&r, "怪獣の花唄", "Vaundy")).map(|l| l.id), Some(19912792));
+    }
+
+    #[test]
+    fn lyricsfile_rescue_is_last_resort() {
+        let mut ro = entry(1408236, KAIJU_RO, KAIJU_RO);
+        ro["lyricsfile"] = json!(KAIJU_LF);
+        let l = to_lyrics(&ro).unwrap();
+        assert_eq!((l.script, l.from), (Script::Ja, "lyricsfile"));
+        assert_eq!(l.plain, "思い出すのは君の歌\n会話よりも鮮明だ\n\nどこに行ってしまったの\nいつも探すんだよ");
+        // 有原本就是日文的條目時，救援的排後面
+        let r = vec![ro.clone(), entry(19912792, KAIJU_JA, "")];
+        assert_eq!(pick(&r, "怪獣の花唄", "Vaundy").map(|l| l.id), Some(19912792));
+        // 解析不了就當沒有
+        ro["lyricsfile"] = json!("not: [valid");
+        assert_eq!(to_lyrics(&ro).unwrap().script, Script::Romaji);
+        ro["lyricsfile"] = json!({"lines": [{"text": "思い出すのは君の歌"}, {"text": "会話よりも鮮明だ"}, {"text": "いつも探すんだよ"}]});
+        assert_eq!(to_lyrics(&ro).unwrap().from, "lyricsfile");
+    }
+
+    #[test]
+    fn romaji_or_english_only_is_not_adopted() {
+        let r = vec![entry(1, KAIJU_RO, KAIJU_RO), entry(2, EN, "")];
+        let l = pick(&r, "怪獣の花唄", "Vaundy").unwrap();
+        assert_eq!(l.script, Script::Romaji);
+        assert!(l.plain.is_empty(), "只有羅馬拼音時不給歌詞內容");
+        let l = pick(&[entry(3, EN, "")], "怪獣の花唄", "Vaundy").unwrap();
+        assert_eq!((l.script, l.plain.as_str()), (Script::Other, ""));
+        assert_eq!(quick_pick(&r, "怪獣の花唄").map(|l| l.script), Some(Script::Romaji));
+    }
+
+    #[test]
+    fn plain_with_lrc_tags() {
+        let v = json!({"id": 9, "trackName": "怪獣の花唄", "artistName": "Vaundy", "plainLyrics": format!("[ti:怪獣の花唄]\r\n[ar:Vaundy]\r\n\r\n{KAIJU_JA}"), "syncedLyrics": ""});
+        assert_eq!(to_lyrics(&v).unwrap().plain, KAIJU_JA);
+        assert_eq!(strip_lrc("[Chorus]\n[00:01.00]君"), "[Chorus]\n君");
+    }
+
 }
+

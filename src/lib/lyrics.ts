@@ -9,6 +9,8 @@ import { api, Entry, parseJson, recordTiming, streamAI } from "./api";
 import { LYRICS_ALIGN_SYSTEM, LYRICS_ID_SYSTEM, LYRICS_LINES_SYSTEM, SEARCH_RULES } from "./prompts";
 import { lyricsPrefer, tokenLimit } from "./settings";
 import { parsePartialJson } from "./partialJson";
+import { dropJob } from "./jobs";
+import { dropNotes } from "./lyricsNotes";
 import { toJaGlyphs, toTrad } from "./zh";
 import type { Section } from "./lookup";
 
@@ -78,7 +80,16 @@ export interface Lyrics {
   duration: number;
   plain: string;
   synced: boolean;
+  /** 文字系統：只有 ja 有歌詞內容；romaji／other＝LRCLIB 只找到羅馬拼音或英文等版本（plain 空白） */
+  script: LyricsScript;
+  /** 日文歌詞的來源（plain／synced／mixed／lyricsfile） */
+  from: string;
 }
+
+export type LyricsScript = "ja" | "mixed" | "romaji" | "other";
+/** 後端的歌詞文字系統判定（music::classify）；判定不了當作日文，不擋歌詞 */
+export const lyricsScript = (text: string) => invoke<LyricsScript>("lyrics_script", { text }).catch(() => "ja" as LyricsScript);
+const isJa = (l: Lyrics | null | undefined): l is Lyrics => !!l && (l.script ?? "ja") === "ja" && !!l.plain.trim();
 
 export interface Preview {
   track: string;
@@ -280,13 +291,22 @@ export function lookupLyrics(query: string, onSearch?: (q: string) => void, onSt
           return e;
         });
     };
+    // LRCLIB 上對得上歌名、卻只有羅馬拼音或英文版（使用者 2026-12-15 規格：不默默採用，找不到日文版要說明）
+    let nonJa = null as LyricsScript | null;
+    const note = (l: Lyrics | null) => {
+      if (l && (l.script ?? "ja") !== "ja" && !nonJa) nonJa = l.script;
+    };
     const quick = await quickP;
-    if (quick) return save(quick, {}, false, true, await localReading(quick.track));
+    note(quick);
+    if (isJa(quick)) return save(quick, {}, false, true, await localReading(quick.track));
     const it = await itunesP;
     if (it) {
       onStatus?.(`步驟 2/3：正在從 LRCLIB 取得歌詞：${it.track}／${it.artist}`);
       const lyr = await lyricsGet(it.track, it.artist).catch(() => null);
-      if (lyr && normTitle(lyr.track) === normTitle(it.track)) return save(lyr, {}, false, true, await localReading(lyr.track));
+      if (lyr && normTitle(lyr.track) === normTitle(it.track)) {
+        note(lyr);
+        if (isJa(lyr)) return save(lyr, {}, false, true, await localReading(lyr.track));
+      }
     }
 
     // 輸入對不上任何歌名（中文譯名、羅馬拼音、打錯字…）：請 AI 上網查原名
@@ -305,12 +325,17 @@ export function lookupLyrics(query: string, onSearch?: (q: string) => void, onSt
     // AI 查到的原名先查；沒有再把其他寫法同時查，照優先順序取第一個有結果的
     const tries = [title, ...(id.alt_titles ?? []).map((t) => String(t ?? "").trim()), jq, q].filter((t, i, a) => t && a.indexOf(t) === i);
     let lyr: Lyrics | null = await lyricsGet(tries[0], artist).catch(() => null);
-    if (!lyr && tries.length > 1) {
+    note(lyr);
+    if (!isJa(lyr) && tries.length > 1) {
       const all = await Promise.all(tries.slice(1).map((t) => lyricsGet(t, artist).catch(() => null)));
-      lyr = all.find((l) => !!l) ?? null;
+      all.forEach(note);
+      lyr = all.find(isJa) ?? null;
     }
-    if (!lyr) {
-      const msg = `LRCLIB 沒有收錄「${title}」${artist ? `（${artist}）` : ""}的歌詞。可以試試換個寫法，或加上演唱者。`;
+    if (!isJa(lyr)) {
+      const who = `「${title}」${artist ? `（${artist}）` : ""}`;
+      const msg = nonJa
+        ? `LRCLIB 上${who}只有${nonJa === "romaji" ? "羅馬拼音" : "英文或其他語言"}版本，找不到日文原文歌詞。羅馬拼音沒辦法標振假名、分詞與查單字，所以不顯示。`
+        : `LRCLIB 沒有收錄${who}的歌詞。可以試試換個寫法，或加上演唱者。`;
       missSet(q, msg);
       throw new Error(msg);
     }
@@ -319,6 +344,36 @@ export function lookupLyrics(query: string, onSearch?: (q: string) => void, onSt
   inflight.set(q, p);
   p.finally(() => inflight.delete(q)).catch(() => {});
   return p;
+}
+
+/**
+ * 舊快取（使用者 2026-12-15 規格「避免羅馬拼音歌詞」7）：之前存的歌詞若是羅馬拼音版，打開時重新查日文版。
+ * 查到就換掉歌詞與 LRCLIB 編號，清掉舊的翻譯、對照與整理（重新翻譯）；查不到回傳說明，不顯示羅馬拼音。
+ * 回傳 null＝這份歌詞是日文，照常顯示。
+ */
+const CHECKED = new Set<number>();
+export async function fixRomajiEntry(entry: Entry): Promise<{ entry: Entry } | { error: string } | null> {
+  const c = entry.core as LyricsCore;
+  if (CHECKED.has(entry.id)) return null;
+  const script = await lyricsScript(c.lines.join("\n"));
+  if (script === "ja") {
+    CHECKED.add(entry.id);
+    return null;
+  }
+  const lyr = await lyricsGet(c.title, c.artist).catch(() => null);
+  if (!isJa(lyr)) {
+    return {
+      error: `這份歌詞是${script === "romaji" || script === "mixed" ? "羅馬拼音" : "英文或其他語言"}版本（之前查詢時存下的）。LRCLIB 目前找不到「${c.title}」的日文原文歌詞，羅馬拼音沒辦法標振假名、分詞與查單字，所以不顯示。`,
+    };
+  }
+  const next: LyricsCore = { ...c, lines: splitLyrics(lyr.plain), lrclib_id: lyr.id, synced: lyr.synced, album: c.album || lyr.album };
+  await invoke("entry_update_core", { id: entry.id, summary: entry.summary, core: next });
+  await api.saveDetail(entry.id, "");
+  dropJob(`lyrics:${entry.id}`);
+  dropNotes(entry.id);
+  CHECKED.add(entry.id);
+  const fresh = await api.get(entry.id);
+  return fresh ? { entry: fresh } : null;
 }
 
 export interface ParsedLyrics {

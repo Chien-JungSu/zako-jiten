@@ -295,6 +295,13 @@ export const refreshNotes = (entryId: number) => startNotes(entryId, { refresh: 
 /** 單段重試 */
 export const retryNote = (entryId: number, type: NoteType) => startNotes(entryId, { only: [type] });
 
+/** 停掉並忘記一首歌的整理（歌詞換成日文版後重新產生） */
+export function dropNotes(entryId: number) {
+  NOTES.get(entryId)?.ctl.abort();
+  NOTES.delete(entryId);
+  LISTENERS.get(entryId)?.forEach((f) => f());
+}
+
 /** 清除資料後：停掉所有整理 */
 export function clearNotes() {
   NOTES.forEach((n) => n.ctl.abort());
