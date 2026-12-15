@@ -1,5 +1,6 @@
 // 振假名對齊的回歸檢查：npm run check:furigana
-import { furigana, annotate, readingFits, addKnownReadings, fallbackRuby, kunStem } from "../src/lib/furigana";
+import { romaji, furigana, annotate, readingFits, addKnownReadings, fallbackRuby, kunStem } from "../src/lib/furigana";
+import { lineRomaji } from "../src/lib/lineRomaji";
 import { chatSpeechText, patternReading, speechKana } from "../src/lib/tts";
 const show = (p: any[]) => p.map((x) => (x.r ? `${x.t}[${x.r}]` : x.t)).join("");
 const cases: [string, any, string][] = [
@@ -73,6 +74,26 @@ cases.push(["zh paren reading", annotate("「約定（やくそく）」是中�
 cases.push(["ja paren reading known", annotate("「丈夫（じょうぶ）」是結實", []), "「丈夫[じょうぶ]」是結實"]);
 cases.push(["jaSpans zh mixed", annotate("這是中文的說法，学校に行く", T, { jaSpans: true }), "這是中文的說法，学校[がっこう]に行く"]);
 cases.push(["example sentence ja", fallbackRuby("手紙を開ける"), "手紙[てがみ]を開[あ]ける"]);
+// 歌詞羅馬拼音的促音（使用者 2026-12-15〈だって僕は〉實例）：分詞用 IPADIC 實際切法
+const lr = (a: [string, string, string?][]) => [{ t: lineRomaji(a.map(([text, reading, pos]) => ({ text, reading, lemma: null, pos }))) ?? "(null)" }];
+const R: [string, [string, string, string?][], string][] = [
+  ["寒かった", [["少し", "すこし"], ["寒かっ", "さむかっ"], ["た", "た", "助動詞"], ["な", "な", "助詞"]], "sukoshi samukatta na"],
+  ["だっけ", [["震え", "ふるえ"], ["て", "て", "助詞"], ["い", "い"], ["た", "た", "助動詞"], ["ん", "ん"], ["だ", "だ", "助動詞"], ["っけ", "っけ", "助詞"]], "furue te i ta n dakke"],
+  ["空回って", [["空", "そら"], ["回っ", "まわっ"], ["て", "て", "助詞"]], "sora mawatte"],
+  ["そうだったな", [["そう", "そう"], ["だっ", "だっ", "助動詞"], ["た", "た", "助動詞"], ["な", "な", "助詞"]], "sou datta na"],
+  ["思ってた", [["思っ", "おもっ"], ["て", "て"], ["た", "た", "助動詞"]], "omotte ta"],
+  ["話そう", [["話そ", "はなそ"], ["う", "う", "助動詞"]], "hanasou"],
+  ["促音＋空白", [["だっ", "だっ", "助動詞"], [" ", ""], ["た", "た", "助動詞"]], "datta"],
+  ["促音＋標點", [["あっ", "あっ", "感嘆詞"], ["、", ""], ["そう", "そう"], ["か", "か", "助詞"]], "a' sou ka"],
+  ["促音＋英文", [["あっ", "あっ", "感嘆詞"], [" ", ""], ["Yeah", ""]], "a' Yeah"],
+  ["行尾促音", [["えっ", "えっ", "感嘆詞"]], "e'"],
+  ["促音＋は", [["だっ", "だっ"], ["は", "は", "助詞"]], "da' wa"],
+  ["讀音缺促音", [["ずっと", "ずと"]], "(null)"],
+  ["詞內促音", [["ずっと", "ずっと"], ["、", ""], ["しっかり", "しっかり"], ["がっこう", "がっこう"], ["いっしょ", "いっしょ"], ["ちょっと", "ちょっと"], ["やっぱり", "やっぱり"], ["びっくり", "びっくり"], ["カップ", "カップ"], ["ベッド", "ベッド"], ["こんな", "こんな"]], "zutto shikkari gakkou issho chotto yappari bikkuri kappu beddo konna"],
+  ["促音接母音", [["あっあ", "あっあ"]], "a'a"],
+];
+cases.push(["romaji spaced", [{ t: romaji("いま だっ た し、 そう だ っけ") }], "Ima datta shi、 sou dakke"]);
+for (const [n, a, want] of R) cases.push([`romaji ${n}`, lr(a), want]);
 let bad = 0;
 for (const [n, got, want] of cases) { const s = show(got); const ok = s === want; if (!ok) bad++; console.log(ok ? "PASS" : "FAIL", n, s); }
 process.exit(bad ? 1 : 0);

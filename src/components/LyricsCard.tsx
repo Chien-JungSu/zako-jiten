@@ -23,7 +23,9 @@ import {
 } from "../lib/lyrics";
 import { retryJob, runJob, useJob } from "../lib/jobs";
 import { fitSize } from "../lib/kana";
-import { furigana, romaji, Term } from "../lib/furigana";
+import { furigana, Term } from "../lib/furigana";
+import { lineRomaji } from "../lib/lineRomaji";
+export { lineRomaji };
 import { lyricsVersion, NOTE_LABELS, NOTE_TYPES, NoteState, NoteType, refreshNotes, retryNote, sameVersion, startNotes, useLyricsNotes } from "../lib/lyricsNotes";
 import { clean, jlptOf, Prose, Paragraphs, SpeakBtn, zh, Ja } from "./Detail";
 import { Ruby } from "./Ruby";
@@ -339,38 +341,6 @@ function loadPdfOpts(): PdfOpts {
   } catch {
     return { ...PDF_DEFAULT };
   }
-}
-
-/**
- * 一行歌詞的羅馬拼音（使用者 2026-12-15 補充）：只用已有的假名讀音在本機轉換，不呼叫 AI；
- * 英文照原文、標點略過；整行沒有日文就不給。促音（っ）結尾的詞接下一個詞一起轉（だっ＋た→datta）。有日文詞沒有可靠讀音（讀音空白或不是全假名）時整行不給，不猜。
- */
-export function lineRomaji(tokens: SentenceToken[]): string | null {
-  // 先把讀音分成「詞」：分詞常把促音和後面的字拆開（だっ|た、思っ|て），
-  // 結尾是っ的讀音要和下一個日文詞連起來轉，促音才會變成重複子音（datta、omotte）；
-  // 單獨的助動詞「う」（話そ|う）也接回前一個詞（hanasou）。
-  const out: string[] = [];
-  const words: (string | { kana: string })[] = [];
-  let hasJa = false;
-  let joinNext = false;
-  for (const k of tokens) {
-    const ja = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(k.text);
-    if (ja) {
-      if (!k.reading || !/^[\p{Script=Hiragana}\p{Script=Katakana}ー]+$/u.test(k.reading)) return null;
-      hasJa = true;
-      const prev = words[words.length - 1];
-      const attach = typeof prev === "object" && (joinNext || (k.pos === "助動詞" && /^[うウ]$/.test(k.reading)));
-      if (attach) prev.kana += k.reading;
-      else words.push({ kana: k.reading });
-      joinNext = /[っッ]$/.test(k.reading);
-    } else {
-      joinNext = false;
-      if (/[A-Za-z]/.test(k.text)) words.push(k.text.trim());
-    }
-  }
-  for (const w of words) out.push(typeof w === "string" ? w : romaji(w.kana).toLowerCase());
-  // 沒有日文的行（英文、感嘆詞）羅馬拼音和原文一樣，不重複
-  return hasJa && out.length ? out.join(" ") : null;
 }
 
 /**

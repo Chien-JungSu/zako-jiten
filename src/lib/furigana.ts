@@ -121,11 +121,14 @@ const VOWEL_EXT: Record<string, string> = { a: "ā", i: "ī", u: "ū", e: "ē", 
 export function romaji(kana: string): string {
   // 以空格分詞時，單獨的助詞は／へ念 wa／e
   const PARTICLE: Record<string, string> = { は: "wa", へ: "e", を: "o" };
-  const r = kana
-    .trim()
-    .split(/\s+/)
-    .map((w) => PARTICLE[w] ?? romajiRaw(w))
-    .join(" ");
+  // 促音跨空格時（「だっ た」「だ っけ」）兩個詞合成一個再轉，否則促音會掉或和前詞分家（datta、dakke）
+  const words: string[] = [];
+  for (const w of kana.trim().split(/\s+/)) {
+    const prev = words[words.length - 1];
+    if (prev !== undefined && ((/[っッ]$/.test(prev) && !PARTICLE[w]) || /^[っッ]/.test(w))) words[words.length - 1] = prev + w;
+    else words.push(w);
+  }
+  const r = words.map((w) => PARTICLE[w] ?? romajiRaw(w)).join(" ");
   return r.charAt(0).toUpperCase() + r.slice(1);
 }
 
@@ -136,8 +139,11 @@ function romajiRaw(kana: string): string {
     const c = s[i];
     const next = s[i + 1];
     if (c === "っ") {
+      // 促音：後面接子音就重複子音（ずっと→zutto、ちょっと→chotto）。
+      // 後面沒有字（行尾、感嘆的あっ）或接母音、な・ま・ら・わ・や行、ん時是喉塞音，
+      // 重複首字母會變成 aaa 這種錯的拼法，一律寫成撇號（あっ→a'），規則固定、不會有時有有時無。
       const nx = romajiSyllable(s, i + 1);
-      out += nx ? (nx.r.startsWith("ch") ? "t" : nx.r[0]) : "";
+      out += nx && /^[bcdfghjkpstvz]/.test(nx.r) ? (nx.r.startsWith("ch") ? "t" : nx.r[0]) : "'";
       continue;
     }
     if (c === "ー") {
