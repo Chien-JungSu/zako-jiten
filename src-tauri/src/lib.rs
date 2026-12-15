@@ -5,6 +5,7 @@ mod errmsg;
 mod cleanup;
 mod cli;
 mod engine;
+mod music;
 mod secrets;
 mod store;
 mod tts;
@@ -371,6 +372,29 @@ fn ai_cancel(state: State<AppState>, id: String) {
     }
 }
 
+// ---------- 歌詞與試聽 ----------
+
+/// 歌詞模式：向 LRCLIB 取完整歌詞（查不到回傳 None）。
+#[tauri::command]
+async fn lyrics_get(track: String, artist: String) -> R<Option<music::Lyrics>> {
+    let r = music::lyrics(&track, &artist).await;
+    debuglog::log(&format!(
+        "lyrics[{track} / {artist}] {}",
+        match &r {
+            Ok(Some(l)) => format!("LRCLIB #{} {} / {}", l.id, l.track, l.artist),
+            Ok(None) => "查無".into(),
+            Err(e) => e.clone(),
+        }
+    ));
+    r
+}
+
+/// 歌詞卡的試聽：iTunes Search API 的 30 秒試聽（只串流，不存檔）。
+#[tauri::command]
+async fn music_preview(track: String, artist: String) -> R<Option<music::Preview>> {
+    music::preview(&track, &artist).await
+}
+
 // ---------- 詞條 ----------
 
 #[tauri::command]
@@ -604,6 +628,8 @@ pub fn run() {
             search_key_set,
             search_key_status,
             search_key_delete,
+            lyrics_get,
+            music_preview,
             entry_find,
             entry_get,
             entry_save_core,

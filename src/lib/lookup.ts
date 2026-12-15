@@ -16,6 +16,7 @@ import { parsePartialJson } from "./partialJson";
 import { toJaGlyphs, toTrad } from "./zh";
 import { fixJapaneseFields } from "./langfix";
 
+
 export interface WordCore {
   kind: "word";
   direction: string;
@@ -93,12 +94,13 @@ export function patternKey(p: string): string {
 }
 
 /** 搜尋模式：自動判斷、指定日→中、指定中→日、人名・地名。 */
-export type SearchMode = "auto" | "ja" | "zh" | "work" | "loan" | "name";
+export type SearchMode = "auto" | "ja" | "zh" | "work" | "lyrics" | "loan" | "name";
 export const SEARCH_MODES: { value: SearchMode; label: string; hint: string }[] = [
   { value: "auto", label: "自動", hint: "AI 判斷中日與單字／句型／句子" },
   { value: "ja", label: "日→中", hint: "輸入當日文查，漢字詞也不會被當成中文" },
   { value: "zh", label: "中→日", hint: "輸入當中文，查對應的日文" },
   { value: "work", label: "作品・流行語", hint: "作品、歌名、遊戲、流行語：直接上網查證" },
+  { value: "lyrics", label: "歌詞", hint: "輸入歌名（可加演唱者）：上網查原曲，逐句翻譯整首歌詞" },
   { value: "loan", label: "外來語", hint: "輸入英文單字，查對應的日文外來語（片假名詞）" },
   { value: "name", label: "人名・地名", hint: "日本的人名、地名：讀法（可能不只一種）與由來" },
 ];

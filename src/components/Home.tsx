@@ -9,6 +9,7 @@ import { Icon } from "./Icons";
 import { toTrad } from "../lib/zh";
 import { tokenLimit } from "../lib/settings";
 import { blockedMessage, filterQuery } from "../lib/inputFilter";
+import { lookupLyrics } from "../lib/lyrics";
 
 interface Reco {
   sig: string;
@@ -157,7 +158,9 @@ export function Home({
     setError(null);
     try {
       setSearching(null);
-      const e = await lookupCore(q, force, (s) => setSearching(s || q), hint, m);
+      const e = m === "lyrics" && !force
+        ? ((await lookupLyrics(q, (s) => setSearching(s || q), (s) => setSearching(s))) as Entry<Core>)
+        : await lookupCore(q, force, (s) => setSearching(s || q), hint, m);
       setEntry(e);
       refreshHistory();
     } catch (e: any) {
@@ -239,7 +242,7 @@ export function Home({
         <div className="card loading-card">
           <div className="skeleton tall" />
           <div className="skeleton" />
-          {searching && <div className="search-status"><Icon name="search" size={14} /> 正在網路搜尋：{searching}</div>}
+          {searching && <div className="search-status"><Icon name="search" size={14} /> {searching.startsWith("正在") ? searching : `正在網路搜尋：${searching}`}</div>}
           <Dots />
         </div>
       )}
@@ -295,11 +298,12 @@ const PLACEHOLDER: Record<SearchMode, string> = {
   ja: "輸入日文單字、句型或整句",
   zh: "輸入中文，查對應的日文",
   work: "輸入作品名、歌名、遊戲或流行語",
+  lyrics: "輸入歌名，可加演唱者，例如「晚餐歌 tuki.」",
   loan: "輸入英文單字，例如 computer",
   name: "輸入日本的人名或地名",
 };
 
-const KIND_LABEL: Record<string, string> = { word: "單字", sentence: "句子", grammar: "句型" };
+const KIND_LABEL: Record<string, string> = { word: "單字", sentence: "句子", grammar: "句型", lyrics: "歌詞" };
 
 /** 列表用的 JLPT 簡稱，例如「N5」。 */
 function jlptOf(e: Entry): string | null {

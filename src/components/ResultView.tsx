@@ -25,6 +25,7 @@ import { clean, Ja, Prose, SentenceDetail, SpeakBtn, WordDetail, zh } from "./De
 import { headwordRuby, TokenLine } from "./TokenLine";
 import { ZakoFab } from "./ZakoFab";
 import { ShareButton } from "./Share";
+import { LyricsCard } from "./LyricsCard";
 
 export interface ResultActions {
   onBack: () => void;
@@ -435,7 +436,9 @@ export function ResultView({ entry, ...a }: { entry: Entry<Core> } & Omit<Result
   return (
     <div className="result">
       <button className="back-btn" onClick={a.onBack}><Icon name="home" size={16} /> 返回首頁</button>
-      {entry.kind === "word" ? (
+      {(entry.kind as string) === "lyrics" ? (
+        <LyricsCard entry={entry} {...actions} />
+      ) : entry.kind === "word" ? (
         <WordCard entry={entry} {...actions} />
       ) : entry.kind === "grammar" ? (
         <GrammarCard entry={entry} {...actions} />

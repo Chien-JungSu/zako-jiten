@@ -1,3 +1,4 @@
+import { lyricsContext } from "../lib/lyrics";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, Entry } from "../lib/api";
 import { Core, parseDetail } from "../lib/lookup";
@@ -26,6 +27,7 @@ const LABELS: Record<string, string> = {
 
 /** 把目前詞條的內容整理成給 AI 的背景（核心欄位＋已生成的詳細內容）。 */
 export function entryContext(entry: Entry<Core>): string {
+  if ((entry.kind as string) === "lyrics") return lyricsContext(entry);
   const c = entry.core;
   const lines: string[] = [];
   if (c.kind === "word") {
@@ -98,6 +100,7 @@ function useFabPlacement(btn: React.RefObject<HTMLElement | null>) {
 
 /** 浮動視窗空白時的詢問範例（點了填進輸入框）。 */
 function askSamples(e: Entry<Core>): string[] {
+  if ((e.kind as string) === "lyrics") return ["這首歌裡哪一句最難？幫我拆解", "副歌的文法再講詳細一點", "這首歌適合什麼程度的人學？"];
   const c = e.core;
   if (c.kind === "grammar") return [`「${c.pattern}」和相近的句型差在哪？`, `用「${c.pattern}」幫我造三個句子`, `我造的句子對嗎：`];
   if (c.kind === "sentence") return ["這句話換成口語要怎麼說？", "這句話裡的文法再講詳細一點", "可以換成更禮貌的說法嗎？"];

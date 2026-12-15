@@ -1004,3 +1004,31 @@ b.kun { color: var(--kun); }
 .sc-brand b { font-size: 30px; }
 .sc-brand span { font-size: 18px; color: var(--muted); }
 .sc-url { margin-left: auto; font-size: 18px; color: var(--muted); }
+
+/* ---------- 歌詞卡（使用者 2026-12-15 要求） ---------- */
+.ly-meta { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 15px; margin-top: 6px; }
+.ly-note { color: var(--muted); margin: 6px 0 0; line-height: 1.7; }
+.ly-listen { margin: 18px 0 8px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel-2); }
+.ly-listen .d-label { display: flex; align-items: center; gap: 6px; }
+.ly-player { display: flex; gap: 14px; align-items: center; min-width: 0; }
+.ly-art { width: 64px; height: 64px; border-radius: 10px; object-fit: cover; flex: none; }
+.ly-player-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.ly-player-title { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ly-audio { width: 100%; max-width: 420px; height: 36px; }
+.ly-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.ly-links .btn { display: inline-flex; align-items: center; gap: 6px; }
+.ly-lines { display: flex; flex-direction: column; }
+/* 句跟句之間的行距寬一點；段落之間再空一些 */
+.ly-row { padding: 10px 0 12px; }
+.ly-row + .ly-row { margin-top: 10px; }
+.ly-gap { height: 26px; }
+.ly-ja { font-size: 21px; line-height: 2.1; overflow-wrap: anywhere; }
+.ly-ja .hl, .ly-ja .tok.hl .tok-text { background: var(--accent-soft); border-radius: 6px; }
+.ly-zh { font-size: 16px; line-height: 1.7; margin-top: 2px; overflow-wrap: anywhere; }
+.ly-mark { background: var(--accent-soft); color: inherit; border-radius: 4px; padding: 0 2px; box-shadow: 0 0 0 1px var(--accent) inset; }
+.ly-skel { height: 14px; width: 55%; margin-top: 8px; }
+.ly-credit { margin-top: 14px; }
+.ly-summary p { line-height: 1.9; margin: 0 0 8px; }
+.ly-quote { display: flex; flex-direction: column; gap: 2px; margin: 6px 0 0 2px; padding-left: 10px; border-left: 3px solid var(--line); font-size: 15px; }
+.ly-quote.small { font-size: 14px; color: var(--muted); }
+.ly-grammar + .ly-grammar { margin-top: 12px; }

@@ -81,18 +81,25 @@ export function TokenLine({
   onOpen,
   className,
   style,
+  hover,
+  onHover,
 }: {
   tokens: SentenceToken[];
   onOpen: (e: Entry<Core>) => void;
   className?: string;
   style?: CSSProperties;
+  /** 歌詞卡：滑鼠停留的詞（標底色，譯文對應的部分也標） */
+  hover?: number | null;
+  onHover?: (i: number | null) => void;
 }) {
   const [active, setActive] = useState<number | null>(null);
+  const hv = (i: number) =>
+    onHover ? { onMouseEnter: () => onHover(i), onMouseLeave: () => onHover(null) } : {};
   return (
     <div className={className} style={style} onClick={() => setActive(null)}>
       {tokens.map((t, i) =>
         t.lemma ? (
-          <span key={i} className={`tok${active === i ? " on" : ""}`}>
+          <span key={i} className={`tok${active === i ? " on" : ""}${hover === i ? " hl" : ""}`} {...hv(i)}>
             <span
               className="tok-text"
               onClick={(e) => {
@@ -105,7 +112,7 @@ export function TokenLine({
             {active === i && <MiniWordCard token={t} onClose={() => setActive(null)} onOpen={onOpen} />}
           </span>
         ) : (
-          <span key={i}><Ja text={t.text} reading={t.reading} /></span>
+          <span key={i} className={hover === i ? "hl" : undefined} {...hv(i)}><Ja text={t.text} reading={t.reading} /></span>
         ),
       )}
     </div>

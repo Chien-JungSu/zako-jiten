@@ -52,7 +52,7 @@ export function SpeakBtn({
   );
 }
 
-function Block({
+export function Block({
   label,
   state,
   children,

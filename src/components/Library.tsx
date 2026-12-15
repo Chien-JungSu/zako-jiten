@@ -25,6 +25,7 @@ function FilterBox({ value, onChange, placeholder }: { value: string; onChange: 
 export function posGroup(e: Entry): string {
   if (e.kind === "sentence") return "句子";
   if (e.kind === "grammar") return "句型";
+  if ((e.kind as string) === "lyrics") return "歌詞";
   const c: any = e.core ?? {};
   const p = String(c.pos ?? "");
   if ((c.tags ?? []).includes("作品名稱") || /作品/.test(p)) return "作品名稱";
@@ -41,7 +42,7 @@ export function posGroup(e: Entry): string {
   return "其他";
 }
 
-const POS_ORDER = ["名詞", "他動詞", "自動詞", "動詞（自他兩用・其他）", "い形容詞", "な形容詞", "副詞", "助詞・助動詞", "片語・慣用句", "作品名稱", "其他", "句型", "句子"];
+const POS_ORDER = ["名詞", "他動詞", "自動詞", "動詞（自他兩用・其他）", "い形容詞", "な形容詞", "副詞", "助詞・助動詞", "片語・慣用句", "作品名稱", "其他", "句型", "歌詞", "句子"];
 const LEVELS = ["N5", "N4", "N3", "N2", "N1"];
 
 function levelOf(v: unknown): string {
