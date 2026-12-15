@@ -687,6 +687,8 @@ b.kun { color: var(--kun); }
 .dd-item.active { background: var(--panel-2); }
 .dd-item.selected { color: var(--accent-ink); font-weight: 600; }
 .dd-label { flex: 1 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.beta-badge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; font-weight: 700; line-height: 16px; letter-spacing: .02em; vertical-align: 1px; color: #fff; background: #b45309; }
+.tag.beta { color: #fff; background: #b45309; border-color: transparent; font-weight: 700; }
 .dd-hint { color: var(--muted); font-size: 12px; font-weight: 400; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dd-check { width: 16px; display: inline-flex; color: var(--accent-ink); }
 .dd-empty { padding: 8px 10px; color: var(--muted); font-size: 13px; }

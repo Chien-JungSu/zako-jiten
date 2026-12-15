@@ -231,7 +231,7 @@ export function Home({
           className={`mode-dd${mode !== "auto" ? " picked" : ""}`}
           title="搜尋模式"
           value={mode}
-          options={SEARCH_MODES.map((m) => ({ value: m.value, label: m.label }))}
+          options={SEARCH_MODES.map((m) => ({ value: m.value, label: m.label, badge: m.badge }))}
           onChange={(v) => setMode(v as SearchMode)}
         />
         <button className={`btn primary search-btn${busy ? " busy" : ""}`} disabled={busy} title={busy ? "查詢中…" : "查詢（Enter）"} aria-label={busy ? "查詢中" : "查詢"}>

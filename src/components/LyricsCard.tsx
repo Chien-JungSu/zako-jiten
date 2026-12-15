@@ -355,6 +355,7 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
         <div className="word-main">
           <div className="tag-row">
             <span className="tag special"><Icon name="music" size={14} /> 歌詞</span>
+            <span className="tag beta" title="歌詞功能還在測試中，翻譯與對應可能不夠準確">Beta</span>
             <span className="tag dir">{c.direction}</span>
           </div>
           <h1 className="headword jp" style={{ fontSize: fitSize(c.title, 44, 22, 6, 24) }}>

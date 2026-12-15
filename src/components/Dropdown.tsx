@@ -6,6 +6,8 @@ export interface DropOption {
   label: string;
   /** 選項右側的小字（例如供應商） */
   hint?: string;
+  /** 標籤後面的小膠囊（例如 Beta） */
+  badge?: string;
 }
 
 /** 點外面或按 Esc 關閉。 */
@@ -80,7 +82,7 @@ function Menu({
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => pick(o.value)}
           >
-            <span className="dd-label">{o.label}</span>
+            <span className="dd-label">{o.label}{o.badge && <span className="beta-badge">{o.badge}</span>}</span>
             {o.hint && <span className="dd-hint">{o.hint}</span>}
             <span className="dd-check">{o.value === value && <Icon name="check" size={15} />}</span>
           </li>
@@ -153,7 +155,7 @@ export function Dropdown({
         }}
       >
         {label && <span className="dd-prefix">{label}</span>}
-        <span className="dd-value">{display ?? current?.label ?? "請選擇"}</span>
+        <span className="dd-value">{display ?? current?.label ?? "請選擇"}{!display && current?.badge && <span className="beta-badge">{current.badge}</span>}</span>
         <Icon name="down" size={15} />
       </button>
       {open && (
