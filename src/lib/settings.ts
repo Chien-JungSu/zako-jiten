@@ -22,7 +22,7 @@ export const TOKEN_FEATURES: { id: TokenFeature; label: string; info: string }[]
   { id: "detail", label: "詳細內容", info: "說明、形態變化、例句、近反義詞等。單字約 1,000～2,000、句子與句型約 500～1,000 tokens。" },
   { id: "chat", label: "問ZAKO先生", info: "每則回覆。一般問題約 400～1,500 tokens，要求長篇比較或表格時更多。" },
   { id: "ja", label: "日文版", info: "每則回覆在背景產生的日文版與口語朗讀稿，約是中文回覆的 1.5～2 倍。" },
-  { id: "lyrics", label: "歌詞翻譯", info: "歌詞模式每 12 行翻一次（含逐詞對應），每批輸入約 1,700（附整首歌詞）、輸出估計約 2,000 tokens；寓意總結、重點單字與文法用「詳細內容」的上限。" },
+  { id: "lyrics", label: "歌詞翻譯", info: "歌詞模式每 12 行翻一次（含逐詞對應），每批輸入約 2,000（附整首歌詞）、輸出估計約 2,200 tokens；寓意總結、重點單字與文法用「詳細內容」的上限。" },
   { id: "reco", label: "推薦單字", info: "首頁的推薦清單，約 40～100 tokens。" },
 ];
 export const TOKEN_MIN = 500;
