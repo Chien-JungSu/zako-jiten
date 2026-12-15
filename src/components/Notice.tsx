@@ -34,7 +34,7 @@ export function NoticeModal({ notice, onClose }: { notice: Notice; onClose: (a?:
   }, [notice, dismiss, onClose]);
   return (
     <div className="notice-backdrop" onClick={() => !notice.sticky && onClose(dismiss)}>
-      <div className={`notice-modal ${notice.tone ?? "info"}`} role="alertdialog" aria-modal="true" aria-labelledby="notice-title" onClick={(e) => e.stopPropagation()}>
+      <div className={`notice-modal notice-${notice.tone ?? "info"}`} role="alertdialog" aria-modal="true" aria-labelledby="notice-title" onClick={(e) => e.stopPropagation()}>
         <div className="notice-head">
           <span className="notice-icon"><Icon name={notice.icon} size={20} /></span>
           <h2 id="notice-title">{notice.title}</h2>

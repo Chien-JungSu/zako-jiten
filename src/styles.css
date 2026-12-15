@@ -1124,8 +1124,8 @@ b.kun { color: var(--kun); }
 .notice-head { display: flex; align-items: center; gap: 10px; }
 .notice-head h2 { margin: 0; font-size: 17px; line-height: 1.4; }
 .notice-icon { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-ink, var(--accent)); }
-.notice-modal.warn .notice-icon { background: color-mix(in srgb, #d97706 18%, transparent); color: #b45309; }
-.notice-modal.ok .notice-icon { background: color-mix(in srgb, var(--ok, #16a34a) 18%, transparent); color: var(--ok, #16a34a); }
+.notice-modal.notice-warn .notice-icon { background: color-mix(in srgb, #d97706 18%, transparent); color: #b45309; }
+.notice-modal.notice-ok .notice-icon { background: color-mix(in srgb, var(--ok, #16a34a) 18%, transparent); color: var(--ok, #16a34a); }
 .notice-body { margin: 10px 0 0 44px; font-size: 14.5px; line-height: 1.7; color: var(--text); }
 .notice-body p { margin: 0; }
 .notice-bar { height: 6px; border-radius: 999px; background: var(--line, rgba(127,127,127,.25)); overflow: hidden; margin: 12px 0 2px 44px; }
