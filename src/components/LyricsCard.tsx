@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { createPortal } from "react-dom";
+import { invoke } from "@tauri-apps/api/core";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, Entry } from "../lib/api";
 import { Core, lookupCore, SentenceToken } from "../lib/lookup";
 import {
@@ -193,6 +195,108 @@ function GrammarList({ items, terms, done, entry, lines, onGrammar }: { items: a
   );
 }
 
+/**
+ * 匯出 PDF 用的版面（使用者 2026-12-15 要求）：平常不顯示，列印時只印這一塊。
+ * 每組「日文＋中文」是一個不可拆開的區塊（break-inside: avoid），避免日文和翻譯被切到不同頁。
+ */
+function LyricsPrint({ core: c, lines, sections, terms }: { core: LyricsCore; lines: Map<number, LyricsLine>; sections: Map<string, any>; terms: Term[] }) {
+  const titleRuby = c.title_reading ? furigana(c.title, c.title_reading.replace(/\s+/g, "")) : null;
+  // 依空行分段；每段內每一行是一組
+  const stanzas: number[][] = [[]];
+  c.lines.forEach((l, i) => {
+    if (l) stanzas[stanzas.length - 1].push(i);
+    else if (stanzas[stanzas.length - 1].length) stanzas.push([]);
+  });
+  const vocab = Array.isArray(sections.get("vocab")?.items) ? sections.get("vocab")!.items : [];
+  const gItems = Array.isArray(sections.get("grammar")?.items) ? sections.get("grammar")!.items : [];
+  const summary = String(sections.get("summary")?.text ?? "");
+  return (
+    <div className="lyrics-print" aria-hidden>
+      <header className="lp-head">
+        <h1 className="jp">{titleRuby?.some((p) => p.r) ? <Ruby parts={titleRuby} /> : c.title}</h1>
+        <div className="lp-meta">
+          演唱　{c.artist}
+          {c.album && c.album !== c.title ? `　｜　收錄　${c.album}` : ""}
+        </div>
+        {c.title_zh && <div className="lp-zhtitle">{zh(c.title_zh)}</div>}
+      </header>
+      <section className="lp-lines">
+        {stanzas.filter((s) => s.length).map((s, si) => (
+          <div key={si} className="lp-stanza">
+            {s.map((i) => {
+              const ln = lines.get(i);
+              const ok = ln && ln.tokens.map((k) => k.t).join("") === c.lines[i];
+              return (
+                <div key={i} className="lp-pair">
+                  <div className="lp-ja jp">{ok ? ln!.tokens.map((k, j) => <Ja key={j} text={k.t} reading={k.r?.replace(/\s+/g, "") || undefined} />) : c.lines[i]}</div>
+                  {ln?.zh && <div className="lp-zh">{zh(ln.zh)}</div>}
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      </section>
+      {summary && (
+        <section className="lp-sec">
+          <h2>整首歌的寓意</h2>
+          <Paragraphs className="lp-summary" text={summary} terms={terms} />
+        </section>
+      )}
+      {vocab.length > 0 && (
+        <section className="lp-sec">
+          <h2>重點單字</h2>
+          {vocab.map((it: any, i: number) => (
+            <div key={i} className="lp-item">
+              <b className="jp"><Ja text={it.word} reading={String(it.reading ?? "").replace(/\s+/g, "")} /></b>
+              {jlptOf(it.jlpt) && <span className="lp-jlpt">{jlptOf(it.jlpt)}</span>}　{zh(it.meaning)}
+              {it.note && <div className="lp-note"><Prose text={it.note} terms={terms} /></div>}
+              {it.line && <div className="lp-quote jp">{clean(it.line)}</div>}
+            </div>
+          ))}
+        </section>
+      )}
+      {gItems.length > 0 && (
+        <section className="lp-sec">
+          <h2>文法</h2>
+          {gItems.map((g: any, i: number) => (
+            <div key={i} className="lp-item">
+              <b className="jp">{clean(g.pattern)}</b>
+              {jlptOf(g.jlpt) && <span className="lp-jlpt">{jlptOf(g.jlpt)}</span>}
+              <div className="lp-note"><Prose text={g.explain} terms={terms} /></div>
+              {g.line && <div className="lp-quote jp">{clean(g.line)}{g.zh ? <span>　{zh(g.zh)}</span> : null}</div>}
+            </div>
+          ))}
+        </section>
+      )}
+      <footer className="lp-foot">ZAKO辞典　｜　歌詞來源：LRCLIB（lrclib.net）　｜　github.com/Chien-JungSu/zako-jiten</footer>
+    </div>
+  );
+}
+
+/** 匯出 PDF：把列印版面放進 body，請後端用 WebView2 的 PrintToPdf 存到「下載」。 */
+function usePdfExport(c: LyricsCore) {
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<{ ok: boolean; text: string; path?: string } | null>(null);
+  const run = async () => {
+    if (busy) return;
+    setBusy(true);
+    setStatus(null);
+    document.documentElement.classList.add("print-lyrics");
+    try {
+      // 等版面與辭典補標的振假名畫好
+      await new Promise((r) => setTimeout(r, 600));
+      const path = await invoke<string>("lyrics_pdf_save", { name: c.artist ? `${c.title} - ${c.artist}` : c.title });
+      setStatus({ ok: true, text: `已存到 ${path}`, path });
+    } catch (e: any) {
+      setStatus({ ok: false, text: `匯出失敗：${String(e?.message ?? e)}` });
+    } finally {
+      document.documentElement.classList.remove("print-lyrics");
+      setBusy(false);
+    }
+  };
+  return { busy, status, run, clear: () => setStatus(null) };
+}
+
 export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
   const c = entry.core as LyricsCore;
   const d = useLyricsDetail(entry);
@@ -219,6 +323,8 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
   const gItems = Array.isArray(sections.get("grammar")?.items) ? sections.get("grammar")!.items : [];
   const src = c.title_source;
   const srcLabel = src === "literal" ? "直譯" : !c.searched || !src ? "未經查證" : src === "official" ? "官方譯名" : "中文圈通稱";
+  const pdf = usePdfExport(c);
+  const canExport = !d.streaming && !d.error && sections.has("grammar") && lines.size > 0;
   return (
     <article className="card lyrics-card">
       <div className="word-head">
@@ -246,8 +352,25 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
           >
             <Icon name="heart" size={20} filled={fav} />
           </button>
+          <button
+            className="round-btn big"
+            title={canExport ? "匯出 PDF（歌詞＋翻譯＋整理）" : "翻譯完成後可匯出 PDF"}
+            aria-label="匯出 PDF"
+            disabled={!canExport || pdf.busy}
+            onClick={pdf.run}
+          >
+            {pdf.busy ? <span className="spin-dot" style={{ width: 18, height: 18 }} /> : <Icon name="download" size={20} />}
+          </button>
         </div>
       </div>
+      {pdf.status && (
+        <div className={`ly-pdf-status ${pdf.status.ok ? "ok" : "err"}`}>
+          <span>{pdf.status.text}</span>
+          {pdf.status.path && <button className="link-btn" onClick={() => revealItemInDir(pdf.status!.path!).catch(() => {})}>打開資料夾</button>}
+          <button className="icon-btn" aria-label="關閉" onClick={pdf.clear}><Icon name="x" size={14} /></button>
+        </div>
+      )}
+      {pdf.busy && createPortal(<LyricsPrint core={c} lines={lines} sections={sections} terms={terms} />, document.body)}
       {c.title_zh && (
         <div className="meaning" style={{ fontSize: fitSize(c.title_zh, 26, 18, 8, 30) }}>
           {zh(c.title_zh)}

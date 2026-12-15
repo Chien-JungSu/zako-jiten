@@ -39,6 +39,9 @@ tauri-plugin-updater = { version = "2", default-features = false, features = ["n
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
+# 歌詞匯出 PDF（WebView2 PrintToPdf）；版本要和 tauri／wry 用的一致
+webview2-com = "0.39"
+windows = "0.62"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

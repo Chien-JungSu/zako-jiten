@@ -6,6 +6,7 @@ mod cleanup;
 mod cli;
 mod engine;
 mod music;
+mod pdf;
 mod secrets;
 mod store;
 mod tts;
@@ -273,19 +274,37 @@ fn share_image_save(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> 
         .and_then(|v| v.to_str().ok())
         .unwrap_or("ZAKO辞典");
     let name = share_file_stem(&percent_decode(raw));
+    let path = download_path(&app, &name, "png")?;
+    std::fs::write(&path, bytes).map_err(|x| format!("存檔失敗：{x}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// 「下載」資料夾（找不到改「圖片」「文件」）裡不重複的檔名：同名加 (2)、(3)…
+fn download_path(app: &tauri::AppHandle, name: &str, ext: &str) -> R<std::path::PathBuf> {
     let dir = app
         .path()
         .download_dir()
         .or_else(|_| app.path().picture_dir())
+        .or_else(|_| app.path().document_dir())
         .map_err(|_| "找不到「下載」資料夾".to_string())?;
     std::fs::create_dir_all(&dir).map_err(e)?;
-    let mut path = dir.join(format!("{name}.png"));
+    let mut path = dir.join(format!("{name}.{ext}"));
     let mut n = 2;
     while path.exists() {
-        path = dir.join(format!("{name} ({n}).png"));
+        path = dir.join(format!("{name} ({n}).{ext}"));
         n += 1;
     }
-    std::fs::write(&path, bytes).map_err(|x| format!("存檔失敗：{x}"))?;
+    Ok(path)
+}
+
+/// 歌詞匯出 PDF：前端先切到列印版面，這裡把目前畫面印成 PDF 存到「下載」。
+#[tauri::command]
+async fn lyrics_pdf_save(app: tauri::AppHandle, webview: tauri::Webview, name: String) -> R<String> {
+    let path = download_path(&app, &share_file_stem(&name), "pdf")?;
+    pdf::print_to_pdf(&webview, path.clone()).await?;
+    if !path.exists() {
+        return Err("PDF 沒有存成功".into());
+    }
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -630,6 +649,7 @@ pub fn run() {
             search_key_delete,
             lyrics_get,
             music_preview,
+            lyrics_pdf_save,
             entry_find,
             entry_get,
             entry_save_core,
