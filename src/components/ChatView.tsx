@@ -427,6 +427,14 @@ export function ChatView({
     if (streaming !== null || last?.role !== "assistant" || !last.truncated) return;
     reply(messages.slice(0, -1), last.content);
   };
+  // 截斷彈窗的「繼續生成」（使用者 2026-12-15 規格 F）
+  const contRef = useRef(continueReply);
+  contRef.current = continueReply;
+  useEffect(() => {
+    const f = () => contRef.current();
+    window.addEventListener("chat-continue", f);
+    return () => window.removeEventListener("chat-continue", f);
+  }, []);
 
   return (
     <div className="chat-view" ref={root}>

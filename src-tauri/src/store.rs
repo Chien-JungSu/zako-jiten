@@ -289,6 +289,15 @@ impl Store {
         Ok(self.get(id)?.expect("just inserted"))
     }
 
+    /// 只給歌詞條目背景補欄位用（中文歌名、介紹）；一般詞條的核心存入後不再覆寫。
+    pub fn update_core(&self, id: i64, summary: &str, core: &serde_json::Value) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE entries SET summary = ?2, core = ?3 WHERE id = ?1 AND kind = 'lyrics'",
+            params![id, summary, core.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub fn save_detail(&self, id: i64, detail: &str) -> rusqlite::Result<()> {
         self.conn
             .execute("UPDATE entries SET detail = ?2 WHERE id = ?1", params![id, detail])?;

@@ -68,11 +68,13 @@ const verse2 = [
 ];
 const bridge = ["怖くてもいい", "迷ってもいい", "君のままで笑っていて", "明日の向こうで待ってるから"];
 export const lyricLines = [...verse, ...chorus, ...verse2, ...chorus, ...bridge, ...chorus, ...verse, ...chorus, ...bridge, ...chorus, ...chorus.slice(0, 3)];
+// 逐行翻譯的輸出：只有中文（讀音、分詞由本機形態素解析產生）；特殊念法才附 yomi
 export const lyricLineOut = [
-`{"type":"line","i":0,"zh":"黎明前獨自走在街上","tokens":[{"t":"夜明け","r":"よあけ","l":"夜明け","zh":"黎明"},{"t":"前","r":"まえ","l":"前","zh":"前"},{"t":"の","r":"の","l":null,"zh":null},{"t":"街","r":"まち","l":"街","zh":"街上"},{"t":"を","r":"を","l":null,"zh":null},{"t":"一人","r":"ひとり","l":"一人","zh":"獨自"},{"t":"で","r":"で","l":null,"zh":null},{"t":"歩いて","r":"あるいて","l":"歩く","zh":"走"},{"t":"いた","r":"いた","l":"いる","zh":null}]}`,
-`{"type":"line","i":6,"zh":"好想再見你一面","tokens":[{"t":"もう","r":"もう","l":"もう","zh":"再"},{"t":"一度","r":"いちど","l":"一度","zh":"一面"},{"t":"だけ","r":"だけ","l":null,"zh":null},{"t":"君","r":"きみ","l":"君","zh":"你"},{"t":"に","r":"に","l":null,"zh":null},{"t":"会い","r":"あい","l":"会う","zh":"見"},{"t":"たい","r":"たい","l":null,"zh":"好想"}]}`,
-`{"type":"line","i":21,"zh":"害怕也沒關係","tokens":[{"t":"怖くて","r":"こわくて","l":"怖い","zh":"害怕"},{"t":"も","r":"も","l":null,"zh":"也"},{"t":"いい","r":"いい","l":"いい","zh":"沒關係"}]}`,
+`{"type":"line","i":0,"zh":"黎明前獨自走在街上"}`,
+`{"type":"line","i":6,"zh":"好想再見你一面"}`,
+`{"type":"line","i":21,"zh":"害怕也沒關係"}`,
 ];
+export const lyricAlignOut = `{"zh":["黎明","前",null,"街上",null,"獨自",null,"走",null,null,null]}`;
 export const lyricId = `{"title":"夜に駆ける","title_reading":"よるにかける","artist":"YOASOBI","alt_titles":["Yoru ni Kakeru","Racing into the Night"],"title_zh":"向夜晚奔去","title_source":"common","note":"YOASOBI 2019 年的出道曲，改編自網路小說。","found":true}`;
 export const lyricNotes = [
 `{"type":"summary","text":"這首歌寫的是和重要的人分開之後，主角在黎明前的街上想起對方。\\n前半段是說不出口的話和停在原地的自己；副歌反覆「想再見一面」，用同一個月亮連起兩個人。\\n最後一段從後悔轉成接受，告訴對方害怕、迷惘都沒關係，自己會在明天等著。"}`,

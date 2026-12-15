@@ -15,6 +15,8 @@ import { VoicevoxDialog } from "./components/VoicevoxDialog";
 import { SettingsPage } from "./components/Settings";
 import { Icon, IconName } from "./components/Icons";
 import { autoCheckUpdate, dismissUpdate, installUpdate, updatePercent, useUpdate } from "./lib/updater";
+import { Notice, NoticeAction, NoticeModal } from "./components/Notice";
+import { clearJobs, JobNotice, retryJob } from "./lib/jobs";
 
 type Tab = "dict" | "assistant" | "words" | "grammar" | "lyrics" | "history" | "settings";
 
@@ -25,18 +27,122 @@ export default function App() {
   const [resetSignal, setResetSignal] = useState(0);
   const [request, setRequest] = useState<LookupRequest | null>(null);
 
-  // 清除快取或紀錄後，關掉目前開著的詞條（可能已被刪除或要重新生成）
-  useEffect(() => onDataChanged(() => setEntry(null)), []);
+  // 清除快取或紀錄後，關掉目前開著的詞條（可能已被刪除或要重新生成），停掉背景生成
+  useEffect(
+    () =>
+      onDataChanged(() => {
+        clearJobs();
+        setEntry(null);
+      }),
+    [],
+  );
 
   const engine = useEngine();
   const u = useUpdate();
-  // AI 回覆被輸出上限截斷時，在下方提示到設定調高
-  const [truncated, setTruncated] = useState<string | null>(null);
+  // 通知彈窗（使用者 2026-12-15 規格 F）：截斷、背景生成完成／失敗、更新共用；同一件事只彈一次
+  const [notices, setNotices] = useState<Notice[]>([]);
+  const [seen] = useState(() => new Set<string>());
+  const push = (n: Notice) => {
+    if (seen.has(n.id)) return;
+    seen.add(n.id);
+    setNotices((q) => [...q, n]);
+  };
+  const closeNotice = (a?: NoticeAction) => {
+    setNotices((q) => q.slice(1));
+    a?.run?.();
+  };
+  const featureName = (label: string) => TOKEN_FEATURES.find((f) => f.id === label)?.label;
   useEffect(() => {
-    const f = (e: Event) => setTruncated((e as CustomEvent<{ label: string }>).detail?.label ?? "");
-    window.addEventListener("ai-truncated", f);
-    return () => window.removeEventListener("ai-truncated", f);
+    // 查詞核心、推薦、日文版（JSON）與聊天的截斷；詳細內容與歌詞由背景生成的通知處理（有「繼續生成」）
+    const onTrunc = (e: Event) => {
+      const label = (e as CustomEvent<{ label: string }>).detail?.label ?? "";
+      if (label === "detail" || label === "lyrics") return;
+      const chat = label === "chat";
+      push({
+        id: `trunc:${label}:${Date.now()}`,
+        icon: "alert",
+        tone: "warn",
+        title: "AI 回覆被輸出上限截斷了",
+        body: (
+          <p>
+            {featureName(label) ? `「${featureName(label)}」` : "這次"}的回覆達到輸出 token 上限，內容可能不完整。
+            {chat ? "可以接著寫下去，或到設定把上限調高。" : "可以到「設定 › AI 用量」把上限調高再重試。"}
+          </p>
+        ),
+        actions: [
+          { label: "前往設定", run: () => setTab("settings") },
+          ...(chat ? [{ label: "繼續生成", primary: true, run: () => window.dispatchEvent(new Event("chat-continue")) }] : []),
+          { label: "稍後再說" },
+        ],
+      });
+    };
+    // 背景生成（離開詞條後繼續跑的詳細內容、歌詞翻譯）完成或失敗；被截斷時不管有沒有在看都詢問
+    const onJob = (e: Event) => {
+      const n = (e as CustomEvent<JobNotice>).detail;
+      if (!n) return;
+      const open = { label: "打開", primary: true, run: () => openEntry({ id: n.entryId }) };
+      if (n.truncated)
+        push({
+          id: `job-trunc:${n.key}:${Date.now()}`,
+          icon: "alert",
+          tone: "warn",
+          title: "內容達到輸出上限，被截斷了",
+          body: <p>「{n.title}」的內容還沒寫完就達到輸出 token 上限。已寫好的部分都保留著，可以從斷掉的地方接著寫，或到「設定 › AI 用量」調高上限。</p>,
+          actions: [{ label: "前往設定", run: () => setTab("settings") }, { label: "繼續生成", primary: true, run: () => retryJob(n.key) }, { label: "稍後再說" }],
+        });
+      else if (n.ok)
+        push({
+          id: `job-done:${n.key}:${Date.now()}`,
+          icon: "check",
+          tone: "ok",
+          title: "背景生成完成",
+          body: <p>「{n.title}」的內容已經在背景生成好了。</p>,
+          actions: [open, { label: "稍後再看" }],
+        });
+      else
+        push({
+          id: `job-fail:${n.key}:${Date.now()}`,
+          icon: "alert",
+          tone: "warn",
+          title: "背景生成中斷",
+          body: <p style={{ whiteSpace: "pre-line" }}>「{n.title}」生成到一半中斷了：{n.error}{"\n"}已出現的內容都保留著，打開後可以從中斷處重試。</p>,
+          actions: [open, { label: "稍後再說" }],
+        });
+    };
+    window.addEventListener("ai-truncated", onTrunc);
+    window.addEventListener("bg-job", onJob);
+    return () => {
+      window.removeEventListener("ai-truncated", onTrunc);
+      window.removeEventListener("bg-job", onJob);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // 有新版本：同一個版本只彈一次（選「稍後再說」後不再出現）
+  useEffect(() => {
+    if (u.phase === "ready" && !u.dismissed && u.info?.version)
+      push({
+        id: `update:${u.info.version}`,
+        icon: "download",
+        tone: "info",
+        title: `ZAKO辞典有新版本 v${u.info.version}`,
+        body: <p>目前是 v{u.info.current}。更新會在背景下載，裝好後 App 自動重新開啟，資料與設定都會保留。</p>,
+        actions: [
+          { label: "更新內容", run: () => { setTab("settings"); dismissUpdate(); } },
+          { label: "前往更新", primary: true, run: installUpdate },
+          { label: "稍後再說", run: dismissUpdate },
+        ],
+      });
+    if (u.phase === "error" && u.info?.available && !u.dismissed && u.error)
+      push({
+        id: `update-error:${u.error}`,
+        icon: "alert",
+        tone: "warn",
+        title: "更新失敗",
+        body: <p>{u.error}</p>,
+        actions: [{ label: "重試", primary: true, run: installUpdate }, { label: "稍後再說", run: dismissUpdate }],
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [u.phase, u.dismissed, u.info?.version, u.error]);
   // 開 App：已安裝就啟動；同意過安裝但還沒裝好就繼續安裝；從沒問過且沒有引擎時跳出詢問
   const [askVoicevox, setAskVoicevox] = useState(false);
   // 首次啟動導覽（含 VOICEVOX 安裝詢問）；設定頁「重新開啟導覽」也打開它
@@ -153,40 +259,6 @@ export default function App() {
             <button className="icon-btn" aria-label="關閉" onClick={dismissInstalled}><Icon name="x" size={15} /></button>
           </div>
         )}
-        {(u.phase === "ready" && !u.dismissed) && u.info?.version && (
-          <div className="engine-banner ok" role="status">
-            <Icon name="download" size={16} />
-            <span>ZAKO辞典有新版本 v{u.info.version}（目前 v{u.info.current}）</span>
-            <button className="btn small" onClick={() => { setTab("settings"); dismissUpdate(); }}>更新內容</button>
-            <button className="btn small primary" onClick={installUpdate}>立即更新</button>
-            <button className="icon-btn" aria-label="稍後再說" onClick={dismissUpdate}><Icon name="x" size={15} /></button>
-          </div>
-        )}
-        {(u.phase === "downloading" || u.phase === "installing") && (
-          <div className="engine-banner">
-            <span>{u.phase === "installing" ? "更新下載完成，正在安裝，App 會自動關閉並重新開啟…" : `正在下載更新 v${u.info?.version ?? ""}${updatePercent(u) === null ? "…" : ` ${updatePercent(u)}%`}`}</span>
-            {u.phase === "downloading" && updatePercent(u) !== null && <span className="bar"><i style={{ width: `${updatePercent(u)}%` }} /></span>}
-          </div>
-        )}
-        {u.phase === "error" && u.info?.available && tab !== "settings" && !u.dismissed && (
-          <div className="engine-banner error">
-            <Icon name="alert" size={16} />
-            <span>更新失敗：{u.error}</span>
-            <button className="btn small" onClick={installUpdate}>重試</button>
-            <button className="icon-btn" aria-label="關閉" onClick={dismissUpdate}><Icon name="x" size={15} /></button>
-          </div>
-        )}
-        {truncated !== null && (
-          <div className="engine-banner error">
-            <Icon name="alert" size={16} />
-            <span>
-              AI 回覆被輸出上限截斷了{TOKEN_FEATURES.find((f) => f.id === truncated) ? `（${TOKEN_FEATURES.find((f) => f.id === truncated)!.label}）` : ""}
-              {["detail", "chat", "lyrics"].includes(truncated) ? "。可以按內容下方的「繼續生成」接著寫，或到設定把上限調高。" : "，內容可能不完整。可以到設定把上限調高再重試。"}
-            </span>
-            <button className="btn small" onClick={() => { setTab("settings"); setTruncated(null); }}>前往設定</button>
-            <button className="icon-btn" aria-label="關閉" onClick={() => setTruncated(null)}><Icon name="x" size={15} /></button>
-          </div>
-        )}
         {engine.error && !engine.busy && (
           <div className="engine-banner error">
             <span>VOICEVOX 引擎未就緒：{engine.error}</span>
@@ -195,6 +267,23 @@ export default function App() {
         )}
       </div>
       {askVoicevox && !onboarding && <VoicevoxDialog firstRun onClose={() => setAskVoicevox(false)} />}
+      {(u.phase === "downloading" || u.phase === "installing") && (
+        <NoticeModal
+          notice={{
+            id: "update-progress",
+            icon: "download",
+            title: u.phase === "installing" ? "更新下載完成，正在安裝" : `正在下載更新 v${u.info?.version ?? ""}`,
+            body: <p>{u.phase === "installing" ? "App 會自動關閉並重新開啟…" : updatePercent(u) === null ? "下載中…" : `已下載 ${updatePercent(u)}%`}</p>,
+            progress: u.phase === "downloading" ? updatePercent(u) : null,
+            actions: [],
+            sticky: true,
+          }}
+          onClose={() => {}}
+        />
+      )}
+      {!onboarding && !splash && notices.length > 0 && !(u.phase === "downloading" || u.phase === "installing") && (
+        <NoticeModal notice={notices[0]} onClose={closeNotice} />
+      )}
       {onboarding && <Onboarding onClose={() => setOnboarding(false)} />}
       {splash && <Splash voice={splashVoice} onDone={() => setSplash(false)} />}
     </div>

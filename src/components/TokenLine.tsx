@@ -1,4 +1,5 @@
 import { CSSProperties, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { Entry } from "../lib/api";
 import { Core, lookupCore, SentenceToken, WordCore } from "../lib/lookup";
 import { furigana } from "../lib/furigana";
@@ -16,7 +17,25 @@ export function headwordRuby(c: WordCore) {
   return c.ruby?.length ? c.ruby : auto;
 }
 
-/** 句中單字的小卡：單字、振假名、重音、詞性、簡短意思、朗讀，附「查看完整解釋」。 */
+/** 本機辭典的骨架（後端 word_local）：讀音、重音、詞性、JLPT；查不到的欄位是 null。 */
+interface WordLocal {
+  reading: string | null;
+  accent: number | null;
+  pos: string | null;
+  jlpt: string | null;
+}
+const localCache = new Map<string, Promise<WordLocal | null>>();
+function wordLocal(word: string, reading: string | null): Promise<WordLocal | null> {
+  const k = `${word}|${reading ?? ""}`;
+  if (!localCache.has(k)) localCache.set(k, invoke<WordLocal>("word_local", { word, reading }).catch(() => null));
+  return localCache.get(k)!;
+}
+
+/**
+ * 句中單字的小卡：單字、振假名、重音、詞性、簡短意思、朗讀，附「查看完整解釋」。
+ * 點開先用本機辭典顯示讀音、重音、詞性、JLPT（使用者 2026-12-15 規格 D），中文意思等 AI 查好再補；
+ * 本機查不到的詞照原本的 AI 查詢流程。
+ */
 function MiniWordCard({
   token,
   onClose,
@@ -28,7 +47,13 @@ function MiniWordCard({
 }) {
   const [entry, setEntry] = useState<Entry<Core> | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [local, setLocal] = useState<WordLocal | null>(null);
+  const word = token.lemma || token.text;
   useEffect(() => {
+    // 讀音只有在辭書形和原文相同時才能直接用（活用形的讀音不是辭書形的讀音）
+    wordLocal(word, word === token.text && token.reading ? token.reading : null).then((l) => {
+      if (l && (l.reading || l.pos)) setLocal(l);
+    });
     lookupCore(token.lemma || token.text, true)
       .then((e) => {
         setEntry(e);
@@ -52,7 +77,18 @@ function MiniWordCard({
     <div ref={ref} className="mini-card" style={shift ? { left: -shift } : undefined} onClick={(e) => e.stopPropagation()}>
       <button className="mini-close" onClick={onClose} title="關閉"><Icon name="x" size={16} /></button>
       {err && <div className="error-text">{err}</div>}
-      {!entry && !err && <Dots />}
+      {!entry && local && (
+        <>
+          <div className="mini-head">
+            <span className="mini-word jp">{local.reading ? <Ruby parts={furigana(word, local.reading)} /> : word}</span>
+            {local.jlpt && <span className="tag jlpt small">JLPT {local.jlpt}</span>}
+            {local.reading && <SpeakBtn kana={local.reading} accent={local.accent} />}
+          </div>
+          {local.reading && <Pitch reading={local.reading} accent={local.accent} pos={local.pos ?? ""} surface={word} source={local.accent != null ? "dict" : undefined} />}
+          {local.pos && <div className="muted small">{local.pos}</div>}
+        </>
+      )}
+      {!entry && !err && (local ? <div className="mini-meaning muted small">正在查中文意思<Dots /></div> : <Dots />)}
       {entry && !c && (
         <>
           <div className="mini-meaning">{entry.title}</div>

@@ -5,6 +5,8 @@ mod errmsg;
 mod cleanup;
 mod cli;
 mod engine;
+mod jlpt;
+mod morph;
 mod music;
 mod pdf;
 mod secrets;
@@ -428,6 +430,64 @@ async fn music_preview(track: String, artist: String) -> R<Option<music::Preview
     music::preview(&track, &artist).await
 }
 
+/// 提速：不經 AI，用使用者輸入直接向 LRCLIB 搜尋，歌名對得上才回傳。
+#[tauri::command]
+async fn lyrics_quick(inputs: Vec<String>) -> R<Option<music::Lyrics>> {
+    let r = music::quick(&inputs).await;
+    debuglog::log(&format!(
+        "lyrics-quick[{}] {}",
+        inputs.join(" | "),
+        match &r {
+            Ok(Some(l)) => format!("LRCLIB #{} {} / {}", l.id, l.track, l.artist),
+            Ok(None) => "查無".into(),
+            Err(e) => e.clone(),
+        }
+    ));
+    r
+}
+
+/// 用 iTunes 找正式歌名與演唱者（輸入要對得上）。
+#[tauri::command]
+async fn music_identify(input: String) -> R<Option<music::Track>> {
+    music::identify(&input).await
+}
+
+/// 本機形態素解析（歌詞振假名與分詞）；辭典不能用時回傳 null。
+#[tauri::command]
+async fn morph_tokenize(lines: Vec<String>) -> Option<Vec<Vec<morph::Tok>>> {
+    morph::tokenize(&lines).await
+}
+
+#[derive(serde::Serialize)]
+struct WordLocal {
+    reading: Option<String>,
+    accent: Option<i32>,
+    pos: Option<String>,
+    jlpt: Option<String>,
+}
+
+/// 小字卡的本機骨架（使用者 2026-12-15 規格 D）：讀音、重音（Kanjium）、詞性（形態素解析）、JLPT 等級。查不到的欄位是 null。
+#[tauri::command]
+async fn word_local(word: String, reading: Option<String>) -> WordLocal {
+    let word = word.trim().to_string();
+    let parsed = morph::word_pos(&word).await;
+    let reading = reading
+        .map(|r| accent::hira(&r).replace(char::is_whitespace, ""))
+        .filter(|r| !r.is_empty())
+        .or_else(|| accent::unique_reading(&word))
+        .or_else(|| parsed.as_ref().map(|(_, r)| r.clone()).filter(|r| !r.is_empty()));
+    let pos = parsed.map(|(p, _)| p);
+    let accent = reading.as_deref().and_then(|r| accent::lookup(&word, r, pos.as_deref().unwrap_or("")));
+    let jlpt = jlpt::level(&word, reading.as_deref().unwrap_or("")).map(str::to_string);
+    WordLocal { reading, accent, pos, jlpt }
+}
+
+/// 歌詞條目在背景補上中文歌名與介紹（核心其他欄位不動）。
+#[tauri::command]
+fn entry_update_core(state: State<AppState>, id: i64, summary: String, core: serde_json::Value) -> R<()> {
+    state.store.lock().unwrap().update_core(id, &summary, &core).map_err(e)
+}
+
 // ---------- 詞條 ----------
 
 #[tauri::command]
@@ -632,6 +692,8 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             debuglog::init(app.path().app_log_dir().unwrap_or_else(|_| dir.join("logs")));
+            // 本機形態素解析辭典：背景展開（首次約 1 秒），之後歌詞一到就能標振假名
+            morph::init(app.path().app_cache_dir().unwrap_or_else(|_| dir.join("cache")));
             let store = Store::open(&dir.join("dictionary.db"))?;
             app.manage(AppState { store: Mutex::new(store), tasks: Mutex::new(HashMap::new()) });
             app.manage(engine::EngineState::default());
@@ -663,6 +725,11 @@ pub fn run() {
             search_key_delete,
             lyrics_get,
             music_preview,
+            lyrics_quick,
+            music_identify,
+            morph_tokenize,
+            word_local,
+            entry_update_core,
             lyrics_pdf_save,
             entry_find,
             entry_get,

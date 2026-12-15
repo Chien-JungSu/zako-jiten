@@ -20,25 +20,47 @@ const rows: any = {
   ja: { in: t(P.JA_VERSION_SYSTEM) + t(S.chatReply), out: t(S.jaVersion) },
   plan: { in: t(P.SEARCH_PLAN_SYSTEM) + 20, out: t(S.plan) },
 };
-// 歌詞模式（lyrics.ts）：查歌名 1 次、逐行翻譯每 12 行 1 次（每次都附整首歌詞）、整理 1 次
+// 歌詞模式（lyrics.ts，2026-12-15 提速後）：查歌名 1 次（LRCLIB 直接對上時改成背景補中文歌名，次數相同）、
+// 逐行翻譯只翻不重複的行、每 16 行 1 次（只附前後 2 行上下文，只輸出中文）、整理 1 次（翻譯完成後，附譯文）
 const L: string[] = S.lyricLines;
 const head = "歌名：夜に駆ける（演唱：YOASOBI）";
-const numbered = L.map((l, i) => `${i}: ${l}`).join("\n");
-const batches = Math.ceil(L.length / 12);
-const perLine = S.lyricLineOut.reduce((a: number, x: string) => a + t(x), 0) / S.lyricLineOut.length;
-const lineCost = (l: string) => perLine * (l.length / 10); // 範例三行平均 10 字，依字數比例估
-rows.lyrics_id = { in: t(P.LYRICS_ID_SYSTEM) + search + t("夜に駆ける"), out: t(S.lyricId) };
-rows.lyrics_lines = {
-  calls: batches,
-  in_each: t(P.LYRICS_LINES_SYSTEM) + t(`${head}\n\n完整歌詞（行號: 歌詞）：\n${numbered}\n\n這次只翻第 0、1、2、3、4、5、6、7、8、9、10、11 行，依行號順序輸出 12 行 JSON。`),
-  out_total: Math.round(L.reduce((a, l) => a + lineCost(l), 0)),
-  lines: L.length,
+const unique = L.map((_, i) => i).filter((i) => L.indexOf(L[i]) === i);
+const BATCH = 16, CONTEXT = 2;
+const batchText = (batch: number[]) => {
+  const want = new Set(batch), show = new Set<number>();
+  for (const i of batch) for (let d = -CONTEXT; d <= CONTEXT; d++) if (L[i + d]) show.add(i + d);
+  const rows: string[] = [];
+  let last = -2;
+  for (const i of [...show].sort((a, b) => a - b)) {
+    if (i !== last + 1 && rows.length) rows.push("…");
+    rows.push(`${want.has(i) ? "*" : " "}${i}: ${L[i]}`);
+    last = i;
+  }
+  return `${head}\n\n${rows.join("\n")}\n\n這次只翻標 * 的第 ${batch.join("、")} 行，依行號順序輸出 ${batch.length} 行 JSON。`;
 };
-rows.lyrics_notes = { in: t(P.LYRICS_NOTES_SYSTEM) + t(`${head}\n\n歌詞：\n${L.join("\n")}`), out: t(S.lyricNotes) };
+const batches: number[][] = [];
+for (let k = 0; k < unique.length; k += BATCH) batches.push(unique.slice(k, k + BATCH));
+const perChar = S.lyricLineOut.reduce((a: number, x: string) => a + t(x), 0) / S.lyricLineOut.reduce((a: number, x: string) => a + JSON.parse(x).zh.length, 0);
+rows.lyrics_id = { in: t(P.LYRICS_ID_SYSTEM) + search + t("夜に駆ける"), out: t(S.lyricId) };
+const lineIn = batches.map((b) => t(P.LYRICS_LINES_SYSTEM) + t(batchText(b)));
+const lineOut = batches.map((b) => Math.round(b.reduce((a, i) => a + perChar * Math.max(4, L[i].length * 0.8), 0)));
+rows.lyrics_lines = {
+  lines: L.length,
+  unique: unique.length,
+  calls: batches.length,
+  in_each: lineIn,
+  in_total: lineIn.reduce((a, b) => a + b, 0),
+  out_each: lineOut,
+  out_total: lineOut.reduce((a, b) => a + b, 0),
+};
+const pairs = L.map((l) => `${l}\n→ ${"譯".repeat(Math.round(l.length * 0.8))}`).join("\n");
+rows.lyrics_notes = { in: t(P.LYRICS_NOTES_SYSTEM) + t(`${head}\n\n歌詞與翻譯：\n${pairs}`), out: t(S.lyricNotes) };
+// 逐詞對照（按「對照」才產生，每行 1 次）
+rows.lyrics_align = { in: t(P.LYRICS_ALIGN_SYSTEM) + t(`歌詞：${L[0]}\n翻譯：黎明前獨自走在街上\n詞（編號: 詞）：\n${["夜明け", "前", "の", "街", "を", "一人", "で", "歩い", "て", "い", "た"].map((w, n) => `${n}: ${w}`).join("\n")}`), out: t(S.lyricAlignOut) };
 const ly = rows.lyrics_lines;
 rows.lyrics_total = {
   calls: 2 + ly.calls,
-  in: rows.lyrics_id.in + ly.in_each * ly.calls + rows.lyrics_notes.in,
+  in: rows.lyrics_id.in + ly.in_total + rows.lyrics_notes.in,
   out: rows.lyrics_id.out + ly.out_total + rows.lyrics_notes.out,
 };
 console.log(JSON.stringify(rows, null, 1));

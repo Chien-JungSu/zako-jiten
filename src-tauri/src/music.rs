@@ -155,6 +155,79 @@ pub async fn lyrics(track: &str, artist: &str) -> Result<Option<Lyrics>, String>
     Ok(None)
 }
 
+/// 使用者輸入就是「歌名」或「歌名 演唱者」（含反過來）時，對得上的才採用。
+pub fn input_matches(input: &str, track: &str, artist: &str) -> bool {
+    let (q, t, a) = (norm(input), norm(track), norm(artist));
+    !q.is_empty() && !t.is_empty() && (q == t || q == format!("{t}{a}") || q == format!("{a}{t}"))
+}
+
+/// 提速（使用者 2026-12-15 規格 A）：不經 AI，直接用使用者輸入向 LRCLIB 全文搜尋（q＝歌名、演唱者、專輯都比對）。
+/// 只採用歌名（或歌名＋演唱者）和輸入完全對得上的結果，對不上回傳 None，交給 AI 查原名。
+pub async fn quick(inputs: &[String]) -> Result<Option<Lyrics>, String> {
+    let jobs = inputs.iter().filter(|q| !q.trim().is_empty()).map(|q| async move {
+        let r = get_json("https://lrclib.net/api/search", &[("q", q.trim())]).await;
+        (q.clone(), r)
+    });
+    let results = futures_util::future::join_all(jobs).await;
+    let mut err = None;
+    for (q, r) in results {
+        match r {
+            Ok(Some(Value::Array(a))) => {
+                let mut best: Option<(i32, Lyrics)> = None;
+                for l in a.iter().filter_map(to_lyrics) {
+                    if !input_matches(&q, &l.track, &l.artist) {
+                        continue;
+                    }
+                    let s = (norm(&q) != norm(&l.track)) as i32 * 2 + l.synced as i32;
+                    if best.as_ref().map_or(true, |(b, _)| s > *b) {
+                        best = Some((s, l));
+                    }
+                }
+                if let Some((_, l)) = best {
+                    return Ok(Some(l));
+                }
+            }
+            Ok(_) => {}
+            Err(e) => err = Some(e),
+        }
+    }
+    match err {
+        Some(e) if inputs.len() == 1 => Err(e),
+        _ => Ok(None),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Track {
+    pub track: String,
+    pub artist: String,
+    pub album: String,
+}
+
+/// iTunes Search API（免 key、回應快）找這首歌的正式歌名與演唱者：輸入要和歌名（或歌名＋演唱者）對得上才採用。
+pub async fn identify(input: &str) -> Result<Option<Track>, String> {
+    let resp = client()
+        .get("https://itunes.apple.com/search")
+        .query(&[("term", input.trim()), ("media", "music"), ("entity", "song"), ("country", "JP"), ("limit", "10")])
+        .send()
+        .await
+        .map_err(|e| format!("連不到 iTunes：{e}"))?;
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let v: Value = resp.json().await.map_err(|e| format!("iTunes 回傳的資料無法讀取：{e}"))?;
+    let list = v.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
+    Ok(pick_track(&list, input))
+}
+
+pub fn pick_track(results: &[Value], input: &str) -> Option<Track> {
+    results.iter().find_map(|v| {
+        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let t = Track { track: s("trackName"), artist: s("artistName"), album: s("collectionName") };
+        input_matches(input, &t.track, &t.artist).then_some(t)
+    })
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Preview {
     pub track: String,
@@ -239,6 +312,20 @@ mod tests {
         ];
         assert_eq!(pick(&r, "晩餐歌", "tuki").map(|l| l.id), Some(3));
         assert_eq!(pick(&r, "知らない歌", "tuki"), None);
+    }
+
+    #[test]
+    fn quick_match_rules() {
+        assert!(input_matches("夜に駆ける YOASOBI", "夜に駆ける", "YOASOBI"));
+        assert!(input_matches("YOASOBI 夜に駆ける", "夜に駆ける", "YOASOBI"));
+        assert!(input_matches("夜に駆ける", "夜に駆ける", "YOASOBI"));
+        assert!(!input_matches("夜に駆ける", "夜に駆ける (TV size)", "YOASOBI"));
+        assert!(!input_matches("晚餐歌", "晩餐歌", "tuki."));
+        let r = vec![
+            json!({"trackName":"アイドル","artistName":"YOASOBI","collectionName":"アイドル"}),
+            json!({"trackName":"夜に駆ける","artistName":"YOASOBI","collectionName":"THE BOOK"}),
+        ];
+        assert_eq!(pick_track(&r, "夜に駆ける yoasobi").map(|t| t.album), Some("THE BOOK".into()));
     }
 
     #[test]

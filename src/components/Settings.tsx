@@ -1,16 +1,17 @@
-import { ComboInput } from "./Dropdown";
+import { ComboInput, Dropdown } from "./Dropdown";
 import { ReactNode, useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { diagnostics, issueUrl } from "../lib/feedback";
 import { useDevBuild } from "../lib/channel";
 import { api, CliStatus, ClearOptions, DataSizes, isCli, notifyDataChanged, Provider, providerName, PROVIDERS, resetUsageStats, usageStats } from "../lib/api";
-import { DEFAULT_TOKEN_LIMITS, getSettings, saveSettings, TOKEN_FEATURES, TOKEN_MAX, TOKEN_MIN, useSettings } from "../lib/settings";
+import { DEFAULT_TOKEN_LIMITS, FAST_MODEL, getSettings, lyricsPrefer, saveSettings, TOKEN_FEATURES, TOKEN_MAX, TOKEN_MIN, useSettings } from "../lib/settings";
 import { voicevoxAvailable, speak } from "../lib/tts";
 import { ensureEngine, progressText, refreshEngine, useEngine } from "../lib/engine";
 import { Icon, IconName } from "./Icons";
 import { Info } from "./Info";
 import { VoicevoxDialog } from "./VoicevoxDialog";
 import { THEME_OPTIONS } from "../lib/theme";
+import { clearLyricsMiss } from "../lib/lyrics";
 import { getVersion } from "@tauri-apps/api/app";
 import { checkUpdate, fmtMB, installUpdate, updatePercent, useUpdate } from "../lib/updater";
 
@@ -544,6 +545,7 @@ function ClearData() {
     setBusy(true);
     try {
       const r = await api.clear(sel);
+      if (sel.lyrics) clearLyricsMiss();
       const parts = [
         sel.details && `${r.details} 筆詳細內容`,
         (sel.history || sel.favorites) && `${r.entries} 筆詞條`,
@@ -697,6 +699,28 @@ export function ProviderSection({ pr }: { pr: ReturnType<typeof useProviderReady
 }
 
 /** 外觀：跟隨系統／亮色／暗色。 */
+/** 歌詞逐行翻譯用的模型（使用者 2026-12-15 規格 B6）：預設用使用順序裡的速度型模型，寓意與文法整理仍用主要模型。 */
+function LyricsModelRow() {
+  const s = useSettings();
+  const chain = s.chain.filter((m) => m.model.trim());
+  if (!chain.length) return null;
+  const fast = lyricsPrefer();
+  const opts = [
+    { value: "fast", label: `自動（速度型優先${s.lyricsModel === "fast" || !s.lyricsModel ? `：${fast ? fast.model : "使用順序裡沒有，照順序"}` : ""}）` },
+    { value: "chain", label: "照使用順序" },
+    ...chain.map((m) => ({ value: `${m.provider}|${m.model}`, label: `${providerName(m.provider)}・${m.model}${FAST_MODEL.test(m.model) ? "（速度型）" : ""}` })),
+  ];
+  const v = opts.some((o) => o.value === s.lyricsModel) ? s.lyricsModel : "fast";
+  return (
+    <Row
+      label="歌詞翻譯模型"
+      info="歌詞逐行翻譯與逐詞對照用的模型。速度型模型（名稱含 flash、mini、haiku、lite 等）翻一首歌快很多；失敗時照使用順序備援。寓意、重點單字與文法整理仍用使用順序的第一個模型。"
+    >
+      <Dropdown value={v} options={opts} onChange={(x) => saveSettings({ lyricsModel: x })} label="歌詞翻譯模型" />
+    </Row>
+  );
+}
+
 /** AI 用量：各功能每次呼叫的輸出 token 上限，旁邊顯示這台電腦實際用過的平均值。 */
 function TokenLimitRows() {
   const s = useSettings();
@@ -820,6 +844,7 @@ export function SettingsPage() {
       <Card icon="sparkles" title="AI 模型" info="查詞、推薦與問ZAKO先生都用這裡設定的模型。">
         <ProviderSection pr={pr} />
         <ChainList keys={pr.ready} />
+        <LyricsModelRow />
       </Card>
 
       <Card
@@ -894,6 +919,9 @@ export function SettingsPage() {
         振假名檢查使用 <Link href="https://www.edrdg.org/edrdg/licence.html">KANJIDIC2</Link>（EDRDG，CC BY-SA 4.0）。
         重音資料：The pitch accent notation, verb particle data, phonetics, homonyms and other additions or modifications to EDICT, KANJIDIC or KRADFILE were provided by Uros O. through his free database（
         <Link href="https://github.com/mifunetoshiro/kanjium">Kanjium</Link>，CC BY-SA 4.0；底稿為 EDRDG 的 EDICT）。
+        歌詞分詞與讀音：<Link href="https://github.com/gembleman/mecab_rs">mecab_rs</Link>（MeCab 的 Rust 移植，BSD-3-Clause）＋ IPADIC（Copyright 2000-2003 Nara Institute of Science and Technology, All Rights Reserved；
+        大部分詞條源自 ICOT Free Software，依其條款以「NO WARRANTY」原樣提供，完整通知見安裝資料夾的 licenses/IPADIC.txt）。
+        JLPT 等級：<Link href="https://github.com/jamsinclair/open-anki-jlpt-decks">open-anki-jlpt-decks</Link>（MIT），原始資料為 Jonathan Waller 的 JLPT 詞彙表（<Link href="https://www.tanos.co.uk/jlpt/">tanos.co.uk</Link>，CC BY）。
       </p>
     </div>
   );

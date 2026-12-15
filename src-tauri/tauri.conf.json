@@ -37,6 +37,9 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "licenses/IPADIC.txt": "licenses/IPADIC.txt"
+    },
     "publisher": "Su",
     "shortDescription": "ZAKO辞典",
     "windows": {

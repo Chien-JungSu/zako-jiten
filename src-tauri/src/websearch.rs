@@ -50,6 +50,8 @@ pub async fn search(query: &str, tavily_key: Option<&str>) -> Result<(&'static s
 async fn duckduckgo(query: &str) -> Result<Vec<Hit>, String> {
     let resp = client()
         .post("https://html.duckduckgo.com/html/")
+        // DuckDuckGo 常被擋或很慢：3 秒沒回應就換下一個來源（使用者 2026-12-15 規格 A）
+        .timeout(std::time::Duration::from_secs(3))
         .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
         .header("Referer", "https://html.duckduckgo.com/")
         .form(&[("q", query), ("b", ""), ("l", "wt-wt")])

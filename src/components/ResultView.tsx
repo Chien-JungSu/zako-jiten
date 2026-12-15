@@ -24,6 +24,7 @@ import { Icon } from "./Icons";
 import { clean, Ja, Prose, SentenceDetail, SpeakBtn, WordDetail, zh } from "./Detail";
 import { headwordRuby, TokenLine } from "./TokenLine";
 import { ZakoFab } from "./ZakoFab";
+import { retryJob, runJob, useJob } from "../lib/jobs";
 import { ShareButton } from "./Share";
 import { LyricsCard } from "./LyricsCard";
 
@@ -34,31 +35,13 @@ export interface ResultActions {
   onChanged: () => void;
 }
 
+/** 詳細內容的串流：在背景進行，離開詞條不取消，回來時接著顯示（使用者 2026-12-15 規格 E）。 */
 function useDetail(entry: Entry<Core>) {
-  const [text, setText] = useState("");
-  const [streaming, setStreaming] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const key = `detail:${entry.id}`;
+  const [fixedText, setFixedText] = useState<string | null>(null);
   const ctl = useRef<AbortController | null>(null);
-
-  const run = (partial: string) => {
-    ctl.current?.abort();
-    const c = new AbortController();
-    ctl.current = c;
-    setError(null);
-    setStreaming(true);
-    streamDetail(entry, setText, partial, c.signal)
-      .catch((e) => {
-        if (e?.name !== "AbortError") setError(String(e.message ?? e));
-      })
-      .finally(() => {
-        if (ctl.current === c) setStreaming(false);
-      });
-  };
-
-  useEffect(() => {
+  const start = () => {
     if (isDetailComplete(entry)) {
-      setText(entry.detail!);
-      setStreaming(false);
       // 舊條目的中文欄位若被寫成日文，打開時修正一次並存回
       if (hasJapaneseFields(entry.detail!)) {
         const c = new AbortController();
@@ -66,21 +49,24 @@ function useDetail(entry: Entry<Core>) {
         fixJapaneseFields(entry.detail!, c.signal)
           .then((t) => {
             if (t !== entry.detail && ctl.current === c) {
-              setText(t);
+              setFixedText(t);
               api.saveDetail(entry.id, t);
             }
           })
           .catch(() => {});
       }
-    } else {
-      // 只有核心、詳細未完成的條目：接著補
-      run(usableDetail(entry.detail));
+      return { text: entry.detail! };
     }
+    // 只有核心、詳細未完成的條目：接著補
+    runJob(key, entry.title, entry.id, (onText, partial, signal) => streamDetail(entry, onText, partial, signal), usableDetail(entry.detail));
+    return null;
+  };
+  const j = useJob(key, start);
+  useEffect(() => {
+    setFixedText(null);
     return () => ctl.current?.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entry.id]);
-
-  return { text, streaming, error, retry: () => run(text) };
+  return { ...j, text: fixedText ?? j.text, retry: () => retryJob(key) };
 }
 
 function Detail({ entry, onOpen, onAsk }: { entry: Entry<Core>; onOpen: (e: Entry<Core>) => void; onAsk?: (prefill?: string) => void }) {

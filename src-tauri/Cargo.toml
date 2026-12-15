@@ -36,6 +36,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 scraper = "0.22"
 fs4 = "0.13"
 tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy"] }
+mecab_rs = { version = "0.1.3", default-features = false, features = ["ipadic"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

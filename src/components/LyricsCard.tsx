@@ -1,20 +1,26 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, TRUNCATED_MSG, Entry } from "../lib/api";
 import { Core, lookupCore, SentenceToken } from "../lib/lookup";
 import {
+  alignLine,
   highlightRange,
   isLyricsComplete,
+  LocalTok,
+  LyricsAlign,
   lyricsProgress,
   LyricsCore,
   LyricsLine,
+  morphTokenize,
   musicPreview,
   parseLyrics,
   Preview,
+  resolveLines,
   streamLyrics,
 } from "../lib/lyrics";
+import { retryJob, runJob, useJob } from "../lib/jobs";
 import { fitSize } from "../lib/kana";
 import { furigana, Term } from "../lib/furigana";
 import { Block, clean, jlptOf, Prose, Paragraphs, SpeakBtn, zh, Ja } from "./Detail";
@@ -24,51 +30,62 @@ import { Icon } from "./Icons";
 import { Dots } from "./Markdown";
 import type { ResultActions } from "./ResultView";
 
-/** 逐行翻譯＋整理的串流狀態（和單字卡的詳細內容一樣：中斷時保留已翻好的行，重試接著補）。 */
+/**
+ * 逐行翻譯＋整理的串流狀態（和單字卡的詳細內容一樣：中斷時保留已翻好的行，重試接著補）。
+ * 生成在背景進行：離開歌詞卡不會取消，回來時接著顯示（使用者 2026-12-15 規格 E）。
+ */
 function useLyricsDetail(entry: Entry) {
-  const [text, setText] = useState("");
-  const [streaming, setStreaming] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const ctl = useRef<AbortController | null>(null);
-  const run = (partial: string) => {
-    ctl.current?.abort();
-    const c = new AbortController();
-    ctl.current = c;
-    setError(null);
-    setStreaming(true);
-    streamLyrics(entry, setText, partial, c.signal)
-      .catch((e) => {
-        if (e?.name !== "AbortError") setError(String(e.message ?? e));
-      })
-      .finally(() => {
-        if (ctl.current === c) setStreaming(false);
-      });
+  const key = `lyrics:${entry.id}`;
+  const start = () => {
+    if (isLyricsComplete(entry)) return { text: entry.detail! };
+    runJob(key, (entry.core as LyricsCore).title, entry.id, (onText, partial, signal) => streamLyrics(entry, onText, partial, signal), entry.detail ?? "");
+    return null;
   };
-  useEffect(() => {
-    if (isLyricsComplete(entry)) setText(entry.detail!);
-    else run(entry.detail ?? "");
-    return () => ctl.current?.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entry.id]);
-  return { text, streaming, error, retry: () => run(text) };
+  const j = useJob(key, start);
+  return { ...j, retry: () => retryJob(key) };
 }
 
-/** 翻譯進度（使用者 2026-12-15 要求即時進度提示）：已翻行數、整理進度與經過秒數。 */
-function LyricsProgressBar({ core, text }: { core: LyricsCore; text: string }) {
+/** 一行的顯示用分詞：舊條目用 AI 切的詞；新條目用本機分詞（特殊念法由 AI 回報的 yomi 校正）。 */
+export function rowTokens(raw: string, line: LyricsLine | undefined, local: LocalTok[] | undefined): { tokens: SentenceToken[]; zh: (string | null)[] | null; ai: boolean } | null {
+  if (line?.tokens.length) {
+    // AI 切的詞串起來要等於原文，對不上就不用（避免顯示出和原文不同的歌詞）
+    const joined = line.tokens.map((k) => k.t).join("");
+    if (joined.replace(/\s/g, "") === raw.replace(/\s/g, ""))
+      return {
+        tokens: line.tokens.map((k) => ({ text: k.t, reading: String(k.r ?? "").replace(/\s+/g, ""), lemma: k.l ? String(k.l) : null })),
+        zh: line.tokens.map((k) => k.zh ?? null),
+        ai: true,
+      };
+  }
+  if (!local?.length) return null;
+  const yomi = new Map((line?.yomi ?? []).map((y) => [y.t, y.r.replace(/\s+/g, "")]));
+  return {
+    tokens: local.map((k) => ({ text: k.t, reading: yomi.get(k.t) ?? k.r, lemma: k.l })),
+    zh: null,
+    ai: false,
+  };
+}
+
+/** 翻譯進度（使用者 2026-12-15 要求即時進度提示）：已翻行數、預估剩餘、整理進度與經過秒數（從這次生成開始算，離開再回來不歸零）。 */
+function LyricsProgressBar({ core, text, t0 }: { core: LyricsCore; text: string; t0: number }) {
   const p = lyricsProgress(core, text);
-  const [t0] = useState(() => Date.now());
   const [, tick] = useState(0);
   useEffect(() => {
     const t = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(t);
   }, []);
-  const sec = Math.floor((Date.now() - t0) / 1000);
+  const sec = Math.max(0, Math.floor((Date.now() - t0) / 1000));
   // 整理算兩成，翻譯算八成
   const pct = Math.round((p.total ? (p.done / p.total) * 80 : 80) + (p.notes ? 20 : 0));
+  // 預估剩餘：照目前的翻譯速度推算（至少翻好 3 行、超過 5 秒才估）
+  const left = p.done >= 3 && p.done < p.total && sec >= 5 ? Math.ceil((sec / p.done) * (p.total - p.done)) : null;
   return (
     <div className="ly-progress" role="status" aria-live="polite">
       <div className="ly-progress-text">
-        <span>步驟 3/3：逐句翻譯 {p.done} / {p.total} 行{p.notes ? "・寓意與重點已整理好" : "・同時整理寓意與重點"}</span>
+        <span>
+          步驟 3/3：{p.done < p.total ? `已翻 ${p.done} / ${p.total} 行` : `已翻完 ${p.total} 行`}
+          {p.done < p.total ? (left != null ? `・預估還要約 ${left} 秒` : "") : p.notes ? "・寓意與重點已整理好" : "・正在整理寓意與重點"}
+        </span>
         <span className="muted">{sec} 秒</span>
       </div>
       <div className="ly-progress-bar"><span style={{ width: `${pct}%` }} /></div>
@@ -90,27 +107,82 @@ function ZhLine({ text, mark }: { text: string; mark: string | null }) {
   );
 }
 
-/** 一句歌詞：日文（振假名、可點單字）在上、中文在下。 */
-function LyricRow({ raw, line, pending, onOpen }: { raw: string; line?: LyricsLine; pending: boolean; onOpen: (e: Entry<Core>) => void }) {
+/** 一句歌詞：日文（振假名、可點單字）在上、中文在下。逐詞對照（滑鼠停留標底色）按「對照」才產生。 */
+function LyricRow({
+  raw,
+  line,
+  local,
+  align,
+  pending,
+  onOpen,
+  onAlign,
+}: {
+  raw: string;
+  line?: LyricsLine;
+  local?: LocalTok[];
+  align?: LyricsAlign;
+  pending: boolean;
+  onOpen: (e: Entry<Core>) => void;
+  onAlign?: (tokens: SentenceToken[]) => Promise<void>;
+}) {
   const [hover, setHover] = useState<number | null>(null);
-  const tokens: SentenceToken[] | null = useMemo(() => {
-    if (!line?.tokens.length) return null;
-    // AI 切的詞串起來要等於原文，對不上就不用（避免顯示出和原文不同的歌詞）
-    const joined = line.tokens.map((k) => k.t).join("");
-    if (joined.replace(/\s/g, "") !== raw.replace(/\s/g, "")) return null;
-    return line.tokens.map((k) => ({ text: k.t, reading: String(k.r ?? "").replace(/\s+/g, ""), lemma: k.l ? String(k.l) : null }));
-  }, [line, raw]);
-  const tok = hover != null ? line?.tokens[hover] : null;
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const row = useMemo(() => rowTokens(raw, line, local), [raw, line, local]);
+  // 每個詞的對應片段：舊條目在 tokens 裡；新條目在 align（依詞的文字順序對上）
+  const zhOf: (string | null)[] | null = useMemo(() => {
+    if (!row) return null;
+    if (row.zh) return row.zh;
+    if (!align) return null;
+    const out: (string | null)[] = [];
+    let k = 0;
+    for (const t of row.tokens) {
+      while (k < align.map.length && align.map[k].t !== t.text) k++;
+      out.push(k < align.map.length ? align.map[k++].zh : null);
+    }
+    return out;
+  }, [row, align]);
+  const part = hover != null ? zhOf?.[hover] ?? null : null;
   // 有中文對應或可以點的詞才標底色（助詞、標點不標）
-  const shown = tok && (tok.zh || tok.l) ? hover : null;
+  const shown = hover != null && (part || row?.tokens[hover]?.lemma) ? hover : null;
+  const canAlign = !!(onAlign && row && !row.ai && line?.zh && !zhOf);
   return (
     <div className="ly-row">
-      {tokens ? (
-        <TokenLine tokens={tokens} onOpen={onOpen} className="ly-ja jp" hover={shown} onHover={setHover} />
+      {row ? (
+        <TokenLine tokens={row.tokens} onOpen={onOpen} className="ly-ja jp" hover={shown} onHover={setHover} />
       ) : (
-        <div className="ly-ja jp">{raw}</div>
+        <div className="ly-ja jp"><Ja text={raw} /></div>
       )}
-      {line?.zh ? <ZhLine text={line.zh} mark={shown != null ? tok?.zh ?? null : null} /> : pending ? <div className="skeleton ly-skel" /> : <div className="ly-zh muted small">（沒有翻譯）</div>}
+      {line?.zh ? (
+        <div className="ly-zh-row">
+          <ZhLine text={line.zh} mark={shown != null ? part : null} />
+          {canAlign && (
+            <button
+              className="ly-align-btn"
+              disabled={busy}
+              title="逐詞對照：產生後，滑鼠停在日文詞上會標出對應的中文"
+              onClick={async () => {
+                setBusy(true);
+                setErr(null);
+                try {
+                  await onAlign!(row!.tokens);
+                } catch (e: any) {
+                  setErr(String(e?.message ?? e));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {busy ? <span className="spin-dot" /> : "對照"}
+            </button>
+          )}
+        </div>
+      ) : pending ? (
+        <div className="skeleton ly-skel" />
+      ) : (
+        <div className="ly-zh muted small">（沒有翻譯）</div>
+      )}
+      {err && <div className="error-text small">逐詞對照失敗：{err}</div>}
     </div>
   );
 }
@@ -158,7 +230,7 @@ function Listen({ core }: { core: LyricsCore }) {
 }
 
 /** 文法收藏：例句存這一行歌詞。 */
-function GrammarList({ items, terms, done, entry, lines, onGrammar }: { items: any[]; terms: Term[]; done: boolean; entry: Entry; lines: Map<number, LyricsLine>; onGrammar: (p: string) => void }) {
+function GrammarList({ items, terms, done, entry, lines, local, onGrammar }: { items: any[]; terms: Term[]; done: boolean; entry: Entry; lines: Map<number, LyricsLine>; local: LocalTok[][] | null; onGrammar: (p: string) => void }) {
   const c = entry.core as LyricsCore;
   const patterns = items.map((g) => clean(g.pattern));
   const key = patterns.join("\n");
@@ -169,7 +241,10 @@ function GrammarList({ items, terms, done, entry, lines, onGrammar }: { items: a
   }, [key, done]);
   const lineOf = (ja: string) => {
     const i = c.lines.findIndex((l) => l && l.replace(/\s/g, "") === clean(ja).replace(/\s/g, ""));
-    return i >= 0 ? lines.get(i) : undefined;
+    if (i < 0) return undefined;
+    const ln = lines.get(i);
+    const row = rowTokens(c.lines[i], ln, local?.[i]);
+    return { zh: ln?.zh ?? "", tokens: row?.tokens ?? [] };
   };
   const toggle = async (g: any, i: number) => {
     const ln = lineOf(g.line);
@@ -178,9 +253,9 @@ function GrammarList({ items, terms, done, entry, lines, onGrammar }: { items: a
       explain: clean(g.explain),
       terms: terms.filter((t) => String(g.explain ?? "").includes(t.ja)),
       example_ja: clean(g.line),
-      example_reading: ln ? ln.tokens.map((k) => k.r).join(" ") : "",
+      example_reading: ln ? ln.tokens.map((k) => k.reading).join(" ") : "",
       example_zh: clean(g.zh || ln?.zh || ""),
-      example_tokens: ln ? ln.tokens.map((k) => ({ text: k.t, lemma: k.l, reading: k.r })) : [],
+      example_tokens: ln ? ln.tokens.map((k) => ({ text: k.text, lemma: k.lemma, reading: k.reading })) : [],
       jlpt: jlptOf(g.jlpt),
       entry_id: entry.id,
     });
@@ -208,7 +283,7 @@ function GrammarList({ items, terms, done, entry, lines, onGrammar }: { items: a
             </div>
             {g.line && (
               <div className="ly-quote">
-                <span className="jp">{ln ? <Ja text={clean(g.line)} reading={ln.tokens.map((k) => k.r).join("")} /> : clean(g.line)}</span>
+                <span className="jp">{ln?.tokens.length ? <Ja text={clean(g.line)} reading={ln.tokens.map((k) => k.reading).join("")} /> : <Ja text={clean(g.line)} />}</span>
                 {(g.zh || ln?.zh) && <span className="muted">{zh(g.zh || ln?.zh)}</span>}
               </div>
             )}
@@ -223,7 +298,7 @@ function GrammarList({ items, terms, done, entry, lines, onGrammar }: { items: a
  * 匯出 PDF 用的版面（使用者 2026-12-15 要求）：平常不顯示，列印時只印這一塊。
  * 每組「日文＋中文」是一個不可拆開的區塊（break-inside: avoid），避免日文和翻譯被切到不同頁。
  */
-function LyricsPrint({ core: c, lines, sections, terms }: { core: LyricsCore; lines: Map<number, LyricsLine>; sections: Map<string, any>; terms: Term[] }) {
+function LyricsPrint({ core: c, lines, local, sections, terms }: { core: LyricsCore; lines: Map<number, LyricsLine>; local: LocalTok[][] | null; sections: Map<string, any>; terms: Term[] }) {
   const titleRuby = c.title_reading ? furigana(c.title, c.title_reading.replace(/\s+/g, "")) : null;
   // 依空行分段；每段內每一行是一組
   const stanzas: number[][] = [[]];
@@ -249,10 +324,10 @@ function LyricsPrint({ core: c, lines, sections, terms }: { core: LyricsCore; li
           <div key={si} className="lp-stanza">
             {s.map((i) => {
               const ln = lines.get(i);
-              const ok = ln && ln.tokens.map((k) => k.t).join("") === c.lines[i];
+              const row = rowTokens(c.lines[i], ln, local?.[i]);
               return (
                 <div key={i} className="lp-pair">
-                  <div className="lp-ja jp">{ok ? ln!.tokens.map((k, j) => <Ja key={j} text={k.t} reading={k.r?.replace(/\s+/g, "") || undefined} />) : c.lines[i]}</div>
+                  <div className="lp-ja jp">{row ? row.tokens.map((k, j) => <Ja key={j} text={k.text} reading={k.reading || undefined} />) : <Ja text={c.lines[i]} />}</div>
                   {ln?.zh && <div className="lp-zh">{zh(ln.zh)}</div>}
                 </div>
               );
@@ -322,14 +397,54 @@ function usePdfExport(c: LyricsCore) {
 }
 
 export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
-  const c = entry.core as LyricsCore;
+  // 不經 AI 找到的歌：中文歌名與介紹在背景補齊後更新（lyrics-core-updated）
+  const [c, setCore] = useState(entry.core as LyricsCore);
+  useEffect(() => {
+    setCore(entry.core as LyricsCore);
+    const f = (e: Event) => {
+      const d = (e as CustomEvent<{ id: number; core: LyricsCore }>).detail;
+      if (d?.id === entry.id) setCore(d.core);
+    };
+    window.addEventListener("lyrics-core-updated", f);
+    return () => window.removeEventListener("lyrics-core-updated", f);
+  }, [entry.id, entry.core]);
   const d = useLyricsDetail(entry);
-  const { lines, sections, current } = parseLyrics(d.text);
+  const parsed = parseLyrics(d.text);
+  const { sections, current } = parsed;
+  const resolved = resolveLines(c, parsed);
+  const lines = resolved.lines;
+  // 本機分詞與讀音：歌詞一到就標振假名，不等翻譯（undefined＝分詞中，null＝本機辭典不能用，改逐詞補標）
+  const [local, setLocal] = useState<LocalTok[][] | null | undefined>(undefined);
+  useEffect(() => {
+    let alive = true;
+    setLocal(undefined);
+    morphTokenize(c.lines).then((t) => alive && setLocal(t));
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entry.id]);
+  // 這次開著時新產生的逐詞對照（存檔在背景進行）
+  const [aligned, setAligned] = useState<Map<number, LyricsAlign>>(new Map());
+  useEffect(() => setAligned(new Map()), [entry.id]);
+  const alignOf = (i: number) => aligned.get(i) ?? resolved.aligns.get(i);
+  const doAlign = async (i: number, tokens: SentenceToken[]) => {
+    const ln = lines.get(i);
+    if (!ln?.zh) return;
+    const al = await alignLine(entry, i, tokens.map((t) => ({ t: t.text })), ln.zh);
+    setAligned((m) => {
+      const n = new Map(m);
+      // 重複的行共用
+      c.lines.forEach((l, k) => l && l === c.lines[i] && n.set(k, al));
+      return n;
+    });
+  };
   const [fav, setFav] = useState(entry.favorite);
   // 說明文字裡的日文詞：重點單字與各行分詞的讀音
   const terms: Term[] = useMemo(() => {
     const out: Term[] = [];
     lines.forEach((l) => l.tokens.forEach((k) => k.l && k.r && /\p{Script=Han}/u.test(k.t) && out.push({ ja: k.t, reading: k.r })));
+    local?.forEach((row) => row.forEach((k) => k.l && k.r && /\p{Script=Han}/u.test(k.t) && out.push({ ja: k.t, reading: k.r })));
     const v = sections.get("vocab");
     if (Array.isArray(v?.items)) v!.items.forEach((it: any) => it?.word && it?.reading && out.push({ ja: clean(it.word), reading: String(it.reading).replace(/\s+/g, "") }));
     [sections.get("summary"), sections.get("grammar")].forEach((s) => {
@@ -337,7 +452,7 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
       if (Array.isArray(s?.items)) s!.items.forEach((it: any) => Array.isArray(it?.terms) && it.terms.forEach((t: any) => t?.ja && t?.reading && out.push(t)));
     });
     return out;
-  }, [d.text]);
+  }, [d.text, local]);
   const titleRuby = c.title_reading ? furigana(c.title, c.title_reading.replace(/\s+/g, "")) : null;
   const notesState = (type: string): "pending" | "streaming" | "done" =>
     !sections.has(type) ? "pending" : d.streaming && current === type ? "streaming" : "done";
@@ -395,7 +510,7 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
           <button className="icon-btn" aria-label="關閉" onClick={pdf.clear}><Icon name="x" size={14} /></button>
         </div>
       )}
-      {pdf.busy && createPortal(<LyricsPrint core={c} lines={lines} sections={sections} terms={terms} />, document.body)}
+      {pdf.busy && createPortal(<LyricsPrint core={c} lines={lines} local={local ?? null} sections={sections} terms={terms} />, document.body)}
       {c.title_zh && (
         <div className="meaning" style={{ fontSize: fitSize(c.title_zh, 26, 18, 8, 30) }}>
           {zh(c.title_zh)}
@@ -408,12 +523,21 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
 
       <section className="d-block">
         <div className="d-label">歌詞與翻譯</div>
-        {d.streaming && <LyricsProgressBar core={c} text={d.text} />}
-        <p className="hint">點單字看解釋；滑鼠停在單字上，下面的中文會標出對應的部分。</p>
+        {d.streaming && <LyricsProgressBar core={c} text={d.text} t0={d.t0} />}
+        <p className="hint">點單字看解釋；按譯文旁的「對照」後，滑鼠停在單字上，中文會標出對應的部分。</p>
         <div className="ly-lines">
           {c.lines.map((l, i) =>
             l ? (
-              <LyricRow key={i} raw={l} line={lines.get(i)} pending={d.streaming || !!d.error} onOpen={a.onOpen} />
+              <LyricRow
+                key={i}
+                raw={l}
+                line={lines.get(i)}
+                local={local?.[i]}
+                align={alignOf(i)}
+                pending={d.streaming || !!d.error}
+                onOpen={a.onOpen}
+                onAlign={(t) => doAlign(i, t)}
+              />
             ) : (
               <div key={i} className="ly-gap" aria-hidden />
             ),
@@ -442,7 +566,7 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
         </div>
       </Block>
       <Block label="文法" state={notesState("grammar")}>
-        <GrammarList items={gItems} terms={terms} done={notesState("grammar") === "done" && !d.streaming} entry={entry} lines={lines} onGrammar={grammar} />
+        <GrammarList items={gItems} terms={terms} done={notesState("grammar") === "done" && !d.streaming} entry={entry} lines={lines} local={local ?? null} onGrammar={grammar} />
       </Block>
       {d.error && (
         <div className="error-box">

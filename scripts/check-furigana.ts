@@ -61,6 +61,18 @@ cases.push(["chinese untouched", annotate("中文通常說「考試」", []), "�
 cases.push(["dict in ja", fallbackRuby("試験を受ける"), "試験[しけん]を受[う]ける"]);
 cases.push(["dict する", annotate("「勉強する」", []), "「勉強[べんきょう]する」"]);
 cases.push(["上がる", [{ t: kunStem("上", "がる") ?? "-" }], "あ"]);
+// 中文說明誤標振假名（使用者 2026-12-15 規格 G）：同形詞引號、漢字黏假名、中文詞＋假名括號都不標；真正的日文照標
+addKnownReadings({ 丈夫: "じょうぶ", 手紙: "てがみ", 開ける: "あける", 説明: "せつめい" });
+cases.push(["zh quote in sentence", annotate("跟中文的「勉強」不同，日文是用功", [{ ja: "勉強", reading: "べんきょう" }]), "跟中文的「勉強」不同，日文是用功"]);
+cases.push(["zh partial quote", annotate("「他很勉強才答應」", [{ ja: "勉強", reading: "べんきょう" }]), "「他很勉強才答應」"]);
+cases.push(["ja quote kana", annotate("例如「勉強する」", [{ ja: "勉強", reading: "べんきょう" }]), "例如「勉強[べんきょう]する」"]);
+cases.push(["ja quote phrase", annotate("「手紙を書く」很常用", [{ ja: "手紙", reading: "てがみ" }]), "「手紙[てがみ]を書[か]く」很常用"]);
+cases.push(["zh+kana glued", annotate("中文說明開ける是他動詞", []), "中文說明開[あ]ける是他動詞"]);
+cases.push(["zh after latin", annotate("ZAKO先生は", []), "ZAKO先生は"]);
+cases.push(["zh paren reading", annotate("「約定（やくそく）」是中文", []), "「約定（やくそく）」是中文"]);
+cases.push(["ja paren reading known", annotate("「丈夫（じょうぶ）」是結實", []), "「丈夫[じょうぶ]」是結實"]);
+cases.push(["jaSpans zh mixed", annotate("這是中文的說法，学校に行く", T, { jaSpans: true }), "這是中文的說法，学校[がっこう]に行く"]);
+cases.push(["example sentence ja", fallbackRuby("手紙を開ける"), "手紙[てがみ]を開[あ]ける"]);
 let bad = 0;
 for (const [n, got, want] of cases) { const s = show(got); const ok = s === want; if (!ok) bad++; console.log(ok ? "PASS" : "FAIL", n, s); }
 process.exit(bad ? 1 : 0);

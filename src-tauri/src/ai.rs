@@ -274,10 +274,15 @@ async fn external_search_chat(
     let mut results = Vec::new();
     let mut errors = Vec::new();
     let mut tried: Vec<String> = Vec::new();
-    for q in queries.iter().take(3) {
+    // 幾個查詢同時搜（使用者 2026-12-15 規格 A：原本一個一個等，DuckDuckGo 慢時每個都吃滿逾時）
+    let first: Vec<String> = queries.iter().take(3).cloned().collect();
+    for q in &first {
         on_event(Event::Search(q));
         tried.push(q.clone());
-        match crate::websearch::search(q, search_key).await {
+    }
+    let found = futures_util::future::join_all(first.iter().map(|q| crate::websearch::search(q, search_key))).await;
+    for (q, r) in first.iter().zip(found) {
+        match r {
             Ok((source, hits)) => {
                 crate::debuglog::log(&format!("search[{source}] {q} → {} 筆", hits.len()));
                 if !hits.is_empty() {
@@ -327,8 +332,9 @@ async fn external_search_chat(
             if errors.is_empty() { String::new() } else { format!("（{}）", errors.join("；")) }
         );
     }
-    // 直接搜尋模式：供應商支援內建搜尋時，回答時還可以再用內建搜尋補查
-    if direct && !native_unsupported(req) {
+    // 直接搜尋模式：App 搜尋沒有結果時，供應商支援內建搜尋才讓 AI 自己補查；
+    // 已經有結果就不再開內建搜尋（使用者 2026-12-15 規格 A：搜尋只做一輪，避免模型再查好幾次）
+    if direct && results.is_empty() && !native_unsupported(req) {
         let mut native = answer.clone();
         native.search = true;
         native.system = native.system.replace("（不要再嘗試呼叫搜尋工具）", "（結果不夠時可以再用搜尋工具補查）");

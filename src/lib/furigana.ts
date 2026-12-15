@@ -270,6 +270,25 @@ function fallbackAt(text: string, i: number, strict: boolean, pureOk: boolean): 
   while (k < text.length && /[ぁ-ゖ]/.test(text[k])) k++;
   const tail = text.slice(j, k);
   if (!tail && !pureOk) return null;
+  if (strict) {
+    // 說明文字（中文）裡：漢字段前面要是句首、空白、標點、引號或假名，英數字後面的不猜（使用者 2026-12-15 反映中文被標讀音）
+    const prev = text[i - 1] ?? "";
+    if (prev && !/[\s\p{P}\p{S}ぁ-ゖァ-ヺー]/u.test(prev)) return null;
+    // 漢字段比一個字長時，前面可能黏著中文（「中文說明開ける」）：整段查不到就只看最後一個漢字＋送り仮名，前面的中文原樣不標
+    if (run.length > 1 && tail) {
+      const whole = fallbackWord(text, i, j, k, true);
+      if (whole) return whole;
+      const last = fallbackWord(text, j - 1, j, k, false);
+      return last ? { parts: [{ t: run.slice(0, -1) }, ...last.parts], len: run.length - 1 + last.len } : null;
+    }
+  }
+  return fallbackWord(text, i, j, k, false, strict);
+}
+
+/** fallbackAt 的查法：漢字段 text[i..j) ＋平假名 text[j..k)，辭典由長到短，再試訓讀。wholeOnly：只接受包含整個漢字段＋至少一個假名的詞。 */
+function fallbackWord(text: string, i: number, j: number, k: number, wholeOnly: boolean, strict = true): { parts: RubyPart[]; len: number } | null {
+  const run = text.slice(i, j);
+  const tail = text.slice(j, k);
   if (strict && [...run].some((c) => c !== "々" && !initials[c] && !EXTRA[c])) return null;
   // 辭典：先試整個詞（含送り仮名，由長到短），再試漢字段本身
   const cands: string[] = [];
@@ -285,7 +304,7 @@ function fallbackAt(text: string, i: number, strict: boolean, pureOk: boolean): 
     const parts = furigana(w, r, "check");
     if (parts.some((p) => p.r)) return { parts, len: w.length };
   }
-  if (run.length === 1) {
+  if (run.length === 1 && !wholeOnly) {
     const stem = kunStem(run, tail);
     if (stem) return { parts: [{ t: run, r: stem }], len: 1 };
   }
@@ -309,20 +328,76 @@ export function annotate(text: string, terms: Term[], opts: { jaSpans?: boolean;
   if (opts.jaSpans) {
     const ja = /[ぁ-ゖァ-ヺー々〆ヶ㐀-鿿豈-﫿]/;
     // 日文的「、」也算在同一段（「明日、学校に行きます」整段是日文）
+    // 以假名為錨（使用者 2026-12-15 要求）：只有和假名直接相連的漢字段才算日文；中文虛詞（的、是、了、跟、和…）所在的漢字段不算，
+    // 「、」只在兩邊都是日文時連起來（「明日、学校に」），避免「這是中文的說法，學校に」這類夾雜的中文被標
     for (const m of text.matchAll(/[ぁ-ゖァ-ヺー々〆ヶ㐀-鿿豈-﫿、]+/g)) {
-      const ok = /[ぁ-ゖァ-ヺ]/.test(m[0]);
-      for (let k = 0; k < m[0].length; k++) inJa[m.index! + k] = ok && ja.test(m[0][k]);
+      const s = m[0];
+      const kana = (c: string | undefined) => !!c && /[ぁ-ゖァ-ヺー]/.test(c);
+      const runs: [number, number][] = [];
+      for (let a = 0; a < s.length; ) {
+        if (!ja.test(s[a]) || kana(s[a])) {
+          a++;
+          continue;
+        }
+        let b = a;
+        while (b < s.length && ja.test(s[b]) && !kana(s[b])) b++;
+        runs.push([a, b]);
+        a = b;
+      }
+      const okRun = new Map<number, boolean>();
+      for (const [a, b] of runs) {
+        const body = s.slice(a, b);
+        okRun.set(a, !/[的是了跟和與在這那們嗎呢吧個說用]/.test(body) && (kana(s[a - 1]) || kana(s[b])));
+      }
+      // 「、」連接：和已確定是日文的漢字段相鄰，另一邊又接著假名或日文漢字段
+      for (const [a, b] of runs) {
+        if (okRun.get(a)) continue;
+        const body = s.slice(a, b);
+        if (/[的是了跟和與在這那們嗎呢吧個說用]/.test(body)) continue;
+        const after = s[b] === "、" && (kana(s[b + 1]) || okRun.get(b + 1));
+        const before = s[a - 1] === "、" && kana(s[a - 2]);
+        if (after || before) okRun.set(a, true);
+      }
+      for (let k = 0; k < s.length; k++) inJa[m.index! + k] = kana(s[k]);
+      for (const [a, b] of runs) if (okRun.get(a)) for (let k = a; k < b; k++) inJa[m.index! + k] = true;
     }
   }
   // 「入る（はいる）」這種括號讀音：拿來當讀音來源，標成振假名後把括號拿掉（不重複顯示讀音）
   const inline: Term[] = [];
   for (const m of text.matchAll(/[「『]([^「『」』（()）\n]+?)[」』]?[（(]([ぁ-ゖァ-ヺー]+)[）)]/g)) {
-    inline.push({ ja: m[1].trim(), reading: m[2] });
+    const w = m[1].trim();
+    // 括號前的詞要確定是日文才拿來標（含假名、AI 給過讀音、或辭典查得到且讀音相同）；
+    // 「約定（やくそく）」這類中文詞＋假名括號只顯示原文（使用者 2026-12-15 反映中文被標讀音）
+    const norm = (x: string) => toHiragana(x).replace(/\s/g, "");
+    const known = KNOWN.get(w);
+    if (known === undefined && !hasKana(w)) need(w);
+    if (hasKana(w) || terms.some((t) => t?.ja === w) || (known && norm(known) === norm(m[2]))) inline.push({ ja: w, reading: m[2] });
   }
   const list = [...terms, ...inline]
     .filter((t) => t?.ja && t?.reading && [...t.ja].some(isKanji) && /^[ぁ-ゖァ-ヺー・\s]+$/.test(t.reading))
     .sort((a, b) => b.ja.length - a.ja.length);
   if (!list.length && !/[㐀-鿿豈-﫿]/.test(text)) return [{ t: text }];
+  // 引號範圍：純漢字詞只有「剛好是整個引號內容」或「引號裡有假名（是一段日文）」時才標；
+  // 前面寫著「中文的『勉強』」這類明說是中文的，不標（使用者 2026-12-15 反映中日同形詞被標讀音）
+  const quoteOf: ({ a: number; b: number; ja: boolean; zh: boolean } | null)[] = [];
+  {
+    const stack: number[] = [];
+    for (let k = 0; k < text.length; k++) {
+      const c = text[k];
+      if (c === "「" || c === "『") stack.push(k);
+      else if ((c === "」" || c === "』") && stack.length) {
+        const a = stack.pop()! + 1;
+        const body = text.slice(a, k);
+        const q = { a, b: k, ja: hasKana(body), zh: /(中文|漢語|華語|國語|中國話|中文裡|中文的|中文說)[^「『」』]{0,3}$/.test(text.slice(Math.max(0, a - 9), a - 1)) };
+        for (let x = a; x < k; x++) if (!quoteOf[x] || quoteOf[x]!.a < a) quoteOf[x] = q;
+      }
+    }
+  }
+  const pureOkAt = (at: number, len: number) => {
+    const q = quoteOf[at];
+    if (!q || q.zh || at + len > q.b) return false;
+    return q.ja || (at === q.a && at + len === q.b) || /^[（(]/.test(text.slice(at + len, q.b));
+  };
   const out: RubyPart[] = [];
   let buf = "";
   let quoteDepth = 0;
@@ -348,7 +423,7 @@ export function annotate(text: string, terms: Term[], opts: { jaSpans?: boolean;
           hasKana(t.ja) ||
           (opts.wholeQuote
             ? /[「『]/.test(text[i - 1] ?? "") && /[」』（(]/.test(text[i + t.ja.length] ?? "")
-            : quoteDepth > 0) ||
+            : quoteDepth > 0 && pureOkAt(i, t.ja.length)) ||
           (inJa[i] && inJa[i + t.ja.length - 1])),
     );
     if (hit) {

@@ -22,7 +22,7 @@ export const TOKEN_FEATURES: { id: TokenFeature; label: string; info: string }[]
   { id: "detail", label: "詳細內容", info: "說明、形態變化、例句、近反義詞等。單字約 1,000～2,000、句子與句型約 500～1,000 tokens。" },
   { id: "chat", label: "問ZAKO先生", info: "每則回覆。一般問題約 400～1,500 tokens，要求長篇比較或表格時更多。" },
   { id: "ja", label: "日文版", info: "每則回覆在背景產生的日文版與口語朗讀稿，約是中文回覆的 1.5～2 倍。" },
-  { id: "lyrics", label: "歌詞翻譯", info: "歌詞模式每 12 行翻一次（含逐詞對應），每批輸入約 2,000（附整首歌詞）、輸出估計約 2,200 tokens，思考型模型的思考 tokens 也算在內，所以預設 16,000；寓意總結、重點單字與文法用「詳細內容」的上限。" },
+  { id: "lyrics", label: "歌詞翻譯", info: "歌詞模式每 16 行翻一次（只翻中文，振假名在本機產生），每批的實際上限依行數計算（每行約 120 tokens，最多到這裡設定的值）；思考型模型的思考 tokens 也算在內，所以預設 16,000。寓意總結、重點單字與文法用「詳細內容」的上限。" },
   { id: "reco", label: "推薦單字", info: "首頁的推薦清單，約 40～100 tokens。" },
 ];
 export const TOKEN_MIN = 500;
@@ -55,6 +55,8 @@ export interface Settings {
   onboarded: boolean;
   /** 各功能的輸出 token 上限 */
   tokenLimits: TokenLimits;
+  /** 歌詞逐行翻譯用的模型（使用者 2026-12-15 規格 B6）：fast＝使用順序裡的速度型模型優先、chain＝照使用順序、或指定「供應商|模型」 */
+  lyricsModel: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -74,7 +76,22 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
   onboarded: false,
   tokenLimits: DEFAULT_TOKEN_LIMITS,
+  lyricsModel: "fast",
 };
+
+/** 速度型模型的名稱特徵（各家的 flash、mini、haiku、lite…）。 */
+export const FAST_MODEL = /flash|mini|haiku|lite|nano|fast|small|instant/i;
+
+/** 歌詞逐行翻譯優先用的模型（失敗時照使用順序備援）；null＝照使用順序。 */
+export function lyricsPrefer(): ModelRef | null {
+  const chain = current.chain.filter((m) => m.model.trim());
+  const v = current.lyricsModel || "fast";
+  if (v === "chain") return null;
+  if (v === "fast") return chain.find((m) => FAST_MODEL.test(m.model)) ?? null;
+  const [provider, ...rest] = v.split("|");
+  const model = rest.join("|");
+  return chain.find((m) => m.provider === provider && m.model === model) ?? null;
+}
 
 /** 某功能目前的輸出上限（設定值超出範圍時夾回）。 */
 export function tokenLimit(f: TokenFeature): number {
