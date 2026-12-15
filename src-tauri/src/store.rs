@@ -78,6 +78,9 @@ pub struct ClearOptions {
     pub favorites: bool,
     #[serde(default)]
     pub grammar: bool,
+    /// 歌詞條目（含逐句翻譯與整理，收藏的也算）
+    #[serde(default)]
+    pub lyrics: bool,
     #[serde(default)]
     pub chats: bool,
     /// 朗讀音檔（在 lib.rs 處理）
@@ -100,6 +103,7 @@ pub struct DataSizes {
     pub history: DataSize,
     pub favorites: DataSize,
     pub grammar: DataSize,
+    pub lyrics: DataSize,
     pub chats: DataSize,
     pub audio: DataSize,
     /// 資料所在磁碟的可用空間（位元組）；讀不到時 None
@@ -111,6 +115,7 @@ pub struct Cleared {
     pub details: usize,
     pub entries: usize,
     pub grammar: usize,
+    pub lyrics: usize,
     pub chats: usize,
     pub audio_files: usize,
 }
@@ -335,11 +340,16 @@ impl Store {
         }
     }
 
-    pub fn list(&self, favorites_only: bool, limit: i64) -> rusqlite::Result<Vec<Entry>> {
-        let sql = format!(
-            "SELECT {ENTRY_COLS} FROM entries {} ORDER BY last_viewed DESC LIMIT ?1",
-            if favorites_only { "WHERE favorite = 1" } else { "WHERE in_history = 1" }
-        );
+    /// 列表：紀錄（全部查過的）、生字本（收藏的、歌詞以外）、歌詞（收藏的歌詞）。
+    pub fn list(&self, favorites_only: bool, lyrics: bool, limit: i64) -> rusqlite::Result<Vec<Entry>> {
+        let cond = if lyrics {
+            "WHERE kind = 'lyrics' AND favorite = 1"
+        } else if favorites_only {
+            "WHERE favorite = 1 AND kind != 'lyrics'"
+        } else {
+            "WHERE in_history = 1"
+        };
+        let sql = format!("SELECT {ENTRY_COLS} FROM entries {cond} ORDER BY last_viewed DESC LIMIT ?1");
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![limit], row_to_entry)?;
         rows.collect()
@@ -364,10 +374,14 @@ impl Store {
         let entry_cols = "LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(title AS BLOB)) + LENGTH(CAST(summary AS BLOB)) + LENGTH(CAST(core AS BLOB))
             + IFNULL((SELECT SUM(LENGTH(CAST(alias AS BLOB))) FROM aliases a WHERE a.entry_id = entries.id), 0)";
         Ok(DataSizes {
-            details: q("SELECT SUM(LENGTH(CAST(detail AS BLOB))), COUNT(*) FROM entries WHERE detail IS NOT NULL")?,
+            // 歌詞的逐句翻譯算在「歌詞」，不算在快取
+            details: q("SELECT SUM(LENGTH(CAST(detail AS BLOB))), COUNT(*) FROM entries WHERE detail IS NOT NULL AND kind != 'lyrics'")?,
             reco: q("SELECT SUM(LENGTH(CAST(value AS BLOB))), COUNT(*) FROM kv WHERE key = 'reco'")?,
-            history: q(&format!("SELECT SUM({entry_cols}), COUNT(*) FROM entries WHERE favorite = 0"))?,
-            favorites: q(&format!("SELECT SUM({entry_cols}), COUNT(*) FROM entries WHERE favorite = 1"))?,
+            history: q(&format!("SELECT SUM({entry_cols}), COUNT(*) FROM entries WHERE favorite = 0 AND kind != 'lyrics'"))?,
+            favorites: q(&format!("SELECT SUM({entry_cols}), COUNT(*) FROM entries WHERE favorite = 1 AND kind != 'lyrics'"))?,
+            lyrics: q(&format!(
+                "SELECT SUM({entry_cols} + IFNULL(LENGTH(CAST(detail AS BLOB)), 0)), COUNT(*) FROM entries WHERE kind = 'lyrics'"
+            ))?,
             grammar: q("SELECT SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(pattern AS BLOB)) + LENGTH(CAST(explain AS BLOB)) + LENGTH(CAST(terms AS BLOB))
                 + LENGTH(CAST(example_ja AS BLOB)) + LENGTH(CAST(example_reading AS BLOB)) + LENGTH(CAST(example_zh AS BLOB)) + LENGTH(CAST(example_tokens AS BLOB))), COUNT(*) FROM grammar")?,
             chats: q("SELECT SUM(LENGTH(CAST(title AS BLOB)) + IFNULL(LENGTH(CAST(context AS BLOB)), 0) + LENGTH(CAST(messages AS BLOB))), COUNT(*) FROM chats")?,
@@ -380,12 +394,19 @@ impl Store {
     pub fn clear(&self, o: &ClearOptions) -> rusqlite::Result<Cleared> {
         let mut c = Cleared::default();
         if o.details {
-            c.details = self.conn.execute("UPDATE entries SET detail = NULL WHERE detail IS NOT NULL", [])?;
+            c.details = self.conn.execute("UPDATE entries SET detail = NULL WHERE detail IS NOT NULL AND kind != 'lyrics'", [])?;
+        }
+        if o.lyrics {
+            self.conn.execute(
+                "DELETE FROM aliases WHERE entry_id IN (SELECT id FROM entries WHERE kind = 'lyrics')",
+                [],
+            )?;
+            c.lyrics = self.conn.execute("DELETE FROM entries WHERE kind = 'lyrics'", [])?;
         }
         let cond = match (o.history, o.favorites) {
-            (true, true) => Some(""),
-            (true, false) => Some(" WHERE favorite = 0"),
-            (false, true) => Some(" WHERE favorite = 1"),
+            (true, true) => Some(" WHERE kind != 'lyrics'"),
+            (true, false) => Some(" WHERE favorite = 0 AND kind != 'lyrics'"),
+            (false, true) => Some(" WHERE favorite = 1 AND kind != 'lyrics'"),
             _ => None,
         };
         if let Some(cond) = cond {
@@ -606,11 +627,11 @@ mod tests {
         assert!(!s.remove_from_history(sent.id).unwrap());
         assert!(!s.remove_from_history(pat.id).unwrap());
         assert!(s.remove_from_history(plain.id).unwrap());
-        assert!(s.list(false, 50).unwrap().is_empty());
-        assert_eq!(s.list(true, 50).unwrap().len(), 1);
+        assert!(s.list(false, false, 50).unwrap().is_empty());
+        assert_eq!(s.list(true, false, 50).unwrap().len(), 1);
         assert!(s.get(sent.id).unwrap().is_some() && s.get(pat.id).unwrap().is_some() && s.get(plain.id).unwrap().is_none());
         s.touch(sent.id).unwrap();
-        assert_eq!(s.list(false, 50).unwrap().len(), 1);
+        assert_eq!(s.list(false, false, 50).unwrap().len(), 1);
     }
 
     #[test]
@@ -634,6 +655,35 @@ mod tests {
     }
 
     #[test]
+    fn lyrics_are_separate() {
+        let dir = std::env::temp_dir().join(format!("jpdict-lyr-{}", now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Store::open(&dir.join("t.db")).unwrap();
+        let core = serde_json::json!({"meaning":"x"});
+        let w = s.save_core("入れる|いれる", "word", "入れる", "放入", &core, &[]).unwrap();
+        let l = s.save_core("歌|42", "lyrics", "星の歌", "歌手", &core, &["歌|星之歌".into()]).unwrap();
+        s.save_detail(w.id, "{}").unwrap();
+        s.save_detail(l.id, "{\"type\":\"line\"}").unwrap();
+        s.toggle_favorite(w.id).unwrap();
+        s.toggle_favorite(l.id).unwrap();
+        // 生字本不含歌詞；歌詞頁只有歌詞；紀錄兩者都有
+        assert_eq!(s.list(true, false, 10).unwrap().iter().map(|e| e.id).collect::<Vec<_>>(), vec![w.id]);
+        assert_eq!(s.list(false, true, 10).unwrap().iter().map(|e| e.id).collect::<Vec<_>>(), vec![l.id]);
+        assert_eq!(s.list(false, false, 10).unwrap().len(), 2);
+        let z = s.sizes().unwrap();
+        assert_eq!((z.favorites.count, z.lyrics.count, z.details.count), (1, 1, 1));
+        assert!(z.lyrics.bytes > 0);
+        // 清快取、生字本不動歌詞；清歌詞只刪歌詞
+        s.clear(&ClearOptions { details: true, favorites: true, history: true, ..Default::default() }).unwrap();
+        assert!(s.get(l.id).unwrap().unwrap().detail.is_some());
+        assert!(s.get(w.id).unwrap().is_none());
+        let r = s.clear(&ClearOptions { lyrics: true, ..Default::default() }).unwrap();
+        assert_eq!(r.lyrics, 1);
+        assert!(s.get(l.id).unwrap().is_none());
+        assert!(s.find("歌|星之歌").unwrap().is_none());
+    }
+
+    #[test]
     fn dedupes_by_key_and_alias() {
         let dir = std::env::temp_dir().join(format!("jpdict-test-{}", now()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -651,9 +701,9 @@ mod tests {
         assert_eq!(b.core["jlpt"], "N5");
         assert_eq!(s.find("放進去").unwrap().unwrap().id, a.id);
         assert_eq!(s.find(" いれる ").unwrap().unwrap().id, a.id);
-        assert_eq!(s.list(false, 10).unwrap().len(), 1);
+        assert_eq!(s.list(false, false, 10).unwrap().len(), 1);
         assert!(s.toggle_favorite(a.id).unwrap());
-        assert_eq!(s.list(true, 10).unwrap().len(), 1);
+        assert_eq!(s.list(true, false, 10).unwrap().len(), 1);
 
         // 清除：詳細內容只清快取；紀錄不含生字本；生字本可單獨清
         s.save_detail(a.id, "{}").unwrap();

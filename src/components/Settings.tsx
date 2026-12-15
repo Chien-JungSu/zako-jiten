@@ -504,9 +504,10 @@ const CLEAR_ITEMS: { key: keyof ClearOptions; label: string; unit: string; group
   { key: "details", label: "AI 生成的詳細內容", unit: "筆", group: "快取" },
   { key: "reco", label: "推薦單字", unit: "組", group: "快取" },
   { key: "audio", label: "朗讀音檔", unit: "個檔案", group: "快取" },
-  { key: "history", label: "查詢紀錄（生字本以外）", unit: "筆", group: "資料" },
+  { key: "history", label: "查詢紀錄（生字本、歌詞以外）", unit: "筆", group: "資料" },
   { key: "favorites", label: "生字本", unit: "個詞", group: "資料" },
   { key: "grammar", label: "文法收藏", unit: "個句型", group: "資料" },
+  { key: "lyrics", label: "歌詞（含翻譯與收藏）", unit: "首", group: "資料" },
   { key: "chats", label: "所有對話紀錄", unit: "段", group: "資料" },
 ];
 
@@ -547,6 +548,7 @@ function ClearData() {
         sel.details && `${r.details} 筆詳細內容`,
         (sel.history || sel.favorites) && `${r.entries} 筆詞條`,
         sel.grammar && `${r.grammar} 筆文法`,
+        sel.lyrics && `${r.lyrics} 首歌詞`,
         sel.chats && `${r.chats} 段對話`,
         sel.audio && `${r.audio_files} 個音檔`,
         sel.reco && "推薦",

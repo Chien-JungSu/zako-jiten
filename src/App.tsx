@@ -16,7 +16,7 @@ import { SettingsPage } from "./components/Settings";
 import { Icon, IconName } from "./components/Icons";
 import { autoCheckUpdate, dismissUpdate, installUpdate, updatePercent, useUpdate } from "./lib/updater";
 
-type Tab = "dict" | "assistant" | "words" | "grammar" | "history" | "settings";
+type Tab = "dict" | "assistant" | "words" | "grammar" | "lyrics" | "history" | "settings";
 
 export default function App() {
   const devBuild = useDevBuild();
@@ -104,6 +104,7 @@ export default function App() {
     ["assistant", "問ZAKO先生", "chat"],
     ["words", "生字本", "book"],
     ["grammar", "文法", "grammar"],
+    ["lyrics", "歌詞", "music"],
     ["history", "紀錄", "history"],
     ["settings", "設定", "settings"],
   ];
@@ -129,9 +130,10 @@ export default function App() {
           <Home entry={entry} setEntry={setEntry} resetSignal={resetSignal} request={request} />
         </div>
         {tab === "assistant" && <Assistant goSettings={() => setTab("settings")} />}
-        {tab === "words" && <Library favorites onOpen={openEntry} />}
+        {tab === "words" && <Library mode="words" onOpen={openEntry} />}
         {tab === "grammar" && <GrammarPage onOpenGrammar={openGrammar} />}
-        {tab === "history" && <Library favorites={false} onOpen={openEntry} />}
+        {tab === "lyrics" && <Library mode="lyrics" onOpen={openEntry} />}
+        {tab === "history" && <Library mode="history" onOpen={openEntry} />}
         {tab === "settings" && <SettingsPage />}
       </main>
       {/* VOICEVOX 引擎下載／啟動狀態：固定在視窗下方 */}

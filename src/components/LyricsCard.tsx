@@ -344,7 +344,7 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
         <div className="side-actions over">
           <button
             className={`round-btn big${fav ? " fav" : ""}`}
-            title={fav ? "取消收藏" : "收藏到生字本"}
+            title={fav ? "取消收藏" : "收藏到「歌詞」"}
             onClick={async () => {
               setFav(await api.toggleFavorite(entry.id));
               a.onChanged();

@@ -73,17 +73,27 @@ function entryHay(e: Entry): string {
   return haystack(
     [e.title, e.summary, c.headword, c.pattern, c.reading, c.meaning, c.connection, c.japanese, c.chinese, c.alternative],
     [c.reading],
-  );
+  ) + " " + haystack([c.artist, c.album, c.title_zh, ...(c.alt_titles ?? [])], [c.title_reading]);
 }
 
-export function Library({ favorites, onOpen }: { favorites: boolean; onOpen: (e: Entry) => void }) {
+const LIB_TEXT = {
+  words: { title: "生字本", noun: "生字", empty: "還沒有收藏的生字。在單字卡按愛心就會加進來。", placeholder: "輸入單字、讀音或中文意思，不用打完整" },
+  history: { title: "紀錄", noun: "紀錄", empty: undefined, placeholder: "輸入單字、讀音或中文意思，不用打完整" },
+  lyrics: { title: "歌詞", noun: "歌詞", empty: "還沒有收藏的歌詞。用「歌詞」模式查一首歌，在歌詞卡按愛心就會收進這裡。", placeholder: "輸入歌名、演唱者或中文歌名，不用打完整" },
+};
+
+/** 生字本、紀錄與歌詞（收藏的歌詞翻譯）共用的清單頁。 */
+export function Library({ mode, onOpen }: { mode: "words" | "history" | "lyrics"; onOpen: (e: Entry) => void }) {
+  const favorites = mode !== "history";
+  const lyrics = mode === "lyrics";
+  const T = LIB_TEXT[mode];
   const [list, setList] = useState<Entry[]>([]);
   const [q, setQ] = useState("");
   const [pos, setPos] = useState("");
   const [level, setLevel] = useState("");
   const refresh = useCallback(() => {
-    api.list(favorites, 500).then(setList);
-  }, [favorites]);
+    api.list(favorites, 500, lyrics).then(setList);
+  }, [favorites, lyrics]);
   useEffect(refresh, [refresh]);
   useEffect(() => onDataChanged(refresh), [refresh]);
   useEffect(() => onHistoryChanged(refresh), [refresh]);
@@ -98,26 +108,26 @@ export function Library({ favorites, onOpen }: { favorites: boolean; onOpen: (e:
   const filtering = !!(q || pos || level);
   return (
     <div className="library">
-      <h2>{favorites ? "生字本" : "紀錄"}</h2>
+      <h2>{T.title}</h2>
       {list.length > 0 && (
         <div className="filter-bar">
-          <FilterBox value={q} onChange={setQ} placeholder="輸入單字、讀音或中文意思，不用打完整" />
-          <Select label="詞性" value={pos} options={posOptions} onChange={setPos} />
-          <Select label="JLPT" value={level} options={levelOptions(indexed.map((x) => x.level))} onChange={setLevel} />
+          <FilterBox value={q} onChange={setQ} placeholder={T.placeholder} />
+          {!lyrics && <Select label="詞性" value={pos} options={posOptions} onChange={setPos} />}
+          {!lyrics && <Select label="JLPT" value={level} options={levelOptions(indexed.map((x) => x.level))} onChange={setLevel} />}
           {filtering && (
             <span className="muted small filter-count">{shown.length} / {list.length}</span>
           )}
         </div>
       )}
       {filtering && list.length > 0 && !shown.length ? (
-        <p className="muted">找不到符合條件的{favorites ? "生字" : "紀錄"}。</p>
+        <p className="muted">找不到符合條件的{T.noun}。</p>
       ) : (
         <EntryList
           entries={shown}
           onOpen={onOpen}
           onChanged={refresh}
           allowDelete={!favorites}
-          empty={favorites ? "還沒有收藏的生字。在單字卡按愛心就會加進來。" : undefined}
+          empty={T.empty}
         />
       )}
     </div>

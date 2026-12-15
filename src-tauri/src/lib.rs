@@ -532,8 +532,8 @@ fn entry_history_remove(state: State<AppState>, id: i64) -> R<bool> {
 }
 
 #[tauri::command]
-fn entry_list(state: State<AppState>, favorites: bool, limit: i64) -> R<Vec<Entry>> {
-    state.store.lock().unwrap().list(favorites, limit).map_err(e)
+fn entry_list(state: State<AppState>, favorites: bool, lyrics: Option<bool>, limit: i64) -> R<Vec<Entry>> {
+    state.store.lock().unwrap().list(favorites, lyrics.unwrap_or(false), limit).map_err(e)
 }
 
 #[tauri::command]

@@ -111,6 +111,7 @@ export interface ClearOptions {
   history?: boolean;
   favorites?: boolean;
   grammar?: boolean;
+  lyrics?: boolean;
   chats?: boolean;
 }
 
@@ -127,6 +128,7 @@ export interface Cleared {
   details: number;
   entries: number;
   grammar: number;
+  lyrics: number;
   chats: number;
   audio_files: number;
 }
@@ -398,7 +400,7 @@ export const api = {
   remove: (id: number) => invoke<void>("entry_delete", { id }),
   /** 從紀錄刪除：收藏過的（生字本、文法）只移出紀錄並保留資料；回傳是否真的刪除 */
   removeFromHistory: (id: number) => invoke<boolean>("entry_history_remove", { id }),
-  list: (favorites: boolean, limit = 200) => invoke<Entry[]>("entry_list", { favorites, limit }),
+  list: (favorites: boolean, limit = 200, lyrics = false) => invoke<Entry[]>("entry_list", { favorites, lyrics, limit }),
 
   grammarToggle: (item: Omit<Grammar, "id" | "created_at">) => invoke<boolean>("grammar_toggle", { item }),
   grammarSaved: (patterns: string[]) => invoke<boolean[]>("grammar_saved", { patterns }),
