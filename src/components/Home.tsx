@@ -151,6 +151,8 @@ export function Home({
   const search = async (q: string, force: boolean | "grammar" = false, hint?: string, m: SearchMode = "auto") => {
     q = q.trim();
     if (!q || busy) return;
+    // 正在看詞條時搜尋：先關掉原詞條、顯示載入中，不要停在舊詞條上等（使用者 2026-12-15 反映）
+    setEntry(null);
     setBusy(true);
     setError(null);
     try {
