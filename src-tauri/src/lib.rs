@@ -116,8 +116,14 @@ fn ai_stream(app: tauri::AppHandle, state: State<AppState>, id: String, req: Cha
         let search_key = if req.search { secrets::get("tavily").ok().flatten() } else { None };
         let (req_provider, req_model) = (req.provider, req.model.clone());
         let (req_label, req_max) = (req.label.clone().unwrap_or_else(|| "-".into()), req.max_tokens);
+        // 等待時間：送出到第一個字、到完成（毫秒），寫進 debug.log 供量測
+        let t0 = std::time::Instant::now();
+        let first_ms = std::sync::atomic::AtomicU64::new(u64::MAX);
         let on_event = |ev: ai::Event| match ev {
             ai::Event::Text(t) => {
+                if first_ms.load(std::sync::atomic::Ordering::Relaxed) == u64::MAX {
+                    first_ms.store(t0.elapsed().as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+                }
                 let _ = app2.emit("ai-delta", Delta { id: id2.clone(), text: t.to_string() });
             }
             ai::Event::Search(q) => {
@@ -139,6 +145,14 @@ fn ai_stream(app: tauri::AppHandle, state: State<AppState>, id: String, req: Cha
         } else {
             ai::stream_chat(&req, &key, search_key, on_event).await
         };
+        let total = t0.elapsed().as_millis() as u64;
+        let first = first_ms.load(std::sync::atomic::Ordering::Relaxed);
+        debuglog::log(&format!(
+            "time[{} {:?} {}] first={}ms total={}ms{}",
+            req_label, req_provider, req_model,
+            if first == u64::MAX { total } else { first }, total,
+            if result.is_err() { " 失敗" } else { "" }
+        ));
         let done = match result {
             Ok(text) => Done { id: id2.clone(), text, error: None },
             Err(err) => {

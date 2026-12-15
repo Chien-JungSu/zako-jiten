@@ -32,6 +32,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # README 的歌詞等待時間：公開 repo 才量（私人 repo 省分鐘），失敗不影響建置
+      - name: 量測歌詞來源回應時間（README 參考資訊）
+        if: ${{ !github.event.repository.private }}
+        continue-on-error: true
+        run: node scripts/measure-lyrics.mjs
       - name: 安裝 Tauri 的 Linux 相依套件
         run: |
           sudo apt-get update

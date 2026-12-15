@@ -163,7 +163,7 @@ async function withDictAccent<T extends Entry | null>(e: T): Promise<T> {
 // ---------- 串流 ----------
 
 let seq = 0;
-const handlers = new Map<string, { onDelta: (t: string) => void; onSearch: (q: string) => void; resolve: (t: string) => void; reject: (e: Error) => void; label: string; json: boolean; truncated?: boolean }>();
+const handlers = new Map<string, { onDelta: (t: string) => void; onSearch: (q: string) => void; resolve: (t: string) => void; reject: (e: Error) => void; label: string; json: boolean; truncated?: boolean; t0: number; first?: number }>();
 
 /** 回覆達到輸出上限被截斷時的錯誤訊息（畫面依這個顯示「繼續生成」）。 */
 export const TRUNCATED_MSG = "回覆達到輸出上限，被截斷了。";
@@ -197,6 +197,10 @@ export interface UsageStat {
   thinking: number;
   maxOut: number;
   truncated: number;
+  /** 有計時的次數、從送出到第一個字的毫秒合計、到完成的毫秒合計（本機 CLI 也有） */
+  timed?: number;
+  firstMs?: number;
+  totalMs?: number;
 }
 const USAGE_KEY = "aiUsage";
 
@@ -216,7 +220,7 @@ export function resetUsageStats() {
 function recordUsage(label: string, u: Usage) {
   if (!label) return;
   const all = usageStats();
-  const s = all[label] ?? { calls: 0, input: 0, output: 0, thinking: 0, maxOut: 0, truncated: 0 };
+  const s = all[label] ?? emptyStat();
   s.calls++;
   s.input += u.input;
   s.output += u.output;
@@ -229,12 +233,31 @@ function recordUsage(label: string, u: Usage) {
   // 被輸出上限截斷：通知畫面提示到設定調高
   if (u.truncated) window.dispatchEvent(new CustomEvent("ai-truncated", { detail: { label } }));
 }
+const emptyStat = (): UsageStat => ({ calls: 0, input: 0, output: 0, thinking: 0, maxOut: 0, truncated: 0 });
+
+/** 記一次等待時間（毫秒）。key 是功能名（core、detail…），或整段流程（lyrics_find 找歌、lyrics_all 整首翻譯）。 */
+export function recordTiming(key: string, totalMs: number, firstMs?: number) {
+  if (!key || !(totalMs >= 0)) return;
+  const all = usageStats();
+  const s = all[key] ?? emptyStat();
+  s.timed = (s.timed ?? 0) + 1;
+  s.totalMs = (s.totalMs ?? 0) + totalMs;
+  s.firstMs = (s.firstMs ?? 0) + (firstMs ?? totalMs);
+  all[key] = s;
+  localStorage.setItem(USAGE_KEY, JSON.stringify(all));
+  window.dispatchEvent(new Event("ai-usage-changed"));
+}
 let listening: Promise<UnlistenFn[]> | null = null;
 
 function ensureListeners() {
   if (!listening) {
     listening = Promise.all([
-      listen<{ id: string; text: string }>("ai-delta", (e) => handlers.get(e.payload.id)?.onDelta(e.payload.text)),
+      listen<{ id: string; text: string }>("ai-delta", (e) => {
+        const h = handlers.get(e.payload.id);
+        if (!h) return;
+        h.first ??= performance.now();
+        h.onDelta(e.payload.text);
+      }),
       listen<{ id: string; text: string }>("ai-search", (e) => handlers.get(e.payload.id)?.onSearch(e.payload.text)),
       listen<{ id: string; usage: Usage }>("ai-usage", (e) => {
         const h = handlers.get(e.payload.id);
@@ -247,6 +270,10 @@ function ensureListeners() {
         const h = handlers.get(e.payload.id);
         if (!h) return;
         handlers.delete(e.payload.id);
+        if (!e.payload.error) {
+          const now = performance.now();
+          recordTiming(h.label, now - h.t0, (h.first ?? now) - h.t0);
+        }
         if (e.payload.error) h.reject(new Error(e.payload.error));
         else if (h.truncated && !h.json) h.reject(new TruncatedError(e.payload.text));
         else h.resolve(e.payload.text);
@@ -283,7 +310,7 @@ export async function streamChat(o: StreamOptions): Promise<string> {
   await ensureListeners();
   const id = `req-${Date.now()}-${seq++}`;
   return new Promise<string>((resolve, reject) => {
-    handlers.set(id, { onDelta: o.onDelta ?? (() => {}), onSearch: o.onSearch ?? (() => {}), resolve, reject, label: o.label ?? "", json: !!o.json });
+    handlers.set(id, { onDelta: o.onDelta ?? (() => {}), onSearch: o.onSearch ?? (() => {}), resolve, reject, label: o.label ?? "", json: !!o.json, t0: performance.now() });
     o.signal?.addEventListener("abort", () => {
       handlers.delete(id);
       invoke("ai_cancel", { id });

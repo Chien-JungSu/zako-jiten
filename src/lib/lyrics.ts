@@ -3,7 +3,7 @@
 // 2. 後端向 LRCLIB 取完整歌詞（music.rs）
 // 3. 逐行翻譯（每批 12 行，JSON Lines）→ 寓意總結、重點單字、文法
 import { invoke } from "@tauri-apps/api/core";
-import { api, Entry, parseJson, streamAI } from "./api";
+import { api, Entry, parseJson, recordTiming, streamAI } from "./api";
 import { LYRICS_ID_SYSTEM, LYRICS_LINES_SYSTEM, LYRICS_NOTES_SYSTEM, SEARCH_RULES } from "./prompts";
 import { tokenLimit } from "./settings";
 import { parsePartialJson } from "./partialJson";
@@ -100,6 +100,7 @@ export function lookupLyrics(query: string, onSearch?: (q: string) => void, onSt
       await api.touch(found.id);
       return found;
     }
+    const t0 = performance.now();
     let searched = false;
     const jq = toJaGlyphs(q);
     const step1 = "步驟 1/3：正在上網查這首歌的原名與演唱者…";
@@ -183,6 +184,8 @@ export function lookupLyrics(query: string, onSearch?: (q: string) => void, onSt
       tags: ["歌詞"],
       special_note: null,
     };
+    // 找歌（查原名＋取歌詞）的等待時間，設定 › AI 用量顯示平均
+    recordTiming("lyrics_find", performance.now() - t0);
     return api.saveCore({
       key: `歌|${lyr.id}`,
       kind: "lyrics",
@@ -278,6 +281,7 @@ const PARALLEL = 3;
  */
 export async function streamLyrics(entry: Entry, onText: (full: string) => void, partial = "", signal?: AbortSignal): Promise<string> {
   const c = entry.core as LyricsCore;
+  const t0 = performance.now();
   let base = keepComplete(partial);
   if (base) base += "\n";
   // 同時進行的串流各自累積，畫面上依開始順序接在已完成內容後面
@@ -378,6 +382,8 @@ export async function streamLyrics(entry: Entry, onText: (full: string) => void,
   }
   await saving;
   await api.saveDetail(entry.id, base);
+  // 從頭翻完整首的時間（中斷後接續的不算，避免拉低平均）
+  if (!partial.trim()) recordTiming("lyrics_all", performance.now() - t0);
   return base;
 }
 

@@ -707,18 +707,26 @@ function TokenLimitRows() {
     return () => window.removeEventListener("ai-usage-changed", f);
   }, []);
   const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
-  const anyStats = Object.values(stats).some((x) => x.calls > 0);
+  const anyStats = Object.values(stats).some((x) => x.calls > 0 || (x.timed ?? 0) > 0);
   return (
     <>
       {TOKEN_FEATURES.map((f) => {
         const st = stats[f.id];
         const v = s.tokenLimits?.[f.id] ?? DEFAULT_TOKEN_LIMITS[f.id];
         const low = v < TOKEN_MIN;
-        const hint = low
-          ? `最少 ${fmt(TOKEN_MIN)}，太低時內容會被截斷。`
-          : st?.calls
-            ? `最近 ${st.calls} 次：平均輸入 ${fmt(st.input / st.calls)}、輸出 ${fmt((st.output + st.thinking) / st.calls)}${st.thinking ? `（含思考 ${fmt(st.thinking / st.calls)}）` : ""}、最多 ${fmt(st.maxOut)}${st.truncated ? `，被截斷 ${st.truncated} 次，建議調高` : ""}`
-            : undefined;
+        const sec = (ms: number, n: number) => `${(ms / n / 1000).toFixed(1)} 秒`;
+        const parts: string[] = [];
+        if (st?.calls)
+          parts.push(
+            `最近 ${st.calls} 次：平均輸入 ${fmt(st.input / st.calls)}、輸出 ${fmt((st.output + st.thinking) / st.calls)}${st.thinking ? `（含思考 ${fmt(st.thinking / st.calls)}）` : ""}、最多 ${fmt(st.maxOut)}${st.truncated ? `，被截斷 ${st.truncated} 次，建議調高` : ""}`,
+          );
+        if (st?.timed) parts.push(`每次平均等第一個字 ${sec(st.firstMs ?? 0, st.timed)}、完成 ${sec(st.totalMs ?? 0, st.timed)}`);
+        if (f.id === "lyrics") {
+          const fd = stats.lyrics_find, all = stats.lyrics_all;
+          if (fd?.timed) parts.push(`找歌平均 ${sec(fd.totalMs ?? 0, fd.timed)}（${fd.timed} 首）`);
+          if (all?.timed) parts.push(`整首翻譯與整理平均 ${sec(all.totalMs ?? 0, all.timed)}（${all.timed} 首）`);
+        }
+        const hint = low ? `最少 ${fmt(TOKEN_MIN)}，太低時內容會被截斷。` : parts.length ? parts.join("；") : undefined;
         return (
           <Row key={f.id} label={f.label} info={f.info} hint={hint}>
             <input
@@ -742,7 +750,7 @@ function TokenLimitRows() {
       })}
       {anyStats && (
         <p className="set-foot">
-          用量是供應商回報的數字，只存在這台電腦。<button className="link-btn" onClick={resetUsageStats}>清除統計</button>
+          用量是供應商回報的數字，等待時間是這台電腦實際量到的，都只存在這台電腦。<button className="link-btn" onClick={resetUsageStats}>清除統計</button>
         </p>
       )}
     </>
