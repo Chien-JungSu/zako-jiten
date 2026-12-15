@@ -21,7 +21,7 @@ const rows: any = {
   plan: { in: t(P.SEARCH_PLAN_SYSTEM) + 20, out: t(S.plan) },
 };
 // 歌詞模式（lyrics.ts，2026-12-15 提速後）：查歌名 1 次（LRCLIB 直接對上時改成背景補中文歌名，次數相同）、
-// 逐行翻譯只翻不重複的行、每 16 行 1 次（只附前後 2 行上下文，只輸出中文）、整理 1 次（翻譯完成後，附譯文）
+// 逐行翻譯只翻不重複的行、每 16 行 1 次（只附前後 2 行上下文，只輸出中文）、整理 4 個小請求（翻譯完成後在背景同時跑，只附不重複的行＋譯文）
 const L: string[] = S.lyricLines;
 const head = "歌名：夜に駆ける（演唱：YOASOBI）";
 const unique = L.map((_, i) => i).filter((i) => L.indexOf(L[i]) === i);
@@ -53,13 +53,27 @@ rows.lyrics_lines = {
   out_each: lineOut,
   out_total: lineOut.reduce((a, b) => a + b, 0),
 };
-const pairs = L.map((l) => `${l}\n→ ${"譯".repeat(Math.round(l.length * 0.8))}`).join("\n");
-rows.lyrics_notes = { in: t(P.LYRICS_NOTES_SYSTEM) + t(`${head}\n\n歌詞與翻譯：\n${pairs}`), out: t(S.lyricNotes) };
+// 整理的輸入：不重複的行「原文 → 中文」（notesInput）；四段各自一次
+const pairs = unique.map((i) => `${L[i]} → ${"譯".repeat(Math.round(L[i].length * 0.8))}`).join("\n");
+const notesIn = t(`${head}\n\n${pairs}`);
+const NOTES: [string, string, string][] = [
+  ["summary", P.LYRICS_SUMMARY_SYSTEM, S.lyricSummary],
+  ["points", P.LYRICS_POINTS_SYSTEM, S.lyricPoints],
+  ["vocab", P.LYRICS_VOCAB_SYSTEM, S.lyricVocab],
+  ["grammar", P.LYRICS_GRAMMAR_SYSTEM, S.lyricGrammar],
+];
+for (const [k, sys, out] of NOTES) rows[`lyrics_${k}`] = { in: t(sys) + notesIn, out: t(out) };
+rows.lyrics_notes = {
+  calls: NOTES.length,
+  in: NOTES.reduce((a, [k]) => a + rows[`lyrics_${k}`].in, 0),
+  out: NOTES.reduce((a, [k]) => a + rows[`lyrics_${k}`].out, 0),
+  max_out_each: Math.max(...NOTES.map(([k]) => rows[`lyrics_${k}`].out)),
+};
 // 逐詞對照（按「對照」才產生，每行 1 次）
 rows.lyrics_align = { in: t(P.LYRICS_ALIGN_SYSTEM) + t(`歌詞：${L[0]}\n翻譯：黎明前獨自走在街上\n詞（編號: 詞）：\n${["夜明け", "前", "の", "街", "を", "一人", "で", "歩い", "て", "い", "た"].map((w, n) => `${n}: ${w}`).join("\n")}`), out: t(S.lyricAlignOut) };
 const ly = rows.lyrics_lines;
 rows.lyrics_total = {
-  calls: 2 + ly.calls,
+  calls: 1 + ly.calls + rows.lyrics_notes.calls,
   in: rows.lyrics_id.in + ly.in_total + rows.lyrics_notes.in,
   out: rows.lyrics_id.out + ly.out_total + rows.lyrics_notes.out,
 };

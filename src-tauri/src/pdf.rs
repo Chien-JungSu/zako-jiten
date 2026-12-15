@@ -26,13 +26,14 @@ pub async fn print_to_pdf(webview: &tauri::Webview, path: PathBuf) -> Result<(),
                     let env6: ICoreWebView2Environment6 =
                         pw.environment().cast().map_err(|_| "WebView2 版本太舊，不支援匯出 PDF".to_string())?;
                     let s = env6.CreatePrintSettings().map_err(|x| x.to_string())?;
-                    // A4 直式，邊界 0.5 吋；不印瀏覽器的頁首頁尾（網址、日期），要印背景色
+                    // A4 直式。紙張邊界設 0，留白改由前端 CSS 的 padding（box-decoration-break: clone，每頁都留），
+                    // 這樣暗色 PDF 的整頁（含四周）都是深色底；不印瀏覽器的頁首頁尾（網址、日期），要印背景色
                     let _ = s.SetPageWidth(8.27);
                     let _ = s.SetPageHeight(11.69);
-                    let _ = s.SetMarginTop(0.5);
-                    let _ = s.SetMarginBottom(0.5);
-                    let _ = s.SetMarginLeft(0.55);
-                    let _ = s.SetMarginRight(0.55);
+                    let _ = s.SetMarginTop(0.0);
+                    let _ = s.SetMarginBottom(0.0);
+                    let _ = s.SetMarginLeft(0.0);
+                    let _ = s.SetMarginRight(0.0);
                     let _ = s.SetShouldPrintBackgrounds(true);
                     let _ = s.SetShouldPrintHeaderAndFooter(false);
                     let tx2 = tx.clone();

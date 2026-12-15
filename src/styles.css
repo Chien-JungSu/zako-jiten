@@ -282,6 +282,10 @@ b.kun { color: var(--kun); }
 .tok { position: relative; }
 .tok-text { cursor: pointer; border-radius: 6px; border-bottom: 2px dotted transparent; }
 .tok-text:hover, .tok.on .tok-text { background: var(--accent-soft); border-bottom-color: var(--accent); }
+/* 助詞：點了開內建的精簡小卡（不經 AI） */
+.tok.particle .tok-text:hover, .tok.particle.on .tok-text { background: color-mix(in srgb, var(--accent) 8%, transparent); border-bottom-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.particle-card { width: min(300px, 86vw); }
+.particle-card .mini-meaning { font-size: 14px; line-height: 1.7; }
 .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 4px; }
 .alt-box { background: var(--panel-2); border-radius: 16px; padding: 12px 18px; margin-top: 16px; font-size: 16px; }
 .alt-box .d-label { margin-bottom: 2px; }
@@ -1049,15 +1053,25 @@ b.kun { color: var(--kun); }
 @media print {
   html.print-lyrics { color-scheme: light !important; }
   html.print-lyrics, html.print-lyrics body { background: #fff !important; height: auto !important; overflow: visible !important; }
+  /* 暗色 PDF：整頁（含邊界）都是深色底 */
+  html.print-lyrics.print-dark, html.print-lyrics.print-dark body { background: #17171c !important; }
   html.print-lyrics body > *:not(.lyrics-print) { display: none !important; }
+  @page { margin: 0; }
   html.print-lyrics .lyrics-print {
     display: block;
+    /* 紙張邊界是 0（暗色要整頁深色），每頁的留白用 padding＋clone 在每一頁重複 */
+    padding: 0.5in 0.55in;
+    -webkit-box-decoration-break: clone; box-decoration-break: clone;
     --text: #1d1d1f; --muted: #5b5b66; --furigana: #b0446a; --line: #ddd;
     color: var(--text); background: #fff;
     font-size: 11.5pt; line-height: 1.5;
     -webkit-print-color-adjust: exact; print-color-adjust: exact;
   }
+  html.print-lyrics .lyrics-print.dark { --text: #ececf1; --muted: #a9a9b6; --furigana: #f29bb8; --line: #3a3a44; background: #17171c; }
   .lyrics-print rt { color: var(--furigana); font-size: 50%; }
+  .lp-romaji { color: var(--muted); font-size: 9.5pt; font-style: italic; line-height: 1.4; margin-top: -2pt; }
+  .lp-points { margin: 0; padding-left: 1.2em; }
+  .lp-points .lp-item { margin-bottom: 4pt; }
   .lp-head { border-top: 4pt solid #f0727a; padding-top: 10pt; margin-bottom: 14pt; break-after: avoid; page-break-after: avoid; }
   .lp-head h1 { font-size: 22pt; margin: 0 0 4pt; line-height: 1.7; }
   .lp-meta { color: var(--muted); font-size: 10pt; }
@@ -1070,10 +1084,31 @@ b.kun { color: var(--kun); }
   .lp-sec h2 { font-size: 13pt; margin: 0 0 6pt; padding-left: 7pt; border-left: 3pt solid #f0727a; break-after: avoid; page-break-after: avoid; }
   .lp-summary p, .lp-item { break-inside: avoid; page-break-inside: avoid; margin: 0 0 7pt; line-height: 1.9; }
   .lp-jlpt { margin-left: 6pt; font-size: 8.5pt; color: #c62828; border: 0.6pt solid #c62828; border-radius: 3pt; padding: 0 3pt; }
+  .lyrics-print.dark .lp-jlpt { color: #ff8a80; border-color: #ff8a80; }
   .lp-note { color: var(--text); }
   .lp-quote { color: var(--muted); font-size: 10pt; }
   .lp-foot { margin-top: 20pt; padding-top: 6pt; border-top: 0.6pt solid var(--line); color: var(--muted); font-size: 8.5pt; text-align: center; break-inside: avoid; }
 }
+
+/* 歌詞整理（寓意、學習重點、重點單字、文法）：各段獨立的狀態 */
+.ly-notes-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 18px 0 2px; flex-wrap: wrap; }
+.ly-note-state { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; font-size: 12.5px; font-weight: 400; color: var(--muted); }
+.ly-note-state .spin-dot { width: 12px; height: 12px; }
+.ly-note-err { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-radius: 12px; background: color-mix(in srgb, var(--accent) 8%, transparent); font-size: 14px; line-height: 1.6; }
+.ly-note-err span { flex: 1 1 240px; overflow-wrap: anywhere; }
+.skeleton.idle { animation: none; opacity: .55; }
+.ly-points { margin: 0; padding-left: 1.3em; line-height: 2.1; }
+.ly-points li + li { margin-top: 4px; }
+
+/* 匯出 PDF 選項視窗 */
+.pdf-modal { width: min(460px, 100%); display: flex; flex-direction: column; gap: 14px; }
+.pdf-group { display: flex; flex-direction: column; gap: 8px; }
+.pdf-label { font-size: 13px; font-weight: 700; color: var(--text-2); }
+.pdf-modal .pick-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pdf-modal .pick-item { padding: 9px 12px; }
+.pdf-pending { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--text-2); padding: 8px 12px; border-radius: 10px; background: var(--panel-2); }
+.pdf-pending .spin-dot { width: 14px; height: 14px; }
+@media (max-width: 480px) { .pdf-modal .pick-list { grid-template-columns: 1fr; } }
 
 /* 歌詞翻譯進度與等待秒數 */
 .ly-progress { margin: 4px 0 14px; font-size: 13px; }

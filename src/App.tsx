@@ -17,6 +17,7 @@ import { Icon, IconName } from "./components/Icons";
 import { autoCheckUpdate, dismissUpdate, installUpdate, updatePercent, useUpdate } from "./lib/updater";
 import { Notice, NoticeAction, NoticeModal } from "./components/Notice";
 import { clearJobs, JobNotice, retryJob } from "./lib/jobs";
+import { clearNotes } from "./lib/lyricsNotes";
 
 type Tab = "dict" | "assistant" | "words" | "grammar" | "lyrics" | "history" | "settings";
 
@@ -32,6 +33,7 @@ export default function App() {
     () =>
       onDataChanged(() => {
         clearJobs();
+        clearNotes();
         setEntry(null);
       }),
     [],
@@ -56,7 +58,8 @@ export default function App() {
     // 查詞核心、推薦、日文版（JSON）與聊天的截斷；詳細內容與歌詞由背景生成的通知處理（有「繼續生成」）
     const onTrunc = (e: Event) => {
       const label = (e as CustomEvent<{ label: string }>).detail?.label ?? "";
-      if (label === "detail" || label === "lyrics") return;
+      // 歌詞整理（lyrics_summary…）各段自己顯示狀態與重試
+      if (label === "detail" || label.startsWith("lyrics")) return;
       const chat = label === "chat";
       push({
         id: `trunc:${label}:${Date.now()}`,

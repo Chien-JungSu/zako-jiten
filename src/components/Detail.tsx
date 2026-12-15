@@ -12,6 +12,8 @@ import { dropRepeated, toTrad } from "../lib/zh";
 /** 日文片段：振假名由程式依讀音對齊，不吃 AI 手寫的標記。 */
 export function Ja({ text, reading }: { text: string; reading?: string }) {
   useReadingsVersion();
+  // 分詞裡的空白（英文歌詞「La la la」、「Ohh, I love you」的詞間空格）原樣保留，不被 clean() 去掉
+  if (typeof text === "string" && text && !text.trim()) return <>{" "}</>;
   const t = clean(text);
   const parts = furigana(t, reading);
   // 沒有讀音或讀音對不上（整段不標）時，改用辭典與訓讀逐詞補標

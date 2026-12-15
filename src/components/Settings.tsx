@@ -714,7 +714,7 @@ function LyricsModelRow() {
   return (
     <Row
       label="歌詞翻譯模型"
-      info="歌詞逐行翻譯與逐詞對照用的模型。速度型模型（名稱含 flash、mini、haiku、lite 等）翻一首歌快很多；失敗時照使用順序備援。寓意、重點單字與文法整理仍用使用順序的第一個模型。"
+      info="歌詞逐行翻譯、逐詞對照與整理（寓意、學習重點、重點單字、文法）用的模型。速度型模型（名稱含 flash、mini、haiku、lite 等）快很多；失敗時照使用順序備援。"
     >
       <Dropdown value={v} options={opts} onChange={(x) => saveSettings({ lyricsModel: x })} label="歌詞翻譯模型" />
     </Row>
@@ -748,7 +748,14 @@ function TokenLimitRows() {
         if (f.id === "lyrics") {
           const fd = stats.lyrics_find, all = stats.lyrics_all;
           if (fd?.timed) parts.push(`找歌平均 ${sec(fd.totalMs ?? 0, fd.timed)}（${fd.timed} 首）`);
-          if (all?.timed) parts.push(`整首翻譯與整理平均 ${sec(all.totalMs ?? 0, all.timed)}（${all.timed} 首）`);
+          if (all?.timed) parts.push(`整首翻譯平均 ${sec(all.totalMs ?? 0, all.timed)}（${all.timed} 首）`);
+          const nt = stats.lyrics_notes;
+          if (nt?.timed) parts.push(`整理（四段）平均 ${sec(nt.totalMs ?? 0, nt.timed)}（${nt.timed} 首）`);
+          const each = (["summary", "points", "vocab", "grammar"] as const)
+            .map((k) => [k, stats[`lyrics_${k}`]] as const)
+            .filter(([, x]) => x?.timed)
+            .map(([k, x]) => `${{ summary: "寓意", points: "重點", vocab: "單字", grammar: "文法" }[k]} ${sec(x!.totalMs ?? 0, x!.timed!)}・輸出 ${x!.calls ? fmt((x!.output + x!.thinking) / x!.calls) : "—"}`);
+          if (each.length) parts.push(`各段平均：${each.join("、")}`);
         }
         const hint = low ? `最少 ${fmt(TOKEN_MIN)}，太低時內容會被截斷。` : parts.length ? parts.join("；") : undefined;
         return (

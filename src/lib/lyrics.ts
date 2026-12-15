@@ -1,11 +1,12 @@
 // 歌詞模式（使用者 2026-12-15 要求；同日「歌詞提速」規格改寫）：
 // 1. 找歌：先不經 AI，用輸入直接查 LRCLIB 與 iTunes（歌名對得上就採用）；都對不上才請 AI 上網查原名（只搜一輪）
 // 2. 後端向 LRCLIB 取完整歌詞（music.rs）；原文一到就用本機形態素解析標振假名（morph.rs）
-// 3. 逐行翻譯只翻中文（每批 16 行、同時 4 批、重複的行只翻一次），翻完再寫寓意總結、重點單字、文法；
+// 3. 逐行翻譯只翻中文（每批 16 行、同時 4 批、重複的行只翻一次，英文狀聲詞行不送），翻完歌詞卡就算完成；
+//    寓意、學習重點、重點單字、文法由 lyricsNotes.ts 在背景分四段生成；
 //    逐詞對照（滑鼠停留標底色）等使用者點那一行時才產生
 import { invoke } from "@tauri-apps/api/core";
 import { api, Entry, parseJson, recordTiming, streamAI } from "./api";
-import { LYRICS_ALIGN_SYSTEM, LYRICS_ID_SYSTEM, LYRICS_LINES_SYSTEM, LYRICS_NOTES_SYSTEM, SEARCH_RULES } from "./prompts";
+import { LYRICS_ALIGN_SYSTEM, LYRICS_ID_SYSTEM, LYRICS_LINES_SYSTEM, SEARCH_RULES } from "./prompts";
 import { lyricsPrefer, tokenLimit } from "./settings";
 import { parsePartialJson } from "./partialJson";
 import { toJaGlyphs, toTrad } from "./zh";
@@ -363,7 +364,38 @@ export function parseLyrics(text: string, complete = false): ParsedLyrics {
   return { lines, sections, aligns, current };
 }
 
-export const LYRICS_NOTES = ["summary", "vocab", "grammar"] as const;
+/**
+ * 英文狀聲詞（使用者 2026-12-15 規格 8）：Oh、Ohh、Ah、Yeah、Wow、Whoa、La la la、Na na na…這類沒有實際意思的哼唱，
+ * 不翻譯、不做小卡、不標讀音。連續重複的字母先合併（Ohhh→oh、Yeahhh→yeah），再看是不是由這些音節組成。
+ */
+const INTERJ_SYL = /^(?:la|na|da|ba|pa|ra|lu|oh|o|ah|a|ha|wo|whoa|wow|yeah|yea|ye|ya|hey|ho|uh|huh|hm|m|ooh|oo|wa|woah)+$/;
+export function isInterjectionWord(w: string): boolean {
+  const k = w.toLowerCase().replace(/[^a-z]/g, "");
+  if (!k || !/^[a-zA-Z'’!?,.~\-]+$/.test(w)) return false;
+  return INTERJ_SYL.test(k.replace(/(.)\1+/g, "$1"));
+}
+/** 整行都是英文狀聲詞（沒有日文、沒有其他英文詞）：不翻譯，譯文顯示原文。 */
+export function isInterjectionLine(line: string): boolean {
+  if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(line)) return false;
+  const words = line.split(/[\s,，、.。!！?？~〜～…\-‐–—()（）"“”'‘’]+/).filter(Boolean);
+  return words.length > 0 && words.every(isInterjectionWord);
+}
+
+/** 詳細內容的寫入排隊（同一首歌的整理各段、逐詞對照可能同時存檔）：每次讀最新內容再改。 */
+const PATCHING = new Map<number, Promise<unknown>>();
+export function patchDetail(entryId: number, fn: (raw: string, fresh: Entry | null) => string | null): Promise<void> {
+  const prev = PATCHING.get(entryId) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(async () => {
+      const fresh = await api.get(entryId);
+      // fn 回傳 null＝不寫入（例如整理結果已經過期）
+      const out = fn(fresh?.detail ?? "", fresh);
+      if (out != null) await api.saveDetail(entryId, out);
+    });
+  PATCHING.set(entryId, next);
+  return next;
+}
 
 /** 要翻的行（空行是段落間隔，不翻）。 */
 const lineIndexes = (c: LyricsCore) => c.lines.map((l, i) => (l ? i : -1)).filter((i) => i >= 0);
@@ -394,10 +426,12 @@ export function resolveLines(c: LyricsCore, p: ParsedLyrics): { lines: Map<numbe
   return { lines, aligns };
 }
 
+/** 逐行翻譯完成（不含整理；整理在背景另外生成，不擋歌詞卡）。 */
 export function isLyricsComplete(e: Entry): boolean {
   if (!e.detail || e.detail.includes("<!--partial-->")) return false;
-  const { sections } = parseLyrics(e.detail, true);
-  return LYRICS_NOTES.every((s) => sections.has(s));
+  const c = e.core as LyricsCore;
+  const { lines } = resolveLines(c, parseLyrics(e.detail, true));
+  return lineIndexes(c).every((i) => lines.has(i));
 }
 
 /** 每批行數：只翻中文以後輸出變小，一批 16 行。 */
@@ -426,8 +460,6 @@ export interface LyricsProgress {
   /** 已翻好的行數／要翻的行數 */
   done: number;
   total: number;
-  /** 寓意、重點單字、文法是否已寫好 */
-  notes: boolean;
 }
 
 const isRateLimit = (e: any) => /速率限制|太頻繁|429|rate.?limit|too many requests/i.test(String(e?.message ?? e));
@@ -441,7 +473,7 @@ const sleep = (ms: number, signal?: AbortSignal) =>
   });
 
 /**
- * 逐行翻譯（每批 16 行、最多同時 4 批，邊串流邊顯示），翻完再寫寓意總結、重點單字與文法（不和翻譯搶額度）。
+ * 逐行翻譯（每批 16 行、最多同時 4 批，邊串流邊顯示）。整理（寓意等）不在這裡，見 lyricsNotes.ts。
  * 重複的行只翻一次；遇到速率限制時降低同時批數、等一下再重試那一批，不讓整首失敗。
  * 中斷時已翻好的行保留（存成 partial），重試只補還沒翻的部分。
  */
@@ -560,19 +592,15 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
     }
     return `${head}\n\n${rows.join("\n")}\n\n這次只翻標 * 的第 ${batch.join("、")} 行，依行號順序輸出 ${batch.length} 行 JSON。`;
   };
-  const notesJob = async () => {
-    const parsed = parseLyrics(base, true);
-    const missing = LYRICS_NOTES.filter((s) => !parsed.sections.has(s));
-    if (!missing.length) return;
-    const { lines } = resolveLines(c, parsed);
-    const pairs = c.lines.map((l, i) => (l ? `${l}${lines.get(i)?.zh ? `\n→ ${lines.get(i)!.zh}` : ""}` : "")).join("\n");
-    await run(
-      LYRICS_NOTES_SYSTEM,
-      `${head}\n\n歌詞與翻譯：\n${pairs}${missing.length < LYRICS_NOTES.length ? `\n\n前面的段落已完成，這次只輸出這些 type：${missing.join("、")}。` : ""}`,
-      tokenLimit("detail"),
-      false,
-    );
-  };
+  // 整行只有英文狀聲詞的行不送翻譯，譯文就是原文
+  {
+    const done = parseLyrics(base, true).lines;
+    const pre = unique.filter((i) => !done.has(i) && isInterjectionLine(c.lines[i]));
+    if (pre.length) {
+      base += pre.map((i) => JSON.stringify({ type: "line", i, zh: c.lines[i].trim() })).join("\n") + "\n";
+      onText(full());
+    }
+  }
   try {
     // 逐行翻譯；AI 漏掉的行再補一輪。第一批是歌詞開頭，最先排程
     for (let round = 0; round < 2; round++) {
@@ -588,9 +616,6 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
       }
       await pool(jobs);
     }
-    // 寓意、重點單字與文法：翻譯完成後才寫（用使用順序的主力模型），漏了段落再補一次
-    await notesJob();
-    await notesJob();
   } catch (e) {
     await saving;
     drain();
@@ -600,7 +625,7 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
   await saving;
   drain();
   await api.saveDetail(entry.id, base);
-  // 從頭翻完整首的時間（中斷後接續的不算，避免拉低平均）
+  // 從頭翻完整首的時間（中斷後接續的不算，避免拉低平均）；整理另記 lyrics_notes
   if (!partial.trim()) recordTiming("lyrics_all", performance.now() - t0);
   return base;
 }
@@ -610,7 +635,7 @@ export function lyricsProgress(c: LyricsCore, text: string): LyricsProgress {
   const p = parseLyrics(text);
   const { lines } = resolveLines(c, p);
   const total = lineIndexes(c).length;
-  return { done: lineIndexes(c).filter((i) => lines.has(i)).length, total, notes: LYRICS_NOTES.every((s) => p.sections.has(s)) };
+  return { done: lineIndexes(c).filter((i) => lines.has(i)).length, total };
 }
 
 /**
@@ -650,11 +675,11 @@ export function alignLine(entry: Entry, i: number, tokens: { t: string }[], zh: 
       // 翻譯還在跑：交給翻譯流程下次存檔時一起存
       EXTRA.set(entry.id, [...(EXTRA.get(entry.id) ?? []), JSON.stringify(al)]);
     } else {
-      const fresh = await api.get(entry.id);
-      const raw = fresh?.detail ?? "";
-      const partialMark = raw.includes("<!--partial-->");
-      const body = raw.replace("<!--partial-->", "").replace(/\n*$/, "\n");
-      await api.saveDetail(entry.id, `${body}${JSON.stringify(al)}\n${partialMark ? "<!--partial-->" : ""}`);
+      await patchDetail(entry.id, (raw) => {
+        const partialMark = raw.includes("<!--partial-->");
+        const body = raw.replace("<!--partial-->", "").replace(/\n*$/, "\n");
+        return `${body}${JSON.stringify(al)}\n${partialMark ? "<!--partial-->" : ""}`;
+      });
     }
     return al;
   })();

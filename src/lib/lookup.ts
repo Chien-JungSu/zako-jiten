@@ -49,6 +49,8 @@ export interface SentenceToken {
   ruby?: RubyPart[];
   lemma: string | null;
   reading: string;
+  /** 本機分詞的詞性（中文，例如「助詞」）；AI 分詞沒有 */
+  pos?: string;
 }
 
 export interface SentenceCore {

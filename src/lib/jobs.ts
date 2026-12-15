@@ -20,6 +20,8 @@ interface Job extends JobState {
   entryId: number;
   runner: Runner;
   ctl: AbortController;
+  /** 完成時不通知（歌詞：翻譯完接著在背景整理，由整理完成時通知） */
+  quiet: boolean;
 }
 
 const JOBS = new Map<string, Job>();
@@ -39,7 +41,7 @@ export interface JobNotice {
 const notify = (j: Job) => LISTENERS.get(j.key)?.forEach((f) => f());
 
 /** 開始（或從 partial 接著）生成。同一個 key 正在跑時不重開。 */
-export function runJob(key: string, title: string, entryId: number, runner: Runner, partial: string, restart = false): void {
+export function runJob(key: string, title: string, entryId: number, runner: Runner, partial: string, restart = false, quiet = false): void {
   const old = JOBS.get(key);
   if (old?.streaming && !restart) return;
   old?.ctl.abort();
@@ -50,6 +52,7 @@ export function runJob(key: string, title: string, entryId: number, runner: Runn
     entryId,
     runner,
     ctl,
+    quiet,
     text: partial,
     streaming: true,
     error: null,
@@ -71,7 +74,7 @@ export function runJob(key: string, title: string, entryId: number, runner: Runn
       j.text = t;
       j.streaming = false;
       notify(j);
-      if (!viewers(key)) fire(j, true);
+      if (!viewers(key) && !j.quiet) fire(j, true);
     })
     .catch((e) => {
       if (JOBS.get(key) !== j || e?.name === "AbortError") return;
@@ -91,7 +94,7 @@ function fire(j: Job, ok: boolean) {
 /** 從目前內容接著生成（彈窗的「繼續生成」、錯誤框的重試）。 */
 export function retryJob(key: string) {
   const j = JOBS.get(key);
-  if (j && !j.streaming) runJob(key, j.title, j.entryId, j.runner, j.text, true);
+  if (j && !j.streaming) runJob(key, j.title, j.entryId, j.runner, j.text, true, j.quiet);
 }
 
 export const jobState = (key: string): JobState | undefined => JOBS.get(key);

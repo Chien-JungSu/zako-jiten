@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { ReactNode, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -7,6 +7,7 @@ import { Core, lookupCore, SentenceToken } from "../lib/lookup";
 import {
   alignLine,
   highlightRange,
+  isInterjectionWord,
   isLyricsComplete,
   LocalTok,
   LyricsAlign,
@@ -22,8 +23,9 @@ import {
 } from "../lib/lyrics";
 import { retryJob, runJob, useJob } from "../lib/jobs";
 import { fitSize } from "../lib/kana";
-import { furigana, Term } from "../lib/furigana";
-import { Block, clean, jlptOf, Prose, Paragraphs, SpeakBtn, zh, Ja } from "./Detail";
+import { furigana, romaji, Term } from "../lib/furigana";
+import { lyricsVersion, NOTE_LABELS, NOTE_TYPES, NoteState, NoteType, refreshNotes, retryNote, sameVersion, startNotes, useLyricsNotes } from "../lib/lyricsNotes";
+import { clean, jlptOf, Prose, Paragraphs, SpeakBtn, zh, Ja } from "./Detail";
 import { Ruby } from "./Ruby";
 import { TokenLine } from "./TokenLine";
 import { Icon } from "./Icons";
@@ -38,7 +40,20 @@ function useLyricsDetail(entry: Entry) {
   const key = `lyrics:${entry.id}`;
   const start = () => {
     if (isLyricsComplete(entry)) return { text: entry.detail! };
-    runJob(key, (entry.core as LyricsCore).title, entry.id, (onText, partial, signal) => streamLyrics(entry, onText, partial, signal), entry.detail ?? "");
+    // 翻譯完成就算完成：不另外跳「背景生成完成」（quiet），整理（寓意、重點…）接著在背景跑，好了由整理自己通知
+    runJob(
+      key,
+      (entry.core as LyricsCore).title,
+      entry.id,
+      (onText, partial, signal) =>
+        streamLyrics(entry, onText, partial, signal).then((t) => {
+          startNotes(entry.id).catch(() => {});
+          return t;
+        }),
+      entry.detail ?? "",
+      false,
+      true,
+    );
     return null;
   };
   const j = useJob(key, start);
@@ -52,7 +67,11 @@ export function rowTokens(raw: string, line: LyricsLine | undefined, local: Loca
     const joined = line.tokens.map((k) => k.t).join("");
     if (joined.replace(/\s/g, "") === raw.replace(/\s/g, ""))
       return {
-        tokens: line.tokens.map((k) => ({ text: k.t, reading: String(k.r ?? "").replace(/\s+/g, ""), lemma: k.l ? String(k.l) : null })),
+        tokens: line.tokens.map((k) =>
+          isInterjectionWord(k.t)
+            ? { text: k.t, reading: "", lemma: null, pos: "感嘆詞" }
+            : { text: k.t, reading: String(k.r ?? "").replace(/\s+/g, ""), lemma: k.l ? String(k.l) : null },
+        ),
         zh: line.tokens.map((k) => k.zh ?? null),
         ai: true,
       };
@@ -60,13 +79,16 @@ export function rowTokens(raw: string, line: LyricsLine | undefined, local: Loca
   if (!local?.length) return null;
   const yomi = new Map((line?.yomi ?? []).map((y) => [y.t, y.r.replace(/\s+/g, "")]));
   return {
-    tokens: local.map((k) => ({ text: k.t, reading: yomi.get(k.t) ?? k.r, lemma: k.l })),
+    // 英文感嘆詞（Oh、Yeah、La la la）不給小卡、不標讀音（使用者 2026-12-15 規格）
+    tokens: local.map((k) =>
+      isInterjectionWord(k.t) ? { text: k.t, reading: "", lemma: null, pos: "感嘆詞" } : { text: k.t, reading: yomi.get(k.t) ?? k.r, lemma: k.l, pos: k.p },
+    ),
     zh: null,
     ai: false,
   };
 }
 
-/** 翻譯進度（使用者 2026-12-15 要求即時進度提示）：已翻行數、預估剩餘、整理進度與經過秒數（從這次生成開始算，離開再回來不歸零）。 */
+/** 翻譯進度（使用者 2026-12-15 要求即時進度提示）：已翻行數、預估剩餘與經過秒數（從這次生成開始算，離開再回來不歸零）。整理不算在這裡。 */
 function LyricsProgressBar({ core, text, t0 }: { core: LyricsCore; text: string; t0: number }) {
   const p = lyricsProgress(core, text);
   const [, tick] = useState(0);
@@ -75,8 +97,7 @@ function LyricsProgressBar({ core, text, t0 }: { core: LyricsCore; text: string;
     return () => clearInterval(t);
   }, []);
   const sec = Math.max(0, Math.floor((Date.now() - t0) / 1000));
-  // 整理算兩成，翻譯算八成
-  const pct = Math.round((p.total ? (p.done / p.total) * 80 : 80) + (p.notes ? 20 : 0));
+  const pct = Math.round(p.total ? (p.done / p.total) * 100 : 100);
   // 預估剩餘：照目前的翻譯速度推算（至少翻好 3 行、超過 5 秒才估）
   const left = p.done >= 3 && p.done < p.total && sec >= 5 ? Math.ceil((sec / p.done) * (p.total - p.done)) : null;
   return (
@@ -84,7 +105,7 @@ function LyricsProgressBar({ core, text, t0 }: { core: LyricsCore; text: string;
       <div className="ly-progress-text">
         <span>
           步驟 3/3：{p.done < p.total ? `已翻 ${p.done} / ${p.total} 行` : `已翻完 ${p.total} 行`}
-          {p.done < p.total ? (left != null ? `・預估還要約 ${left} 秒` : "") : p.notes ? "・寓意與重點已整理好" : "・正在整理寓意與重點"}
+          {p.done < p.total && left != null ? `・預估還要約 ${left} 秒` : ""}
         </span>
         <span className="muted">{sec} 秒</span>
       </div>
@@ -294,11 +315,57 @@ function GrammarList({ items, terms, done, entry, lines, local, onGrammar }: { i
   );
 }
 
+/** 歌詞整理各段的內容：整理工作的最新結果優先，沒有再用存在詳細內容裡的 */
+type Sections = Map<string, any>;
+const itemsOf = (s: Sections, t: string): any[] => (Array.isArray(s.get(t)?.items) ? s.get(t)!.items : []);
+
+/** 匯出 PDF 的選項（使用者 2026-12-15 規格）：記在 localStorage，下次沿用。 */
+export interface PdfOpts {
+  theme: "light" | "dark";
+  furigana: boolean;
+  romaji: boolean;
+  zh: boolean;
+  summary: boolean;
+  points: boolean;
+  vocab: boolean;
+  grammar: boolean;
+}
+const PDF_DEFAULT: PdfOpts = { theme: "light", furigana: true, romaji: false, zh: true, summary: true, points: true, vocab: true, grammar: true };
+const PDF_KEY = "lyricsPdfOpts";
+function loadPdfOpts(): PdfOpts {
+  try {
+    const o = JSON.parse(localStorage.getItem(PDF_KEY) ?? "{}");
+    return { ...PDF_DEFAULT, ...o, theme: o?.theme === "dark" ? "dark" : "light" };
+  } catch {
+    return { ...PDF_DEFAULT };
+  }
+}
+
+/**
+ * 一行歌詞的羅馬拼音（使用者 2026-12-15 補充）：只用已有的假名讀音在本機轉換，不呼叫 AI；
+ * 英文照原文、標點略過；整行沒有日文就不給。有日文詞沒有可靠讀音（讀音空白或不是全假名）時整行不給，不猜。
+ */
+export function lineRomaji(tokens: SentenceToken[]): string | null {
+  const out: string[] = [];
+  let hasJa = false;
+  for (const k of tokens) {
+    const ja = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(k.text);
+    if (ja) {
+      if (!k.reading || !/^[\p{Script=Hiragana}\p{Script=Katakana}ー]+$/u.test(k.reading)) return null;
+      hasJa = true;
+      out.push(romaji(k.reading).toLowerCase());
+    } else if (/[A-Za-z]/.test(k.text)) out.push(k.text.trim());
+  }
+  // 沒有日文的行（英文、感嘆詞）羅馬拼音和原文一樣，不重複
+  return hasJa && out.length ? out.join(" ") : null;
+}
+
 /**
  * 匯出 PDF 用的版面（使用者 2026-12-15 要求）：平常不顯示，列印時只印這一塊。
  * 每組「日文＋中文」是一個不可拆開的區塊（break-inside: avoid），避免日文和翻譯被切到不同頁。
+ * 選項：深淺色、振假名與羅馬拼音（只影響歌詞行）、中文翻譯、各段整理；沒勾的段落整段不印。
  */
-function LyricsPrint({ core: c, lines, local, sections, terms }: { core: LyricsCore; lines: Map<number, LyricsLine>; local: LocalTok[][] | null; sections: Map<string, any>; terms: Term[] }) {
+function LyricsPrint({ core: c, lines, local, sections, terms, opts }: { core: LyricsCore; lines: Map<number, LyricsLine>; local: LocalTok[][] | null; sections: Sections; terms: Term[]; opts: PdfOpts }) {
   const titleRuby = c.title_reading ? furigana(c.title, c.title_reading.replace(/\s+/g, "")) : null;
   // 依空行分段；每段內每一行是一組
   const stanzas: number[][] = [[]];
@@ -306,11 +373,12 @@ function LyricsPrint({ core: c, lines, local, sections, terms }: { core: LyricsC
     if (l) stanzas[stanzas.length - 1].push(i);
     else if (stanzas[stanzas.length - 1].length) stanzas.push([]);
   });
-  const vocab = Array.isArray(sections.get("vocab")?.items) ? sections.get("vocab")!.items : [];
-  const gItems = Array.isArray(sections.get("grammar")?.items) ? sections.get("grammar")!.items : [];
-  const summary = String(sections.get("summary")?.text ?? "");
+  const vocab = opts.vocab ? itemsOf(sections, "vocab") : [];
+  const gItems = opts.grammar ? itemsOf(sections, "grammar") : [];
+  const points = opts.points ? itemsOf(sections, "points") : [];
+  const summary = opts.summary ? String(sections.get("summary")?.text ?? "") : "";
   return (
-    <div className="lyrics-print" aria-hidden>
+    <div className={`lyrics-print ${opts.theme}`} aria-hidden>
       <header className="lp-head">
         <h1 className="jp">{titleRuby?.some((p) => p.r) ? <Ruby parts={titleRuby} /> : c.title}</h1>
         <div className="lp-meta">
@@ -327,8 +395,11 @@ function LyricsPrint({ core: c, lines, local, sections, terms }: { core: LyricsC
               const row = rowTokens(c.lines[i], ln, local?.[i]);
               return (
                 <div key={i} className="lp-pair">
-                  <div className="lp-ja jp">{row ? row.tokens.map((k, j) => <Ja key={j} text={k.text} reading={k.reading || undefined} />) : <Ja text={c.lines[i]} />}</div>
-                  {ln?.zh && <div className="lp-zh">{zh(ln.zh)}</div>}
+                  <div className="lp-ja jp">
+                    {!opts.furigana ? c.lines[i] : row ? row.tokens.map((k, j) => <Ja key={j} text={k.text} reading={k.reading || undefined} />) : <Ja text={c.lines[i]} />}
+                  </div>
+                  {opts.romaji && row && lineRomaji(row.tokens) && <div className="lp-romaji">{lineRomaji(row.tokens)}</div>}
+                  {opts.zh && ln?.zh && <div className="lp-zh">{zh(ln.zh)}</div>}
                 </div>
               );
             })}
@@ -339,6 +410,16 @@ function LyricsPrint({ core: c, lines, local, sections, terms }: { core: LyricsC
         <section className="lp-sec">
           <h2>整首歌的寓意</h2>
           <Paragraphs className="lp-summary" text={summary} terms={terms} />
+        </section>
+      )}
+      {points.length > 0 && (
+        <section className="lp-sec">
+          <h2>學習重點</h2>
+          <ul className="lp-points">
+            {points.map((it: any, i: number) => (
+              <li key={i} className="lp-item"><Prose text={it.text} terms={terms} /></li>
+            ))}
+          </ul>
         </section>
       )}
       {vocab.length > 0 && (
@@ -356,7 +437,7 @@ function LyricsPrint({ core: c, lines, local, sections, terms }: { core: LyricsC
       )}
       {gItems.length > 0 && (
         <section className="lp-sec">
-          <h2>文法</h2>
+          <h2>重點文法</h2>
           {gItems.map((g: any, i: number) => (
             <div key={i} className="lp-item">
               <b className="jp">{clean(g.pattern)}</b>
@@ -374,13 +455,14 @@ function LyricsPrint({ core: c, lines, local, sections, terms }: { core: LyricsC
 
 /** 匯出 PDF：把列印版面放進 body，請後端用 WebView2 的 PrintToPdf 存到「下載」。 */
 function usePdfExport(c: LyricsCore) {
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<PdfOpts | null>(null);
   const [status, setStatus] = useState<{ ok: boolean; text: string; path?: string } | null>(null);
-  const run = async () => {
+  const run = async (opts: PdfOpts) => {
     if (busy) return;
-    setBusy(true);
+    setBusy(opts);
     setStatus(null);
-    document.documentElement.classList.add("print-lyrics");
+    const cls = ["print-lyrics", ...(opts.theme === "dark" ? ["print-dark"] : [])];
+    document.documentElement.classList.add(...cls);
     try {
       // 等版面與辭典補標的振假名畫好
       await new Promise((r) => setTimeout(r, 600));
@@ -389,11 +471,142 @@ function usePdfExport(c: LyricsCore) {
     } catch (e: any) {
       setStatus({ ok: false, text: `匯出失敗：${String(e?.message ?? e)}` });
     } finally {
-      document.documentElement.classList.remove("print-lyrics");
-      setBusy(false);
+      document.documentElement.classList.remove(...cls);
+      setBusy(null);
     }
   };
   return { busy, status, run, clear: () => setStatus(null) };
+}
+
+/** 自製勾選列（和設定 › 清除資料同樣的樣式） */
+function Pick({ on, label, sub, onClick }: { on: boolean; label: string; sub?: string; onClick: () => void }) {
+  return (
+    <button type="button" role="checkbox" aria-checked={on} className={"pick-item" + (on ? " on" : "")} onClick={onClick}>
+      <span className="pick-box" aria-hidden>{on && <Icon name="check" size={13} />}</span>
+      <span className="pick-label">{label}</span>
+      {sub && <span className="pick-meta"><span className="pick-count">{sub}</span></span>}
+    </button>
+  );
+}
+
+const noteStatusText = (st: NoteState | undefined, has: boolean) =>
+  st?.status === "running" ? "生成中…" : st?.status === "error" ? "失敗" : has ? "" : "尚未產生";
+
+/**
+ * 匯出 PDF 的選項視窗（使用者 2026-12-15 規格）：先選內容與外觀再產生；選擇會記住。
+ * 勾選的整理段落還沒好時列出狀態，讓使用者選「等待完成後輸出」或「略過未完成的段落」。
+ */
+function PdfDialog({ entryId, sections, notes, onExport, onClose }: { entryId: number; sections: Sections; notes: Map<NoteType, NoteState>; onExport: (o: PdfOpts) => void; onClose: () => void }) {
+  const [o, setO] = useState<PdfOpts>(loadPdfOpts);
+  const [waiting, setWaiting] = useState(false);
+  const set = (k: keyof PdfOpts, v: any) =>
+    setO((x) => {
+      const n = { ...x, [k]: v };
+      localStorage.setItem(PDF_KEY, JSON.stringify(n));
+      return n;
+    });
+  // 勾選但還沒好的段落：沒有內容，或正在重新產生（重新整理中的舊內容不算）
+  const unfinished = NOTE_TYPES.filter((t) => o[t] && (!sections.has(t) || notes.get(t)?.status === "running"));
+  const running = unfinished.filter((t) => notes.get(t)?.status === "running");
+  // 選了「等待」：勾選的段落都不在生成中時自動輸出（失敗的段落就略過）
+  useEffect(() => {
+    if (waiting && !running.length) {
+      setWaiting(false);
+      // 等完還是失敗的段落就不印
+      onExport({ ...o, ...Object.fromEntries(NOTE_TYPES.filter((t) => o[t] && !sections.has(t)).map((t) => [t, false])) });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting, running.length]);
+  return createPortal(
+    <div className="modal-back" role="dialog" aria-modal="true" aria-labelledby="pdf-title" onMouseDown={(e) => e.target === e.currentTarget && !waiting && onClose()}>
+      <div className="modal pdf-modal">
+        <div className="share-top">
+          <h2 id="pdf-title">匯出 PDF</h2>
+          <button className="icon-btn" onClick={onClose} title="關閉" aria-label="關閉"><Icon name="x" size={18} /></button>
+        </div>
+        <div className="pdf-group">
+          <div className="pdf-label">外觀</div>
+          <div className="seg" role="radiogroup" aria-label="外觀">
+            {(["light", "dark"] as const).map((t) => (
+              <button key={t} role="radio" aria-checked={o.theme === t} className={`seg-btn${o.theme === t ? " on" : ""}`} onClick={() => set("theme", t)}>
+                {t === "light" ? "亮色" : "暗色"}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="pdf-group">
+          <div className="pdf-label">歌詞</div>
+          <div className="pick-list">
+            <Pick on={o.furigana} label="振假名" onClick={() => set("furigana", !o.furigana)} />
+            <Pick on={o.romaji} label="羅馬拼音" onClick={() => set("romaji", !o.romaji)} />
+            <Pick on={o.zh} label="中文翻譯" onClick={() => set("zh", !o.zh)} />
+          </div>
+        </div>
+        <div className="pdf-group">
+          <div className="pdf-label">整理</div>
+          <div className="pick-list">
+            {NOTE_TYPES.map((t) => (
+              <Pick key={t} on={o[t]} label={t === "grammar" ? "重點文法" : NOTE_LABELS[t]} sub={noteStatusText(notes.get(t), sections.has(t))} onClick={() => set(t, !o[t])} />
+            ))}
+          </div>
+        </div>
+        {unfinished.length > 0 && (
+          <div className="pdf-pending" role="status">
+            {waiting ? (
+              <>
+                <span className="spin-dot" /> 等待{running.map((t) => NOTE_LABELS[t]).join("、")}完成…
+              </>
+            ) : (
+              <>
+                {unfinished.map((t) => NOTE_LABELS[t]).join("、")}還沒好
+                {unfinished.some((t) => notes.get(t)?.status === "error") && (
+                  <button className="link-btn" onClick={() => unfinished.filter((t) => notes.get(t)?.status === "error").forEach((t) => retryNote(entryId, t))}>重試失敗的段落</button>
+                )}
+              </>
+            )}
+          </div>
+        )}
+        <div className="share-btns">
+          {unfinished.length > 0 ? (
+            <>
+              <button className="btn primary" disabled={!running.length || waiting} onClick={() => setWaiting(true)}>等待完成後輸出</button>
+              <button className="btn" onClick={() => onExport({ ...o, ...Object.fromEntries(unfinished.map((t) => [t, false])) })}>略過未完成的段落</button>
+            </>
+          ) : (
+            <button className="btn primary" onClick={() => onExport(o)}><Icon name="download" size={16} /> 產生 PDF</button>
+          )}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/** 整理的一段：生成中、失敗（可單獨重試）、完成。逐行翻譯還沒完成時是骨架。 */
+function NoteBlock({ type, st, has, ready, onRetry, children }: { type: NoteType; st?: NoteState; has: boolean; ready: boolean; onRetry: () => void; children?: ReactNode }) {
+  const running = st?.status === "running";
+  return (
+    <section className={`d-block ly-note-block ${running ? "streaming" : has ? "done" : "pending"}`} data-note={type}>
+      <div className="d-label">
+        {NOTE_LABELS[type]}
+        {running && (
+          <span className="ly-note-state">
+            <span className="spin-dot" /> {st?.queued ? "排隊中…" : "生成中"}{!st?.queued ? (st?.attempt && st.attempt > 1 ? `（第 ${st.attempt} 次嘗試）` : "…") : ""}
+          </span>
+        )}
+      </div>
+      {st?.status === "error" ? (
+        <div className="ly-note-err">
+          <span>這段沒有產生出來：{st.error}</span>
+          <button className="btn small" onClick={onRetry}>重試這段</button>
+        </div>
+      ) : has && !running ? (
+        children
+      ) : (
+        <div className={`skeleton${ready ? "" : " idle"}`} title={ready ? undefined : "翻譯完成後開始整理"} />
+      )}
+    </section>
+  );
 }
 
 export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
@@ -410,9 +623,19 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
   }, [entry.id, entry.core]);
   const d = useLyricsDetail(entry);
   const parsed = parseLyrics(d.text);
-  const { sections, current } = parsed;
   const resolved = resolveLines(c, parsed);
   const lines = resolved.lines;
+  // 逐行翻譯完成（不含整理）：歌詞卡就算完成，可以匯出；整理在背景各段獨立產生
+  const translated = !d.streaming && !d.error && !d.text.includes("<!--partial-->") && c.lines.every((l, i) => !l || !!lines.get(i)?.zh);
+  const notes = useLyricsNotes(entry.id, translated);
+  const sections: Sections = useMemo(() => {
+    // 存著的整理要和目前的歌詞版本一致，舊版本的不顯示（會重新產生）
+    const v = lyricsVersion(c, d.text);
+    const m = new Map([...parsed.sections].filter(([t, o]) => !(NOTE_TYPES as readonly string[]).includes(t) || sameVersion(o, v)));
+    notes.forEach((st, t) => st.status === "done" && st.obj && m.set(t, st.obj));
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [d.text, c, notes, [...notes.values()].map((s) => s.status).join()]);
   // 本機分詞與讀音：歌詞一到就標振假名，不等翻譯（undefined＝分詞中，null＝本機辭典不能用，改逐詞補標）
   const [local, setLocal] = useState<LocalTok[][] | null | undefined>(undefined);
   useEffect(() => {
@@ -447,23 +670,25 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
     local?.forEach((row) => row.forEach((k) => k.l && k.r && /\p{Script=Han}/u.test(k.t) && out.push({ ja: k.t, reading: k.r })));
     const v = sections.get("vocab");
     if (Array.isArray(v?.items)) v!.items.forEach((it: any) => it?.word && it?.reading && out.push({ ja: clean(it.word), reading: String(it.reading).replace(/\s+/g, "") }));
-    [sections.get("summary"), sections.get("grammar")].forEach((s) => {
+    [sections.get("summary"), sections.get("points"), sections.get("grammar")].forEach((s) => {
       if (Array.isArray(s?.terms)) s!.terms.forEach((t: any) => t?.ja && t?.reading && out.push({ ja: t.ja, reading: t.reading }));
       if (Array.isArray(s?.items)) s!.items.forEach((it: any) => Array.isArray(it?.terms) && it.terms.forEach((t: any) => t?.ja && t?.reading && out.push(t)));
     });
     return out;
-  }, [d.text, local]);
+  }, [sections, local]);
   const titleRuby = c.title_reading ? furigana(c.title, c.title_reading.replace(/\s+/g, "")) : null;
-  const notesState = (type: string): "pending" | "streaming" | "done" =>
-    !sections.has(type) ? "pending" : d.streaming && current === type ? "streaming" : "done";
   const lookup = (w: string) => lookupCore(w, true).then(a.onOpen).catch(() => {});
   const grammar = (p: string) => lookupCore(p, "grammar").then(a.onOpen).catch(() => {});
-  const vocab = Array.isArray(sections.get("vocab")?.items) ? sections.get("vocab")!.items : [];
-  const gItems = Array.isArray(sections.get("grammar")?.items) ? sections.get("grammar")!.items : [];
+  const vocab = itemsOf(sections, "vocab");
+  const gItems = itemsOf(sections, "grammar");
+  const points = itemsOf(sections, "points");
   const src = c.title_source;
   const srcLabel = src === "literal" ? "直譯" : !c.searched || !src ? "未經查證" : src === "official" ? "官方譯名" : "中文圈通稱";
   const pdf = usePdfExport(c);
-  const canExport = !d.streaming && !d.error && sections.has("grammar") && lines.size > 0;
+  const canExport = translated && lines.size > 0;
+  const [pdfDlg, setPdfDlg] = useState(false);
+  const anyRunning = [...notes.values()].some((s) => s.status === "running");
+  const nb = (t: NoteType) => ({ type: t, st: notes.get(t), has: sections.has(t), ready: translated, onRetry: () => retryNote(entry.id, t) });
   return (
     <article className="card lyrics-card">
       <div className="word-head">
@@ -494,10 +719,10 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
           </button>
           <button
             className="round-btn big"
-            title={canExport ? "匯出 PDF（歌詞＋翻譯＋整理）" : "翻譯完成後可匯出 PDF"}
+            title={canExport ? "匯出 PDF（可選擇內容與深淺色）" : "翻譯完成後可匯出 PDF"}
             aria-label="匯出 PDF"
-            disabled={!canExport || pdf.busy}
-            onClick={pdf.run}
+            disabled={!canExport || !!pdf.busy}
+            onClick={() => setPdfDlg(true)}
           >
             {pdf.busy ? <span className="spin-dot" style={{ width: 18, height: 18 }} /> : <Icon name="download" size={20} />}
           </button>
@@ -510,7 +735,19 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
           <button className="icon-btn" aria-label="關閉" onClick={pdf.clear}><Icon name="x" size={14} /></button>
         </div>
       )}
-      {pdf.busy && createPortal(<LyricsPrint core={c} lines={lines} local={local ?? null} sections={sections} terms={terms} />, document.body)}
+      {pdfDlg && (
+        <PdfDialog
+          entryId={entry.id}
+          sections={sections}
+          notes={notes}
+          onClose={() => setPdfDlg(false)}
+          onExport={(o) => {
+            setPdfDlg(false);
+            pdf.run(o);
+          }}
+        />
+      )}
+      {pdf.busy && createPortal(<LyricsPrint core={c} lines={lines} local={local ?? null} sections={sections} terms={terms} opts={pdf.busy} />, document.body)}
       {c.title_zh && (
         <div className="meaning" style={{ fontSize: fitSize(c.title_zh, 26, 18, 8, 30) }}>
           {zh(c.title_zh)}
@@ -546,10 +783,23 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
         <p className="muted small ly-credit">歌詞來源：LRCLIB（lrclib.net）</p>
       </section>
 
-      <Block label="整首歌的寓意" state={notesState("summary")}>
-        {sections.get("summary") && <Paragraphs className="ly-summary" text={String(sections.get("summary")!.text ?? "")} terms={terms} />}
-      </Block>
-      <Block label="重點單字" state={notesState("vocab")}>
+      <div className="ly-notes-head">
+        <span className="muted small">{translated ? "整理在背景產生，好一段顯示一段；離開這首歌也會繼續。" : "翻譯完成後開始整理寓意與重點。"}</span>
+        <button className="btn small" disabled={!translated || anyRunning} onClick={() => refreshNotes(entry.id).catch(() => {})} title="四段整理全部重新產生">
+          <Icon name="refresh" size={14} /> 重新整理
+        </button>
+      </div>
+      <NoteBlock {...nb("summary")}>
+        <Paragraphs className="ly-summary" text={String(sections.get("summary")?.text ?? "")} terms={terms} />
+      </NoteBlock>
+      <NoteBlock {...nb("points")}>
+        <ul className="ly-points">
+          {points.map((it: any, i: number) => (
+            <li key={i}><Prose text={it.text} terms={terms} /></li>
+          ))}
+        </ul>
+      </NoteBlock>
+      <NoteBlock {...nb("vocab")}>
         <div className="word-cards">
           {vocab.map((it: any, i: number) => (
             <div key={i} className="word-card" onClick={() => it.word && lookup(clean(it.word))} title="查這個詞">
@@ -564,10 +814,10 @@ export function LyricsCard({ entry, ...a }: { entry: Entry } & ResultActions) {
             </div>
           ))}
         </div>
-      </Block>
-      <Block label="文法" state={notesState("grammar")}>
-        <GrammarList items={gItems} terms={terms} done={notesState("grammar") === "done" && !d.streaming} entry={entry} lines={lines} local={local ?? null} onGrammar={grammar} />
-      </Block>
+      </NoteBlock>
+      <NoteBlock {...nb("grammar")}>
+        <GrammarList items={gItems} terms={terms} done={sections.has("grammar") && notes.get("grammar")?.status !== "running"} entry={entry} lines={lines} local={local ?? null} onGrammar={grammar} />
+      </NoteBlock>
       {d.error && (
         <div className="error-box">
           <span>{d.error === TRUNCATED_MSG ? "內容達到輸出上限，被截斷了。可以接著寫下去，或到「設定 › AI 用量」調高上限。" : `載入中斷：${d.error}`}</span>
