@@ -242,6 +242,33 @@ jobs:
           if (-not (Test-Path (Join-Path $env:APPDATA "$other/voicevox-engine/run.exe"))) { $fail += "VOICEVOX 引擎沒有交給另一版" }
           if ($fail.Count) { throw ($fail -join "；") }
           "解除安裝檢查通過"
+      # 安裝程式外觀（nsis/hooks.nsh）的實機截圖，並走一遍「解除安裝時保留資料」（見 RELEASING.md「安裝程式外觀」）
+      - name: 安裝與解除安裝視窗截圖（保留資料）
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: powershell # 5.1，見腳本開頭
+        run: |
+          $id = if ("${{ github.event.repository.private }}" -eq "true") { "tw.su.jpsmartdict" } else { "tw.su.zakojiten" }
+          $setup = Get-ChildItem pkg/*-setup.exe | Select-Object -First 1
+          ./scripts/installer-screens.ps1 -Setup $setup.FullName -Out installer-screens -Identifier $id
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-screens-${{ matrix.arch }}
+          path: installer-screens/*
+          if-no-files-found: ignore
+      # 截圖也以 base64 印進 log（每張一個群組），沒辦法下載 artifact 的環境（例如雲端 agent）可從 log 還原
+      - name: 截圖 base64（給無法下載 artifact 的環境）
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Get-ChildItem installer-screens/*.png -ErrorAction SilentlyContinue | ForEach-Object {
+            "::group::PNG $($_.Name)"
+            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))
+            for ($i = 0; $i -lt $b.Length; $i += 4000) { "B64 " + $b.Substring($i, [Math]::Min(4000, $b.Length - $i)) }
+            "::endgroup::"
+          }
       # Actions 下載 artifact 時會再包一層 zip，所以 artifact 裡直接放安裝檔，下載到的就是「<artifact 名稱>.zip」
       - uses: actions/upload-artifact@v4
         with:

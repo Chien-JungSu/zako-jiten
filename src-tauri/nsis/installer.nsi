@@ -1,5 +1,6 @@
 ; ZAKO辞典：複製自 tauri-cli v2.13.0 的 NSIS 範本（crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi），
-; 只改了標「ZAKO辞典」的兩處。升級 @tauri-apps/cli 時要拿新版範本重新套用這兩處修改（見 RELEASING.md）。
+; 只改了標「ZAKO辞典」的四處。升級 @tauri-apps/cli 時要拿新版範本重新套用這四處修改（見 RELEASING.md）。
+; 外觀（圖片、文案、配色、字型）都在 nsis/hooks.nsh 與 nsis/lang/*.nsh，不改範本。
 Target {{installer_target}}
 Unicode {{unicode}}
 ManifestDPIAware true
@@ -285,13 +286,25 @@ FunctionEnd
 ; Uninstaller Pages
 ; 1. Confirm uninstall page
 !include "pages\uninstall-confirm.nsh"
-!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
+; ZAKO辞典（4/4）：hooks 可以換掉確認頁的 SHOW 函式（nsis/hooks.nsh 的 un.ZakoConfirmShow 先呼叫
+; un.ConfirmShow 建勾選框，再把勾選框移到「解除安裝目錄」下面，換成微軟正黑體後才不會重疊）。
+!ifdef ZAKO_UNCONFIRM_SHOW
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW ${ZAKO_UNCONFIRM_SHOW}
+!else
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
+!endif
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
 !insertmacro MUI_UNPAGE_CONFIRM
 
 ; 2. Uninstalling Page
-!insertmacro MUI_UNPAGE_INSTFILES
+; ZAKO辞典（3/4）：解除安裝的進度頁交給 nsis/hooks.nsh 的 ZAKO_UNINSTALL_PAGES，
+; 它設定進度頁文案，並在後面加上解除安裝完成頁（hooks 沒有插在這個位置的掛勾，只能改範本）。
+!ifmacrodef ZAKO_UNINSTALL_PAGES
+  !insertmacro ZAKO_UNINSTALL_PAGES
+!else
+  !insertmacro MUI_UNPAGE_INSTFILES
+!endif
 
 ;Languages
 ; PageReinstall reads the misspelled `choowHowToInstall` as a fallback, and makensis warns
@@ -547,7 +560,7 @@ Function un.onInit
     StrCpy $DeleteAppDataCheckboxState 1
   ${EndIf}
 
-  ; ZAKO辞典（1/2）：使用者自己解除安裝時（從 Windows 設定或開始功能表，解除安裝程式會先複製到暫存資料夾再執行），
+  ; ZAKO辞典（1/4）：使用者自己解除安裝時（從 Windows 設定或開始功能表，解除安裝程式會先複製到暫存資料夾再執行），
   ; 預設勾選「刪除應用程式資料」，可以取消勾選來保留。安裝新版時，安裝程式會就地執行舊版的解除安裝程式
   ; （$EXEDIR 就是 $INSTDIR），這時不預設勾選，避免升級時把資料刪掉。
   ${If} $UpdateMode <> 1
@@ -570,7 +583,7 @@ Section Uninstall
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
-  ; ZAKO辞典（2/2）：要刪資料時，先讓 App 自己清掉認證管理員裡的 API key，
+  ; ZAKO辞典（2/4）：要刪資料時，先讓 App 自己清掉認證管理員裡的 API key，
   ; 並在另一版（正式版／開發版）還在、自己沒有引擎時，把 VOICEVOX 引擎移給它（下面的 RmDir 才刪資料夾）。
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1

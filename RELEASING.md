@@ -141,4 +141,23 @@ App 內更新從加入這個功能的版本開始才有；在那之前的版本�
 
 ## 升級 Tauri CLI 時
 
-安裝檔用自訂的 NSIS 範本 `src-tauri/nsis/installer.nsi`（解除安裝時預設刪資料、清掉 key）。它複製自 tauri-cli v2.13.0，改動處都標了「ZAKO辞典」。升級 `@tauri-apps/cli` 後，拿新版的 `crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi` 重新套用這兩處修改，並確認 CI 的「確認解除安裝會刪掉資料」步驟通過。
+安裝檔用自訂的 NSIS 範本 `src-tauri/nsis/installer.nsi`（解除安裝時預設刪資料、清掉 key）。它複製自 tauri-cli v2.13.0（tauri-bundler 2.11.0），改動處都標了「ZAKO辞典（N/4）」。升級 `@tauri-apps/cli` 後，拿新版的 `crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi` 重新套用下面四處修改，並確認 CI 的「確認解除安裝會刪掉資料」與「安裝與解除安裝視窗截圖（保留資料）」步驟通過。
+
+| 標記 | 位置 | 改了什麼 |
+|---|---|---|
+| （1/4） | `un.onInit` 最後 | 使用者自己解除安裝（`$EXEDIR != $INSTDIR`、不是 `/UPDATE`）時預設勾選「刪除資料」 |
+| （2/4） | `Section Uninstall` 的 `CheckIfAppIsRunning` 之後 | 要刪資料時先執行 `zako-jiten.exe --uninstall-cleanup <identifier>`（刪 key、移交 VOICEVOX 引擎） |
+| （3/4） | 解除安裝頁面清單的 `MUI_UNPAGE_INSTFILES` | 改成 `!ifmacrodef ZAKO_UNINSTALL_PAGES` 就插入 hooks 的巨集（進度頁文案＋解除安裝完成頁），否則照舊 |
+| （4/4） | 確認頁的 `MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow` | 改成 `!ifdef ZAKO_UNCONFIRM_SHOW` 就用 hooks 的 `un.ZakoConfirmShow`（呼叫原本的 `un.ConfirmShow` 後把勾選框移到目錄欄下方） |
+
+另外比對兩個語言檔：`src-tauri/nsis/lang/TradChinese.nsh`、`English.nsh` 的前半是內建 `languages/TradChinese.nsh`、`English.nsh` 的全部字串（改了用語），新版內建檔若新增字串要一起補上，否則那段文字會是空的。
+
+## 安裝程式外觀
+
+安裝與解除安裝視窗照 App 的亮色主題訂製，引擎仍是 Tauri 的 NSIS（MUI2），盡量用官方設定與 hooks，不改範本本體：
+
+- `tauri.conf.json` 的 `bundle.windows.nsis`：`installerIcon`／`uninstallerIcon`（App 圖示）、`headerImage`／`uninstallerHeaderImage`／`sidebarImage`（100% 版圖片）、`installerHooks`（`nsis/hooks.nsh`）、`customLanguageFiles`（`nsis/lang/*.nsh`）；`bundle.copyright` 會顯示在視窗左下角（沒設時 NSIS 顯示「Nullsoft Install System」）。
+- `src-tauri/nsis/hooks.nsh`：配色（底色 #FFFFFF、文字 #1E1F2B）、頁首圖靠右、各頁文案、高 DPI 換圖、解除安裝確認頁勾選框位置、解除安裝完成頁（只在使用者自己解除安裝時出現；App 內更新、安裝新版時就地執行的解除安裝、`/P`、`/S` 都不出現）。
+- `src-tauri/nsis/lang/*.nsh`：所有文字與字型（繁中微軟正黑體 UI 9、英文 Segoe UI 9）。繁中裡「ZAKO辞典」前後不加空格，跟 App 一致。
+- 圖片：`python3 scripts/gen-installer-images.py` 從 `src-tauri/icons/icon.png` 產生 `src-tauri/nsis/images/sidebar-*.bmp`（100% 是 164×314）與 `header-*.bmp`（150×57），各有 100／125／150／175／200% 五種。MUI 會把圖拉伸到圖片框，所以 hooks 在顯示時量圖片框高度、改用最接近的倍率（換字型後圖片框也會變大，100% 縮放實際用的是 150% 版）。改圖或換 LOGO 後重跑腳本並提交 BMP。
+- 驗證：CI 的「安裝與解除安裝視窗截圖」用 `scripts/installer-screens.ps1` 實機截圖（英文介面、100%），結果在 artifact `installer-screens-<架構>`；繁中與 150% DPI 可以在 Linux 用 Wine 看（`npx tauri bundle --bundles nsis --target x86_64-pc-windows-msvc` 搭配假的 `zako-jiten.exe`，Wine 不要用 root 執行），但 Wine 的中文斷行和 Windows 不同，最終以 Windows 為準。

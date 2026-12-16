@@ -1,0 +1,63 @@
+; ZAKO辞典：安裝程式的繁體中文文字（tauri.conf.json 的 bundle.windows.nsis.customLanguageFiles）。
+; 前半是 Tauri 內建 TradChinese.nsh（tauri-bundler 2.11.0，對應 tauri-cli v2.13.0）的所有字串，
+; 用語改成台灣習慣（數據→資料、點選→按），{{product_name}} 改成 ${PRODUCTNAME}（內建檔不會代換這個標記）。
+; 升級 tauri-cli 時要比對新版內建檔有沒有新增字串（見 RELEASING.md「安裝程式外觀」）。
+; 後半「ZAKO辞典 自訂」是 nsis/hooks.nsh 用到的文字。這個檔在 MUI_LANGUAGE 之後才載入，所以字型也在這裡設。
+
+LangString addOrReinstall ${LANG_TRADCHINESE} "新增或重新安裝元件"
+LangString alreadyInstalled ${LANG_TRADCHINESE} "已經安裝"
+LangString alreadyInstalledLong ${LANG_TRADCHINESE} "這台電腦已經裝了${PRODUCTNAME} ${VERSION}。請選擇要做什麼，再按「下一步」。"
+LangString appRunning ${LANG_TRADCHINESE} "${PRODUCTNAME}正在執行中，請先關閉再試一次。"
+LangString noPermissionToCloseApp ${LANG_TRADCHINESE} "權限不足，無法關閉${PRODUCTNAME}，請自己關閉後再試一次。"
+LangString appRunningOkKill ${LANG_TRADCHINESE} "${PRODUCTNAME}正在執行中。$\n按「確定」關閉它並繼續。"
+LangString chooseMaintenanceOption ${LANG_TRADCHINESE} "請選擇要進行的維護動作。"
+LangString chooseHowToInstall ${LANG_TRADCHINESE} "請選擇要怎麼安裝${PRODUCTNAME}。"
+LangString createDesktop ${LANG_TRADCHINESE} "在桌面建立捷徑"
+LangString dontUninstall ${LANG_TRADCHINESE} "不要解除安裝"
+LangString dontUninstallDowngrade ${LANG_TRADCHINESE} "不要解除安裝（這個安裝程式不允許不解除安裝就換回舊版）"
+LangString failedToKillApp ${LANG_TRADCHINESE} "無法關閉${PRODUCTNAME}，請自己關閉後再試一次。"
+LangString installingWebview2 ${LANG_TRADCHINESE} "正在安裝 WebView2…"
+LangString newerVersionInstalled ${LANG_TRADCHINESE} "這台電腦已經裝了較新版本的${PRODUCTNAME}，不建議換回舊版。如果真的要換，最好先解除安裝現在的版本。請選擇要做什麼，再按「下一步」。"
+LangString older ${LANG_TRADCHINESE} "較舊"
+LangString olderOrUnknownVersionInstalled ${LANG_TRADCHINESE} "這台電腦裝了$ExistingVersionKind版本的${PRODUCTNAME}。建議先解除安裝現在的版本再安裝。請選擇要做什麼，再按「下一步」。"
+LangString silentDowngrades ${LANG_TRADCHINESE} "這個安裝程式不允許不解除安裝就換回舊版，無法以無聲模式繼續，請改用一般安裝畫面。$\n"
+LangString unableToUninstall ${LANG_TRADCHINESE} "無法解除安裝！"
+LangString uninstallApp ${LANG_TRADCHINESE} "解除安裝${PRODUCTNAME}"
+LangString uninstallBeforeInstalling ${LANG_TRADCHINESE} "先解除安裝再安裝"
+LangString unknown ${LANG_TRADCHINESE} "未知"
+LangString webview2AbortError ${LANG_TRADCHINESE} "WebView2 安裝失敗！沒有它 App 無法執行，請重新執行安裝程式。"
+LangString webview2DownloadError ${LANG_TRADCHINESE} "錯誤：WebView2 下載失敗（$Webview2DownloadResult）"
+LangString webview2DownloadSuccess ${LANG_TRADCHINESE} "WebView2 安裝程式下載完成"
+LangString webview2Downloading ${LANG_TRADCHINESE} "正在下載 WebView2 安裝程式…"
+LangString webview2InstallError ${LANG_TRADCHINESE} "錯誤：WebView2 安裝失敗，錯誤碼 $Webview2InstallExitCode"
+LangString webview2InstallSuccess ${LANG_TRADCHINESE} "WebView2 安裝完成"
+LangString deleteAppData ${LANG_TRADCHINESE} "同時刪除我的資料（取消勾選就保留）"
+
+; ---- ZAKO辞典 自訂 ----
+; 字型：微軟正黑體 UI（Windows 8 起內建；內建語言檔預設的新細明體在高 DPI 下較細、不清楚）
+SetFont /LANG=${LANG_TRADCHINESE} "Microsoft JhengHei UI" 9
+
+LangString zakoWelcomeTitle ${LANG_TRADCHINESE} "歡迎安裝${PRODUCTNAME}"
+LangString zakoWelcomeText ${LANG_TRADCHINESE} "${PRODUCTNAME}是給繁體中文使用者的日文智慧詞典：查單字、句型、整句和歌詞，看不懂還能問ZAKO先生。$\r$\n$\r$\n只裝給目前的使用者，不需要系統管理員權限，也不用重新開機。如果${PRODUCTNAME}正在執行，請先關閉。$\r$\n$\r$\n按「下一步」開始。"
+LangString zakoDirText ${LANG_TRADCHINESE} "${PRODUCTNAME}會裝在下面的資料夾。要換位置就按「瀏覽」選別的資料夾。"
+LangString zakoInstDoneTitle ${LANG_TRADCHINESE} "安裝完成"
+LangString zakoInstDoneSub ${LANG_TRADCHINESE} "${PRODUCTNAME}已經裝好了。"
+LangString zakoInstAbortTitle ${LANG_TRADCHINESE} "安裝沒有完成"
+LangString zakoInstAbortSub ${LANG_TRADCHINESE} "安裝中途停止了，可以再執行一次安裝程式。"
+LangString zakoFinishTitle ${LANG_TRADCHINESE} "${PRODUCTNAME}準備好了"
+LangString zakoFinishText ${LANG_TRADCHINESE} "第一次開啟時會帶你設定 AI 供應商與朗讀。生字本、紀錄和設定都只存在這台電腦。"
+LangString zakoFinishRun ${LANG_TRADCHINESE} "現在開啟${PRODUCTNAME}"
+LangString zakoUnConfirmText ${LANG_TRADCHINESE} "${PRODUCTNAME}會從這台電腦移除。$\r$\n勾選下方選項會一併刪掉生字本、查詢紀錄、對話、設定與 API key；取消勾選就保留，之後重新安裝可以接著用。"
+LangString zakoUnDoneTitle ${LANG_TRADCHINESE} "解除安裝完成"
+LangString zakoUnDoneSub ${LANG_TRADCHINESE} "${PRODUCTNAME}已經從這台電腦移除。"
+LangString zakoUnAbortTitle ${LANG_TRADCHINESE} "解除安裝沒有完成"
+LangString zakoUnAbortSub ${LANG_TRADCHINESE} "解除安裝中途停止了。"
+LangString zakoUnFinishTitle ${LANG_TRADCHINESE} "已移除${PRODUCTNAME}"
+LangString zakoUnFinishDeleted ${LANG_TRADCHINESE} "你的資料也一併刪除了。$\r$\n$\r$\n謝謝你用${PRODUCTNAME}學日文。"
+LangString zakoUnFinishKept ${LANG_TRADCHINESE} "你的生字本、紀錄與設定都還留著，之後重新安裝就能接著用。$\r$\n$\r$\n謝謝你用${PRODUCTNAME}學日文。"
+LangString zakoDirTitle ${LANG_TRADCHINESE} "選擇安裝位置"
+LangString zakoDirSub ${LANG_TRADCHINESE} "要把${PRODUCTNAME}裝在哪裡？"
+LangString zakoUnConfirmTitle ${LANG_TRADCHINESE} "解除安裝${PRODUCTNAME}"
+LangString zakoUnConfirmSub ${LANG_TRADCHINESE} "從這台電腦移除${PRODUCTNAME}。"
+LangString zakoUnRunTitle ${LANG_TRADCHINESE} "正在解除安裝"
+LangString zakoUnRunSub ${LANG_TRADCHINESE} "正在移除${PRODUCTNAME}，請稍候。"
