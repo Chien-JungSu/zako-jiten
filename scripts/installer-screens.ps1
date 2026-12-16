@@ -60,7 +60,10 @@ public static class ZakoWin {
   public static bool IsChecked(IntPtr h) { return SendMessage(h, 0x00F0, IntPtr.Zero, IntPtr.Zero) == (IntPtr)1; }
   // 勾選框用 SendMessage（要馬上讀到新狀態）；換頁按鈕用 PostMessage，換頁或開 App 時 UI 執行緒忙，SendMessage 會卡住
   public static void Click(IntPtr h) { SendMessage(h, 0x00F5, IntPtr.Zero, IntPtr.Zero); }
-  public static void Press(IntPtr h) { PostMessage(h, 0x00F5, IntPtr.Zero, IntPtr.Zero); }
+  // 換頁：對精靈視窗送 WM_COMMAND（按鈕 ID、BN_CLICKED），不模擬滑鼠，視窗不在前景也有效（CI 實測 BM_CLICK 按「完成」沒反應）
+  [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr h);
+  public static void Press(IntPtr h) { PostMessage(GetParent(h), 0x0111, (IntPtr)GetDlgCtrlID(h), h); }
   // 出錯時截整個螢幕，看是不是跳出了其他視窗
   public static void Screen(string path) {
     var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
