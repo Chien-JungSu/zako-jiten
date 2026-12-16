@@ -592,7 +592,7 @@ fn group(ms: Vec<M>) -> Vec<Tok> {
                         true
                     } else if last.is("助詞") && matches!(last.t.as_str(), "じゃ" | "では") && n.is("助動詞") && nb == "ない" {
                         true
-                    } else if last.is("動詞") && last.cform.starts_with("連用") && n.is("動詞") && (n.f1 == "非自立" || (last.cform == "連用形" && (COMPOUND_V.contains(&nb) || is_compound(&parts, nb)))) {
+                    } else if last.is("動詞") && last.cform.starts_with("連用") && n.is("動詞") && (n.f1 == "非自立" || matches!(nb, "ちゃう" | "ちまう" | "じゃう") || (last.cform == "連用形" && (COMPOUND_V.contains(&nb) || is_compound(&parts, nb)))) {
                         if AUX_DIRECT.contains(&nb) {
                             forms.push(te_aux_form(nb));
                         } else if lemma.is_some() && parts.iter().all(|m| m.is("動詞")) {
@@ -892,6 +892,9 @@ mod tests {
             // 1. 活用形＋助動詞／て／ば 合成一個顯示詞
             ("聞こえた", "聞こえた(きこえた)"),
             ("寒かった", "寒かった(さむかった)"),
+            // IPADIC 有時把ちゃう標成自立動詞，照樣接在連用形後面
+            ("僕はどうなっちゃうんだろう", "僕(ぼく)|は|どう|なっちゃう|ん|だろう"),
+            ("食べちゃった", "食べちゃった(たべちゃった)"),
             ("寒くない", "寒くない(さむくない)"),
             ("食べさせられた", "食べさせられた(たべさせられた)"),
             ("行ってしまった", "行ってしまった(いってしまった)"),
