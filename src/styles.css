@@ -22,6 +22,9 @@
   --radius: 20px;
   /* 自訂標題列高度（TitleBar） */
   --tb-h: 40px;
+  /* 內容區上內距、首頁輸入框高度：側欄的 LOGO＋名稱照這兩個值和輸入框對齊 */
+  --content-pt: 28px;
+  --search-h: 61px;
   --jp: "Yu Mincho", "YuMincho", "Hiragino Mincho ProN", "Noto Serif JP", "Noto Serif CJK JP", serif;
   font-family: "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", "Yu Gothic UI", "Noto Sans CJK TC", system-ui, sans-serif;
   color: var(--text);
@@ -96,7 +99,12 @@ input:focus, textarea:focus { border-color: var(--accent); }
   padding: 0 12px 18px; display: flex; flex-direction: column; gap: 4px;
 }
 /* 側欄頂端的 LOGO＋名稱和標題列同一列（高度 --tb-h），也是拖曳區 */
-.brand { font-weight: 700; font-size: 16px; padding: 0 12px; height: var(--tb-h); margin: 4px 0 12px; user-select: none; }
+/* 側欄頂端的 LOGO＋名稱和首頁輸入框（.search）同高同中線（使用者 2026-12-16 要求）：
+   上方空白＝標題列＋.content 上內距，高度＝輸入框高度；整塊（含上方空白）都是拖曳區 */
+.brand {
+  font-weight: 700; font-size: 16px; user-select: none; box-sizing: content-box;
+  padding: calc(var(--tb-h) + var(--content-pt)) 12px 0; height: var(--search-h); margin: 0 -12px 12px; padding-left: 24px;
+}
 .nav-btn {
   display: flex; align-items: center; gap: 10px; border: 0; background: none;
   border-radius: 12px; padding: 10px 12px; text-align: left; color: var(--muted);
@@ -124,7 +132,7 @@ input:focus, textarea:focus { border-color: var(--accent); }
 .tb-btn.close:hover { background: #c42b1c; color: #fff; }
 .tb-btn.close:active { background: #b22a1d; color: #fff; }
 .tb-btn svg { display: block; }
-.content { flex: 1; min-height: 0; overflow-y: auto; padding: 28px clamp(16px, 4vw, 48px) 40px; }
+.content { flex: 1; min-height: 0; overflow-y: auto; padding: var(--content-pt) clamp(16px, 4vw, 48px) 40px; }
 .content > div, .settings, .library, .assistant-page { max-width: 860px; margin: 0 auto; }
 
 @media (max-width: 640px) {
@@ -141,7 +149,7 @@ input:focus, textarea:focus { border-color: var(--accent); }
 /* 搜尋 */
 .search {
   display: flex; gap: 8px; align-items: center; margin-bottom: 18px;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 6px 6px 6px 14px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 6px 6px 6px 14px; min-height: var(--search-h);
 }
 .search-box { flex: 1; min-width: 0; position: relative; display: flex; align-items: center; }
 .search-icon { color: var(--muted); display: inline-flex; }
