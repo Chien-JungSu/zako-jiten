@@ -13,7 +13,9 @@ param(
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force $Out | Out-Null
 
-Add-Type -ReferencedAssemblies System.Drawing @"
+# PowerShell 7（.NET）的 Bitmap 在 System.Drawing.Common、Rectangle 在 System.Drawing.Primitives；Windows PowerShell 5.1 是 System.Drawing
+$refs = if ($PSVersionTable.PSEdition -eq "Core") { @("System.Drawing.Common", "System.Drawing.Primitives") } else { @("System.Drawing") }
+Add-Type -ReferencedAssemblies $refs @"
 using System;
 using System.Text;
 using System.Drawing;
