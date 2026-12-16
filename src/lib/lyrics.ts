@@ -485,11 +485,39 @@ export function resolveLines(c: LyricsCore, p: ParsedLyrics): { lines: Map<numbe
   return { lines, aligns };
 }
 
+/** 檢查過錯位譯文的標記（重翻過一次仍一樣就接受，不再每次打開都重翻） */
+const DUP_CHECKED = "<!--dupchecked-->";
+
+/**
+ * 相鄰兩行原文不同、譯文卻一樣（使用者 2026-12-16 反映：「あたりまえにある奇跡を／決して忘れはしないように」
+ * 兩行都翻成「為了絕不忘記」）：日文和中文語序相反時，AI 把下一行的意思搬到上一行。回傳要重翻的行（以第一次出現的行號）。
+ */
+export function misplacedLines(c: LyricsCore, text: string): number[] {
+  const { lines } = resolveLines(c, parseLyrics(text, true));
+  const canon = canonIndex(c);
+  const norm = (s: string) => s.replace(/[\s\p{P}\p{S}]/gu, "");
+  const rows = lineIndexes(c);
+  const out = new Set<number>();
+  for (let k = 0; k + 1 < rows.length; k++) {
+    const a = rows[k];
+    const b = rows[k + 1];
+    if (canon[a] === canon[b] || isInterjectionLine(c.lines[a]) || isInterjectionLine(c.lines[b])) continue;
+    const za = norm(String(lines.get(a)?.zh ?? ""));
+    if (za && za === norm(String(lines.get(b)?.zh ?? ""))) {
+      out.add(canon[a]);
+      out.add(canon[b]);
+    }
+  }
+  return [...out].sort((x, y) => x - y);
+}
+
 /** 逐行翻譯完成（不含整理；整理在背景另外生成，不擋歌詞卡）。 */
 export function isLyricsComplete(e: Entry): boolean {
   if (!e.detail || e.detail.includes("<!--partial-->")) return false;
   const c = e.core as LyricsCore;
-  return untranslated(c, e.detail).length === 0;
+  if (untranslated(c, e.detail).length) return false;
+  // 舊條目有錯位的譯文：打開時重翻那幾行一次
+  return e.detail.includes(DUP_CHECKED) || misplacedLines(c, e.detail).length === 0;
 }
 
 /** 還沒有譯文的行（譯文空白也算沒翻）：只看完整的行，串流中寫到一半的不算。 */
@@ -642,6 +670,8 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
   };
   const canon = canonIndex(c);
   const unique = lineIndexes(c).filter((i) => canon[i] === i);
+  /** 這一輪因為譯文錯位而重翻的行 */
+  let redo = new Set<number>();
   /** 一批要翻的行＋前後各 2 行上下文（標 * 的是要翻的） */
   const batchText = (batch: number[]) => {
     const want = new Set(batch);
@@ -654,7 +684,9 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
       rows.push(`${want.has(i) ? "*" : " "}${i}: ${c.lines[i]}`);
       last = i;
     }
-    return `${head}\n\n${rows.join("\n")}\n\n這次只翻標 * 的第 ${batch.join("、")} 行，依行號順序輸出 ${batch.length} 行 JSON。`;
+    const again = batch.filter((i) => redo.has(i));
+    const note = again.length ? `\n第 ${again.join("、")} 行上次的譯文和相鄰的行一模一樣（把別行的意思搬過來了），這次每行只翻它自己那行的內容，不要和其他行重複。` : "";
+    return `${head}\n\n${rows.join("\n")}\n\n這次只翻標 * 的第 ${batch.join("、")} 行，依行號順序輸出 ${batch.length} 行 JSON。${note}`;
   };
   // 整行只有英文狀聲詞的行不送翻譯，譯文就是原文
   {
@@ -669,7 +701,8 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
     // 逐行翻譯；AI 漏掉的行再補一輪。第一批是歌詞開頭，最先排程
     for (let round = 0; round < 2; round++) {
       const done = parseLyrics(base, true).lines;
-      const todo = unique.filter((i) => !String(done.get(i)?.zh ?? "").trim());
+      redo = new Set(misplacedLines(c, base));
+      const todo = unique.filter((i) => !String(done.get(i)?.zh ?? "").trim() || redo.has(i));
       if (!todo.length) break;
       const jobs: (() => Promise<void>)[] = [];
       for (let k = 0; k < todo.length; k += BATCH) {
@@ -691,6 +724,8 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
   }
   await saving;
   drain();
+  // 錯位的行最多重翻兩輪；仍一樣就接受（標記起來，打開時不再重翻）
+  base = base.replace(DUP_CHECKED, "").replace(/\n*$/, "\n") + DUP_CHECKED;
   await api.saveDetail(entry.id, base);
   // 從頭翻完整首的時間（中斷後接續的不算，避免拉低平均）；整理另記 lyrics_notes
   if (!partial.trim()) recordTiming("lyrics_all", performance.now() - t0);
