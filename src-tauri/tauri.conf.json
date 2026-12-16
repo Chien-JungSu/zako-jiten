@@ -41,6 +41,7 @@
       "licenses/IPADIC.txt": "licenses/IPADIC.txt"
     },
     "publisher": "Su",
+    "copyright": "© 2026 Su",
     "shortDescription": "ZAKO辞典",
     "windows": {
       "webviewInstallMode": {
@@ -52,7 +53,17 @@
           "English"
         ],
         "installMode": "currentUser",
-        "template": "nsis/installer.nsi"
+        "template": "nsis/installer.nsi",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "nsis/images/header-100.bmp",
+        "uninstallerHeaderImage": "nsis/images/header-100.bmp",
+        "sidebarImage": "nsis/images/sidebar-100.bmp",
+        "installerHooks": "nsis/hooks.nsh",
+        "customLanguageFiles": {
+          "TradChinese": "nsis/lang/TradChinese.nsh",
+          "English": "nsis/lang/English.nsh"
+        }
       }
     }
   },
