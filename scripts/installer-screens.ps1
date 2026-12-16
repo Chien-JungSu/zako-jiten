@@ -17,7 +17,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 # （System.Drawing.Common、Primitives、System.Private.Windows.GdiPlus…），CI 實測編不過。
 # 檔案存成 UTF-8 BOM，5.1 才不會把中文當成 ANSI。
 if ($PSVersionTable.PSEdition -eq "Core") { throw "請用 Windows PowerShell 5.1 執行（powershell -File …），不要用 pwsh" }
-Add-Type -ReferencedAssemblies System.Drawing @"
+Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms @"
 using System;
 using System.Text;
 using System.Drawing;
@@ -33,6 +33,7 @@ public static class ZakoWin {
   [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
   [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, int m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
   [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
@@ -57,7 +58,17 @@ public static class ZakoWin {
     return found;
   }
   public static bool IsChecked(IntPtr h) { return SendMessage(h, 0x00F0, IntPtr.Zero, IntPtr.Zero) == (IntPtr)1; }
+  // 勾選框用 SendMessage（要馬上讀到新狀態）；換頁按鈕用 PostMessage，換頁或開 App 時 UI 執行緒忙，SendMessage 會卡住
   public static void Click(IntPtr h) { SendMessage(h, 0x00F5, IntPtr.Zero, IntPtr.Zero); }
+  public static void Press(IntPtr h) { PostMessage(h, 0x00F5, IntPtr.Zero, IntPtr.Zero); }
+  // 出錯時截整個螢幕，看是不是跳出了其他視窗
+  public static void Screen(string path) {
+    var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+    using (var bmp = new Bitmap(b.Width, b.Height)) {
+      using (var g = Graphics.FromImage(bmp)) { g.CopyFromScreen(b.Location, Point.Empty, b.Size); }
+      bmp.Save(path, ImageFormat.Png);
+    }
+  }
   public static void Shot(IntPtr h, string path) {
     RECT r; GetWindowRect(h, out r);
     using (var bmp = new Bitmap(r.R - r.L, r.B - r.T)) {
@@ -72,6 +83,7 @@ public static class ZakoWin {
 
 function Wait-Until([scriptblock] $Cond, [string] $What, [int] $Seconds = 60) {
   for ($i = 0; $i -lt $Seconds * 4; $i++) { $v = & $Cond; if ($v) { return $v }; Start-Sleep -Milliseconds 250 }
+  try { [ZakoWin]::Screen((Join-Path $Out "error-screen.png")) } catch {}
   throw "等不到：$What"
 }
 function Shot([IntPtr] $h, [string] $name) {
@@ -82,7 +94,8 @@ function Shot([IntPtr] $h, [string] $name) {
 function Next([IntPtr] $h) {
   $btn = [ZakoWin]::GetDlgItem($h, 1)
   Wait-Until { [ZakoWin]::IsWindowEnabled($btn) } "下一步按鈕可以按" | Out-Null
-  [ZakoWin]::Click($btn)
+  [ZakoWin]::Press($btn)
+  Start-Sleep -Milliseconds 400
 }
 
 # ---- 全新安裝 ----
