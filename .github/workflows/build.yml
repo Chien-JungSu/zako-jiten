@@ -245,7 +245,7 @@ jobs:
       # 安裝程式外觀（nsis/hooks.nsh）的實機截圖，並走一遍「解除安裝時保留資料」（見 RELEASING.md「安裝程式外觀」）
       - name: 安裝與解除安裝視窗截圖（保留資料）
         continue-on-error: true
-        shell: pwsh
+        shell: powershell # 5.1，見腳本開頭
         run: |
           $id = if ("${{ github.event.repository.private }}" -eq "true") { "tw.su.jpsmartdict" } else { "tw.su.zakojiten" }
           $setup = Get-ChildItem pkg/*-setup.exe | Select-Object -First 1
