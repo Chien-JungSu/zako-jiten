@@ -379,7 +379,7 @@ function loadPdfOpts(): PdfOpts {
  */
 type PrintData = { core: LyricsCore; lines: Map<number, LyricsLine>; local: LocalTok[][] | null; sections: Sections; terms: Term[] };
 
-function LyricsPrint({ core: c, lines, local, sections, terms, opts, preview }: PrintData & { opts: PdfOpts; preview?: boolean }) {
+function LyricsPrint({ core: c, lines, local, sections, terms, opts, preview, measure }: PrintData & { opts: PdfOpts; preview?: boolean; measure?: boolean }) {
   const titleRuby = c.title_reading ? furigana(c.title, c.title_reading.replace(/\s+/g, "")) : null;
   // 依空行分段；每段內每一行是一組
   const stanzas: number[][] = [[]];
@@ -392,7 +392,7 @@ function LyricsPrint({ core: c, lines, local, sections, terms, opts, preview }: 
   const points = opts.points ? itemsOf(sections, "points") : [];
   const summary = opts.summary ? String(sections.get("summary")?.text ?? "") : "";
   return (
-    <div className={`lyrics-print ${opts.theme}${preview ? " preview" : ""}`} aria-hidden>
+    <div className={`lyrics-print ${opts.theme}${preview ? " preview" : ""}${measure ? " preview measure" : ""}`} aria-hidden>
       <header className="lp-head">
         <h1 className="jp">{titleRuby?.some((p) => p.r) ? <Ruby parts={titleRuby} /> : c.title}</h1>
         <div className="lp-meta">
@@ -478,8 +478,19 @@ function usePdfExport(c: LyricsCore) {
     const cls = ["print-lyrics", ...(opts.theme === "dark" ? ["print-dark"] : [])];
     document.documentElement.classList.add(...cls);
     try {
-      // 等版面與辭典補標的振假名畫好
+      // 等版面與辭典補標的振假名畫好，再算換頁位置（版面在畫面外以 A4 寬排好，見 .lyrics-print.measure）
       await new Promise((r) => setTimeout(r, 600));
+      const root = document.querySelector<HTMLElement>("body > .lyrics-print");
+      if (root) {
+        root.querySelectorAll<HTMLElement>("[data-pb]").forEach((el) => {
+          el.style.breakBefore = "";
+          delete el.dataset.pb;
+        });
+        for (const el of paginate(root).breaks) {
+          el.style.breakBefore = "page";
+          el.dataset.pb = "1";
+        }
+      }
       const path = await invoke<string>("lyrics_pdf_save", { name: c.artist ? `${c.title} - ${c.artist}` : c.title });
       setStatus({ ok: true, text: `已存到 ${path}`, path });
     } catch (e: any) {
@@ -512,7 +523,7 @@ const PAD_Y = 48;
  * 模擬分頁：不可拆開的區塊（每組日文＋中文、每個單字／文法、寓意每段、頁尾）放不下就整塊移到下一頁，
  * 標題（h2、歌名）不和下一塊分開。回傳每頁開始的位置（版面座標），第一頁從 0 開始。
  */
-function paginate(root: HTMLElement): number[] {
+function paginate(root: HTMLElement): { starts: number[]; breaks: HTMLElement[] } {
   const top0 = root.getBoundingClientRect().top;
   const scale = root.getBoundingClientRect().height / root.offsetHeight || 1;
   const pos = (el: Element) => {
@@ -521,21 +532,25 @@ function paginate(root: HTMLElement): number[] {
   };
   const blocks = [...root.querySelectorAll(".lp-head, .lp-pair, .lp-sec h2, .lp-summary p, .lp-item, .lp-foot")]
     .filter((el) => !(el.classList.contains("lp-item") && el.parentElement?.closest(".lp-item")))
-    .map((el) => ({ ...pos(el), keep: el.matches(".lp-head, .lp-sec h2") }));
-  // 實測 Chromium（WebView2 同核心）：每頁上方留白照樣重複，但區塊可以壓進下方留白，放到紙張底才換頁
-  const cap = PAGE_H - PAD_Y;
+    .map((el) => ({ ...pos(el), el: el as HTMLElement, keep: el.matches(".lp-head, .lp-sec h2") }));
+  // 每頁上下都留 0.5in 安全空間（使用者 2026-12-16 要求）。Chromium 自己換頁時區塊會壓進下方留白，
+  // 所以換頁位置由這裡算好、匯出時在那些區塊加 break-before: page，預覽與實際 PDF 一致
+  const cap = PAGE_H - PAD_Y * 2;
   const starts = [0];
+  const breaks: HTMLElement[] = [];
   let s = PAD_Y;
   blocks.forEach((b, k) => {
     if (b.bottom - s > cap && b.top > s) {
       // 標題不和下一塊分開：前一塊是標題就連標題一起換頁
       const prev = blocks[k - 1];
-      const at = prev?.keep && prev.top > s ? prev.top : b.top;
+      const head = prev?.keep && prev.top > s ? prev : b;
+      const at = head.top;
+      breaks.push(head.el);
       starts.push(at - PAD_Y);
       s = at;
     }
   });
-  return starts;
+  return { starts, breaks };
 }
 
 /** 第一頁的即時預覽（縮小的 A4），下方「第 1／n 頁」（使用者 2026-12-16 要求） */
@@ -549,7 +564,7 @@ function PdfPreview({ data, opts, width = 300 }: { data: PrintData; opts: PdfOpt
     let raf = 0;
     const measure = () => {
       cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => setPages(paginate(root)));
+      raf = requestAnimationFrame(() => setPages(paginate(root).starts));
     };
     measure();
     // 辭典補標振假名、字型載入後高度會變
@@ -883,7 +898,7 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
           }}
         />
       )}
-      {pdf.busy && createPortal(<LyricsPrint core={c} lines={lines} local={local ?? null} sections={sections} terms={terms} opts={pdf.busy} />, document.body)}
+      {pdf.busy && createPortal(<LyricsPrint core={c} lines={lines} local={local ?? null} sections={sections} terms={terms} opts={pdf.busy} measure />, document.body)}
       {c.title_zh && (
         <div className="meaning" style={{ fontSize: fitSize(c.title_zh, 26, 18, 8, 30) }}>
           {zh(c.title_zh)}

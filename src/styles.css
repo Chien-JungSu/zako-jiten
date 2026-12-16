@@ -1124,6 +1124,8 @@ b.kun { color: var(--kun); }
   --text: #1d1d1f; --muted: #5b5b66; --furigana: #b0446a; --line: #ddd;
   color: var(--text); background: #fff; font-size: 11.5pt; line-height: 1.5; text-align: left;
 }
+/* 匯出時的列印版面：畫面上放在視窗外量位置（算換頁），列印時照常排 */
+.lyrics-print.measure { position: absolute; left: -10000px; top: 0; min-height: 0; }
 .lyrics-print.preview.dark { --text: #ececf1; --muted: #a9a9b6; --furigana: #f29bb8; --line: #3a3a44; background: #17171c; }
 @media print {
   html.print-lyrics { color-scheme: light !important; }
@@ -1133,7 +1135,7 @@ b.kun { color: var(--kun); }
   html.print-lyrics body > *:not(.lyrics-print) { display: none !important; }
   @page { margin: 0; }
   html.print-lyrics .lyrics-print {
-    display: block;
+    display: block; position: static; width: auto; min-height: 0;
     /* 紙張邊界是 0（暗色要整頁深色），每頁的留白用 padding＋clone 在每一頁重複 */
     padding: 0.5in 0.55in;
     -webkit-box-decoration-break: clone; box-decoration-break: clone;
