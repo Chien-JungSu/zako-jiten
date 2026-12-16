@@ -166,3 +166,12 @@ mod tests {
         assert_eq!(pick("(名)2,0,(副)0", "名詞"), Some(2));
     }
 }
+
+/// 這個寫法在辭典裡的所有讀音（平假名；片假名詞與純假名詞是寫法本身）。給切詞的辭典保護用。
+pub fn readings(word: &str) -> Vec<String> {
+    let (by_word, _) = index();
+    by_word
+        .get(word)
+        .map(|rows| rows.iter().map(|r| hira(if r.reading.is_empty() { word } else { r.reading })).collect())
+        .unwrap_or_default()
+}

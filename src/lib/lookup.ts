@@ -51,6 +51,8 @@ export interface SentenceToken {
   reading: string;
   /** 本機分詞的詞性（中文，例如「助詞」）；AI 分詞沒有 */
   pos?: string;
+  /** 本機分詞的活用說明（寒かった →「過去」），小卡顯示「原形 寒い・過去」 */
+  form?: string;
 }
 
 export interface SentenceCore {

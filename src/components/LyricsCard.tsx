@@ -63,6 +63,18 @@ function useLyricsDetail(entry: Entry) {
   return { ...j, retry: () => retryJob(key) };
 }
 
+/**
+ * 本機詞的讀音，套用 AI 回報的特殊念法（yomi，t 是原文寫法）：整個詞對上就整個換；
+ * 合併過的詞（視えない＝視＋え＋ない）逐個形態素對，對上的換掉、其他照本機讀音。
+ */
+function localReading(k: LocalTok, yomi: Map<string, string>): string {
+  const whole = yomi.get(k.t);
+  if (whole) return whole;
+  if (!k.m?.length || !k.m.some((p) => yomi.has(p.t))) return k.r;
+  const parts = k.m.map((p) => yomi.get(p.t) ?? p.r);
+  return parts.every((r) => r) ? parts.join("") : k.r;
+}
+
 /** 一行的顯示用分詞：舊條目用 AI 切的詞；新條目用本機分詞（特殊念法由 AI 回報的 yomi 校正）。 */
 export function rowTokens(raw: string, line: LyricsLine | undefined, local: LocalTok[] | undefined): { tokens: SentenceToken[]; zh: (string | null)[] | null; ai: boolean } | null {
   if (line?.tokens.length) {
@@ -84,7 +96,7 @@ export function rowTokens(raw: string, line: LyricsLine | undefined, local: Loca
   return {
     // 英文感嘆詞（Oh、Yeah、La la la）不給小卡、不標讀音（使用者 2026-12-15 規格）
     tokens: local.map((k) =>
-      isInterjectionWord(k.t) ? { text: k.t, reading: "", lemma: null, pos: "感嘆詞" } : { text: k.t, reading: yomi.get(k.t) ?? k.r, lemma: k.l, pos: k.p },
+      isInterjectionWord(k.t) ? { text: k.t, reading: "", lemma: null, pos: "感嘆詞" } : { text: k.t, reading: localReading(k, yomi), lemma: k.l, pos: k.p, form: k.f },
     ),
     zh: null,
     ai: false,

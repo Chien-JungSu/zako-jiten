@@ -62,6 +62,16 @@ function MiniWordCard({
       .catch((e) => setErr(String(e.message ?? e)));
   }, [token]);
   const c = entry?.core.kind === "word" ? entry.core : null;
+  // 活用形：標出原形與變化（寒かった → 原形 寒い・過去），小卡本身顯示原形
+  const formLine =
+    token.lemma && token.lemma !== token.text ? (
+      <div className="mini-form small">
+        <span className="jp">{token.text}</span>
+        <span className="muted">原形</span>
+        <span className="jp">{token.lemma}</span>
+        {token.form && <span className="muted">・{token.form}</span>}
+      </div>
+    ) : null;
   // 靠右的單字：小卡往左移，不超出視窗
   const ref = useRef<HTMLDivElement>(null);
   const [shift, setShift] = useState(0);
@@ -86,11 +96,13 @@ function MiniWordCard({
           </div>
           {local.reading && <Pitch reading={local.reading} accent={local.accent} pos={local.pos ?? ""} surface={word} source={local.accent != null ? "dict" : undefined} />}
           {local.pos && <div className="muted small">{local.pos}</div>}
+          {formLine}
         </>
       )}
       {!entry && !err && (local ? <div className="mini-meaning muted small">正在查中文意思<Dots /></div> : <Dots />)}
       {entry && !c && (
         <>
+          {formLine}
           <div className="mini-meaning">{entry.title}</div>
           <button className="btn small" onClick={() => onOpen(entry)}>查看完整解釋</button>
         </>
@@ -103,6 +115,7 @@ function MiniWordCard({
             <SpeakBtn kana={c.reading} accent={c.accent} />
           </div>
           <Pitch reading={c.reading} accent={c.accent} pos={c.pos} surface={c.headword} source={c.accent_src} />
+          {formLine}
           <div className="mini-meaning">{zh(c.meaning)}</div>
           <button className="btn small" onClick={() => entry && onOpen(entry)}>查看完整解釋</button>
         </>

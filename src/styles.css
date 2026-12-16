@@ -353,6 +353,8 @@ b.kun { color: var(--kun); }
 .mini-head { display: flex; align-items: center; gap: 8px; padding-right: 18px; }
 .mini-word { font-size: 24px; font-weight: 700; line-height: 2; }
 .mini-meaning { margin: 2px 0 10px; }
+.mini-form { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; margin: 4px 0 2px; }
+.mini-form .jp { font-size: 14px; }
 
 /* 骨架與打字圓點 */
 .skeleton { height: 16px; border-radius: 8px; margin: 8px 0; background: linear-gradient(90deg, var(--panel-2), var(--line), var(--panel-2)); background-size: 200% 100%; animation: sk 1.3s infinite; }
