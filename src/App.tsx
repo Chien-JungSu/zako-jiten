@@ -7,6 +7,7 @@ import { applyTheme } from "./lib/theme";
 import { useDevBuild } from "./lib/channel";
 import { Onboarding } from "./components/Onboarding";
 import { Splash } from "./components/Splash";
+import { TitleBar } from "./components/TitleBar";
 import { dismissInstalled, ensureEngine, progressText, refreshEngine, useEngine } from "./lib/engine";
 import { Home, LookupRequest } from "./components/Home";
 import { GrammarPage, Library } from "./components/Library";
@@ -221,7 +222,7 @@ export default function App() {
   return (
     <div className="app">
       <nav className="sidebar">
-        <div className="brand"><img src="/zako/logo.png" alt="" /><span className="brand-name">ZAKO辞典{devBuild && <span className="dev-badge" title="開發版：設定與資料和正式版分開">DEV 開發版</span>}</span></div>
+        <div className="brand" data-tauri-drag-region="deep"><img src="/zako/logo.png" alt="" draggable={false} /><span className="brand-name">ZAKO辞典{devBuild && <span className="dev-badge" title="開發版：設定與資料和正式版分開">DEV 開發版</span>}</span></div>
         {nav.map(([id, label, icon]) => (
           <button
             key={id}
@@ -234,6 +235,7 @@ export default function App() {
         ))}
       </nav>
       <div className="main">
+      <TitleBar devBuild={devBuild} />
       <main className="content">
         <div style={{ display: tab === "dict" ? "block" : "none" }}>
           <Home entry={entry} setEntry={setEntry} resetSignal={resetSignal} request={request} />

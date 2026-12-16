@@ -42,7 +42,8 @@ mecab_rs = { version = "0.1.3", default-features = false, features = ["ipadic"] 
 keyring = { version = "3", features = ["windows-native"] }
 # 歌詞匯出 PDF（WebView2 PrintToPdf）；版本要和 tauri／wry 用的一致
 webview2-com = "0.39"
-windows = "0.62"
+# 自訂標題列：DWM 圓角與邊框顏色（frame.rs）
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

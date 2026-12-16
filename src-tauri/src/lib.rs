@@ -2,6 +2,7 @@ mod ai;
 mod accent;
 mod debuglog;
 mod errmsg;
+mod frame;
 mod cleanup;
 mod cli;
 mod engine;
@@ -616,6 +617,23 @@ fn entry_list(state: State<AppState>, favorites: bool, lyrics: Option<bool>, lim
     state.store.lock().unwrap().list(favorites, lyrics.unwrap_or(false), limit).map_err(e)
 }
 
+fn store_theme(state: &AppState) -> Option<String> {
+    let raw = state.store.lock().unwrap().kv_get("settings").ok().flatten();
+    frame::theme_pref(raw.as_deref())
+}
+
+/// 前端第一次畫完後顯示主視窗（啟動時不閃小視窗、白底或錯色標題列）。
+#[tauri::command]
+fn window_show(app: tauri::AppHandle) {
+    frame::show(&app);
+}
+
+/// 外觀切換時同步視窗底色與 DWM 邊框顏色（自訂標題列）。
+#[tauri::command]
+fn window_frame(window: tauri::WebviewWindow, dark: bool) {
+    frame::apply(&window, dark);
+}
+
 #[tauri::command]
 fn kv_get(state: State<AppState>, key: String) -> R<Option<String>> {
     state.store.lock().unwrap().kv_get(&key).map_err(e)
@@ -704,6 +722,17 @@ pub fn run() {
             app.manage(AppState { store: Mutex::new(store), tasks: Mutex::new(HashMap::new()) });
             app.manage(engine::EngineState::default());
             app.manage(updater::Pending::default());
+            // 自訂標題列：視窗先隱藏，照設定的外觀設好底色與外框，等前端畫好第一個畫面（window_show）才顯示
+            if let Some(w) = app.get_webview_window("main") {
+                let pref = store_theme(app.state::<AppState>().inner());
+                let system_dark = matches!(w.theme(), Ok(tauri::Theme::Dark));
+                frame::apply(&w, frame::resolve_dark(pref.as_deref(), system_dark));
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(frame::FALLBACK);
+                    frame::show(&handle);
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -768,6 +797,8 @@ pub fn run() {
             voicevox_uninstall,
             update_check,
             update_install,
+            window_show,
+            window_frame,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

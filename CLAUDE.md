@@ -37,6 +37,7 @@
 - 用途：查單字、查整句、理解網路流行用法與作品名稱、收藏生字、複習最近查過的詞。
 - 介面語言：繁體中文。日文保留原文，讀音以平假名為主。
 - 【桌面版】以 Windows 桌面視窗為主；開啟時視窗最大化（`maximized: true`，不是全螢幕，使用者 2026-12-13 要求；還原後是 1100×760）；視窗縮窄（≤640px）時改成底部導覽，版面不能水平溢出。
+- 自訂標題列（使用者 2026-12-16 要求，`components/TitleBar.tsx`、後端 `frame.rs`）：`decorations: false` 拿掉系統標題列，內容區最上方一條 `--tb-h`（40px）高、和內容區同底色（`--bg`）的標題列；側欄頂端的 LOGO＋名稱（含 DEV 膠囊）和它同一列、也是拖曳區，名稱只出現一次；窄視窗（側欄在底部）時標題列左側才顯示小 LOGO＋名稱、下方加分隔線。右側最小化／最大化（還原）／關閉三顆 46px 寬細線條圖示鈕，關閉 hover 紅底白字，最大化圖示依 `isMaximized`＋`onResized` 切換。拖曳用 `data-tauri-drag-region`（Tauri 內建 drag.js，雙擊切換最大化，走 Windows 原生拖曳所以最大化時往下拉會還原、可貼齊），按鈕不在拖曳區；capability 只加 `allow-minimize`／`allow-toggle-maximize`／`allow-close`／`allow-start-dragging`。標題列 z-index 在啟動畫面之上；彈窗遮罩（`.modal-back`、`.notice-backdrop`）從標題列下方開始，標題列永遠可拖、可關。保留 Tauri 預設 `shadow: true`（無邊框視窗仍有 DWM 陰影、四邊縮放、Windows 11 圓角），`frame.rs` 只用 DWM 屬性：明確要求圓角、邊框顏色跟深淺色（外觀切換時前端 `window_frame` 同步，也同步視窗底色）；不用 Mica／Acrylic／透明視窗。取捨：失去最大化鈕 hover 的 Snap Layouts 飛出選單（Win+Z、Win+方向鍵、拖到邊緣貼齊仍可用）。啟動不閃：視窗 `visible: false`（仍是 `maximized: true`），後端 setup 依 SQLite 設定的外觀先設底色與外框，前端第一次畫完（`main.tsx` 兩次 rAF）呼叫 `window_show` 才顯示並取得焦點，前端出錯時後端 4 秒後照樣顯示。`tauri.dev.conf.json` 的視窗設定要同步改。
 - 設計原則：直觀、簡約、層次分明。不要把簡單按鈕做成複雜卡片；不要用寫死範例冒充個人化推薦；不要為了好看犧牲可讀性。
 
 ## 2. 資訊架構
