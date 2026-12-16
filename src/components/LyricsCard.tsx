@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useMemo, useState } from "react";
+import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -377,7 +377,9 @@ function loadPdfOpts(): PdfOpts {
  * 每組「日文＋中文」是一個不可拆開的區塊（break-inside: avoid），避免日文和翻譯被切到不同頁。
  * 選項：深淺色、振假名與羅馬拼音（只影響歌詞行）、中文翻譯、各段整理；沒勾的段落整段不印。
  */
-function LyricsPrint({ core: c, lines, local, sections, terms, opts }: { core: LyricsCore; lines: Map<number, LyricsLine>; local: LocalTok[][] | null; sections: Sections; terms: Term[]; opts: PdfOpts }) {
+type PrintData = { core: LyricsCore; lines: Map<number, LyricsLine>; local: LocalTok[][] | null; sections: Sections; terms: Term[] };
+
+function LyricsPrint({ core: c, lines, local, sections, terms, opts, preview }: PrintData & { opts: PdfOpts; preview?: boolean }) {
   const titleRuby = c.title_reading ? furigana(c.title, c.title_reading.replace(/\s+/g, "")) : null;
   // 依空行分段；每段內每一行是一組
   const stanzas: number[][] = [[]];
@@ -390,7 +392,7 @@ function LyricsPrint({ core: c, lines, local, sections, terms, opts }: { core: L
   const points = opts.points ? itemsOf(sections, "points") : [];
   const summary = opts.summary ? String(sections.get("summary")?.text ?? "") : "";
   return (
-    <div className={`lyrics-print ${opts.theme}`} aria-hidden>
+    <div className={`lyrics-print ${opts.theme}${preview ? " preview" : ""}`} aria-hidden>
       <header className="lp-head">
         <h1 className="jp">{titleRuby?.some((p) => p.r) ? <Ruby parts={titleRuby} /> : c.title}</h1>
         <div className="lp-meta">
@@ -501,6 +503,79 @@ function Pick({ on, label, sub, onClick }: { on: boolean; label: string; sub?: s
   );
 }
 
+/** A4 在 96 dpi 的大小（WebView2 PrintToPdf 以 CSS px＝1/96 吋輸出）與每頁上下留白 0.5in */
+const PAGE_W = 793.7;
+const PAGE_H = 1122.5;
+const PAD_Y = 48;
+
+/**
+ * 模擬分頁：不可拆開的區塊（每組日文＋中文、每個單字／文法、寓意每段、頁尾）放不下就整塊移到下一頁，
+ * 標題（h2、歌名）不和下一塊分開。回傳每頁開始的位置（版面座標），第一頁從 0 開始。
+ */
+function paginate(root: HTMLElement): number[] {
+  const top0 = root.getBoundingClientRect().top;
+  const scale = root.getBoundingClientRect().height / root.offsetHeight || 1;
+  const pos = (el: Element) => {
+    const r = el.getBoundingClientRect();
+    return { top: (r.top - top0) / scale, bottom: (r.bottom - top0) / scale };
+  };
+  const blocks = [...root.querySelectorAll(".lp-head, .lp-pair, .lp-sec h2, .lp-summary p, .lp-item, .lp-foot")]
+    .filter((el) => !(el.classList.contains("lp-item") && el.parentElement?.closest(".lp-item")))
+    .map((el) => ({ ...pos(el), keep: el.matches(".lp-head, .lp-sec h2") }));
+  // 實測 Chromium（WebView2 同核心）：每頁上方留白照樣重複，但區塊可以壓進下方留白，放到紙張底才換頁
+  const cap = PAGE_H - PAD_Y;
+  const starts = [0];
+  let s = PAD_Y;
+  blocks.forEach((b, k) => {
+    if (b.bottom - s > cap && b.top > s) {
+      // 標題不和下一塊分開：前一塊是標題就連標題一起換頁
+      const prev = blocks[k - 1];
+      const at = prev?.keep && prev.top > s ? prev.top : b.top;
+      starts.push(at - PAD_Y);
+      s = at;
+    }
+  });
+  return starts;
+}
+
+/** 第一頁的即時預覽（縮小的 A4），下方「第 1／n 頁」（使用者 2026-12-16 要求） */
+function PdfPreview({ data, opts, width = 300 }: { data: PrintData; opts: PdfOpts; width?: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pages, setPages] = useState<number[]>([0]);
+  const scale = width / PAGE_W;
+  useEffect(() => {
+    const root = ref.current?.querySelector<HTMLElement>(".lyrics-print");
+    if (!root) return;
+    let raf = 0;
+    const measure = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => setPages(paginate(root)));
+    };
+    measure();
+    // 辭典補標振假名、字型載入後高度會變
+    const ro = new ResizeObserver(measure);
+    ro.observe(root);
+    return () => {
+      ro.disconnect();
+      cancelAnimationFrame(raf);
+    };
+  }, [opts, data]);
+  // 第一頁結束的位置：之後的內容在第二頁，預覽用紙張底色蓋掉
+  const cut = pages.length > 1 ? pages[1] + PAD_Y : PAGE_H;
+  const paper = opts.theme === "dark" ? "#17171c" : "#fff";
+  return (
+    <div className="pdf-preview">
+      <div className="pdf-paper" style={{ width, height: PAGE_H * scale, background: paper }} aria-label="第一頁預覽">
+        <div className="pdf-scale" ref={ref} style={{ transform: `scale(${scale})` }}>
+          <LyricsPrint {...data} opts={opts} preview />
+        </div>
+        {pages.length > 1 && <div className="pdf-mask" style={{ top: cut * scale, background: paper }} />}
+      </div>
+      <div className="pdf-page-no">第 1 / {pages.length} 頁</div>
+    </div>
+  );
+}
+
 const noteStatusText = (st: NoteState | undefined, has: boolean) =>
   st?.status === "running" ? "生成中…" : st?.status === "error" ? "失敗" : has ? "" : "尚未產生";
 
@@ -508,7 +583,8 @@ const noteStatusText = (st: NoteState | undefined, has: boolean) =>
  * 匯出 PDF 的選項視窗（使用者 2026-12-15 規格）：先選內容與外觀再產生；選擇會記住。
  * 勾選的整理段落還沒好時列出狀態，讓使用者選「等待完成後輸出」或「略過未完成的段落」。
  */
-function PdfDialog({ entryId, sections, notes, onExport, onClose }: { entryId: number; sections: Sections; notes: Map<NoteType, NoteState>; onExport: (o: PdfOpts) => void; onClose: () => void }) {
+function PdfDialog({ entryId, data, notes, onExport, onClose }: { entryId: number; data: PrintData; notes: Map<NoteType, NoteState>; onExport: (o: PdfOpts) => void; onClose: () => void }) {
+  const sections = data.sections;
   const [o, setO] = useState<PdfOpts>(loadPdfOpts);
   const [waiting, setWaiting] = useState(false);
   const set = (k: keyof PdfOpts, v: any) =>
@@ -536,31 +612,36 @@ function PdfDialog({ entryId, sections, notes, onExport, onClose }: { entryId: n
           <h2 id="pdf-title">匯出 PDF</h2>
           <button className="icon-btn" onClick={onClose} title="關閉" aria-label="關閉"><Icon name="x" size={18} /></button>
         </div>
-        <div className="pdf-group">
-          <div className="pdf-label">外觀</div>
-          <div className="seg" role="radiogroup" aria-label="外觀">
-            {(["light", "dark"] as const).map((t) => (
-              <button key={t} role="radio" aria-checked={o.theme === t} className={`seg-btn${o.theme === t ? " on" : ""}`} onClick={() => set("theme", t)}>
-                {t === "light" ? "亮色" : "暗色"}
-              </button>
-            ))}
+        <div className="pdf-body">
+          <div className="pdf-opts">
+            <div className="pdf-group">
+              <div className="pdf-label">外觀</div>
+              <div className="seg" role="radiogroup" aria-label="外觀">
+                {(["light", "dark"] as const).map((t) => (
+                  <button key={t} role="radio" aria-checked={o.theme === t} className={`seg-btn${o.theme === t ? " on" : ""}`} onClick={() => set("theme", t)}>
+                    {t === "light" ? "亮色" : "暗色"}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="pdf-group">
+              <div className="pdf-label">歌詞</div>
+              <div className="pick-list">
+                <Pick on={o.furigana} label="振假名" onClick={() => set("furigana", !o.furigana)} />
+                <Pick on={o.romaji} label="羅馬拼音" onClick={() => set("romaji", !o.romaji)} />
+                <Pick on={o.zh} label="中文翻譯" onClick={() => set("zh", !o.zh)} />
+              </div>
+            </div>
+            <div className="pdf-group">
+              <div className="pdf-label">整理</div>
+              <div className="pick-list">
+                {NOTE_TYPES.map((t) => (
+                  <Pick key={t} on={o[t]} label={t === "grammar" ? "重點文法" : NOTE_LABELS[t]} sub={noteStatusText(notes.get(t), sections.has(t))} onClick={() => set(t, !o[t])} />
+                ))}
+              </div>
+            </div>
           </div>
-        </div>
-        <div className="pdf-group">
-          <div className="pdf-label">歌詞</div>
-          <div className="pick-list">
-            <Pick on={o.furigana} label="振假名" onClick={() => set("furigana", !o.furigana)} />
-            <Pick on={o.romaji} label="羅馬拼音" onClick={() => set("romaji", !o.romaji)} />
-            <Pick on={o.zh} label="中文翻譯" onClick={() => set("zh", !o.zh)} />
-          </div>
-        </div>
-        <div className="pdf-group">
-          <div className="pdf-label">整理</div>
-          <div className="pick-list">
-            {NOTE_TYPES.map((t) => (
-              <Pick key={t} on={o[t]} label={t === "grammar" ? "重點文法" : NOTE_LABELS[t]} sub={noteStatusText(notes.get(t), sections.has(t))} onClick={() => set(t, !o[t])} />
-            ))}
-          </div>
+          <PdfPreview data={data} opts={o} />
         </div>
         {unfinished.length > 0 && (
           <div className="pdf-pending" role="status">
@@ -793,7 +874,7 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
       {pdfDlg && (
         <PdfDialog
           entryId={entry.id}
-          sections={sections}
+          data={{ core: c, lines, local: local ?? null, sections, terms }}
           notes={notes}
           onClose={() => setPdfDlg(false)}
           onExport={(o) => {
