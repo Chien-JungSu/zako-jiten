@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useState } from "react";
-import { api, Entry } from "../lib/api";
+import { api, Entry, TRUNCATED_MSG } from "../lib/api";
 import { annotate, fallbackRuby, furigana, romaji, Term } from "../lib/furigana";
 import { Core, SentenceCore, Section } from "../lib/lookup";
 import { TokenLine } from "./TokenLine";
@@ -54,19 +54,50 @@ export function SpeakBtn({
   );
 }
 
+/**
+ * AI 生成中斷的提示（使用者 2026-12-16 要求更明顯）：紅色警示框、標題寫清楚還有多少沒完成，
+ * 放在內容停下來的地方（第一個沒產生的段落前），不是卡片最底下。
+ */
+export function GenFailure({ error, retry, missing }: { error: string; retry: () => void; missing?: string }) {
+  const cut = error === TRUNCATED_MSG;
+  return (
+    <div className="gen-fail" role="alert">
+      <Icon name="alert" size={22} />
+      <div className="gen-fail-body">
+        <div className="gen-fail-title">{cut ? "內容達到輸出上限，被截斷了" : "生成中斷，內容還沒完成"}{missing ? `：${missing}` : ""}</div>
+        <div className="gen-fail-msg">
+          {cut ? "已產生的內容都保留著。可以接著寫下去，或到「設定 › AI 用量」調高上限。" : `${error}\n已產生的內容都保留著，重試只補還沒完成的部分。`}
+        </div>
+      </div>
+      <button className="btn primary" onClick={retry}>
+        <Icon name="refresh" size={16} /> {cut ? "繼續生成" : "從中斷處重試"}
+      </button>
+    </div>
+  );
+}
+
+/** 因為生成中斷而沒有產生的段落：不再顯示「載入中」的骨架，免得看起來像還在跑。 */
+export function Missing({ text = "這段還沒產生（生成中斷）" }: { text?: string }) {
+  return (
+    <div className="gen-missing">
+      <Icon name="alert" size={15} /> {text}
+    </div>
+  );
+}
+
 export function Block({
   label,
   state,
   children,
 }: {
   label?: string;
-  state: "pending" | "streaming" | "done";
+  state: "pending" | "streaming" | "done" | "failed";
   children?: ReactNode;
 }) {
   return (
     <section className={`d-block ${state}`}>
       {label && <div className="d-label">{label}</div>}
-      {state === "pending" ? <div className="skeleton" /> : children}
+      {state === "pending" ? <div className="skeleton" /> : state === "failed" ? <Missing /> : children}
       {state === "streaming" && <Dots />}
     </section>
   );
@@ -169,6 +200,8 @@ interface DetailProps {
   source: Entry<Core>;
   /** 開啟句型卡（文法重點、相近句型） */
   onGrammar: (pattern: string) => void;
+  /** 生成中斷時的提示（GenFailure），放在第一個沒產生的段落前 */
+  failure?: ReactNode;
   /** 打開右下角的問ZAKO先生；prefill 是要先填進輸入框的詢問範例 */
   onAsk?: (prefill?: string) => void;
 }
@@ -203,11 +236,11 @@ function itemsOf(p: DetailProps, type: string): any[] {
   return arr(s?.items);
 }
 
-function stateOf(p: DetailProps, type: string): "pending" | "streaming" | "done" | "hidden" {
+function stateOf(p: DetailProps, type: string): "pending" | "streaming" | "done" | "failed" | "hidden" {
   const s = p.sections.get(type);
   if (!s) {
-    // 尚未開始的段落：串流中顯示骨架，停止後（失敗）也保留骨架提示
-    return "pending";
+    // 尚未開始的段落：串流中顯示骨架；生成中斷後標「還沒產生」
+    return p.failure ? "failed" : "pending";
   }
   if (p.streaming && p.current === type) return "streaming";
   const text = type === "explanation" ? dropRepeated(clean(s.text), p.avoid) : clean(s.text);
@@ -373,7 +406,16 @@ export function WordDetail(p: DetailProps) {
         return null;
     }
   };
-  return <div className="detail">{p.order.map(render)}</div>;
+  return <div className="detail">{withFailure(p, render)}</div>;
+}
+
+/** 依序排出各段；生成中斷時把提示放在第一個沒產生的段落前（都產生了就放最後）。 */
+function withFailure(p: DetailProps, render: (type: string) => ReactNode): ReactNode[] {
+  const out = p.order.map(render);
+  if (!p.failure) return out;
+  const at = p.order.findIndex((t) => !p.sections.has(t));
+  out.splice(at < 0 ? out.length : at, 0, <div key="__failure">{p.failure}</div>);
+  return out;
 }
 
 /** 「N5」這類 JLPT 簡稱；沒有就空字串。 */
@@ -481,5 +523,5 @@ export function SentenceDetail(p: DetailProps) {
         return null;
     }
   };
-  return <div className="detail">{p.order.map(render)}</div>;
+  return <div className="detail">{withFailure(p, render)}</div>;
 }

@@ -485,8 +485,13 @@ export function resolveLines(c: LyricsCore, p: ParsedLyrics): { lines: Map<numbe
 export function isLyricsComplete(e: Entry): boolean {
   if (!e.detail || e.detail.includes("<!--partial-->")) return false;
   const c = e.core as LyricsCore;
-  const { lines } = resolveLines(c, parseLyrics(e.detail, true));
-  return lineIndexes(c).every((i) => lines.has(i));
+  return untranslated(c, e.detail).length === 0;
+}
+
+/** 還沒有譯文的行（譯文空白也算沒翻）：只看完整的行，串流中寫到一半的不算。 */
+export function untranslated(c: LyricsCore, text: string): number[] {
+  const { lines } = resolveLines(c, parseLyrics(text, true));
+  return lineIndexes(c).filter((i) => !String(lines.get(i)?.zh ?? "").trim());
 }
 
 /** 每批行數：只翻中文以後輸出變小，一批 16 行。 */
@@ -660,7 +665,7 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
     // 逐行翻譯；AI 漏掉的行再補一輪。第一批是歌詞開頭，最先排程
     for (let round = 0; round < 2; round++) {
       const done = parseLyrics(base, true).lines;
-      const todo = unique.filter((i) => !done.has(i));
+      const todo = unique.filter((i) => !String(done.get(i)?.zh ?? "").trim());
       if (!todo.length) break;
       const jobs: (() => Promise<void>)[] = [];
       for (let k = 0; k < todo.length; k += BATCH) {
@@ -671,6 +676,9 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
       }
       await pool(jobs);
     }
+    // 補了一輪仍有行沒翻（AI 漏掉、譯文空白）：當成中斷，不能存成「已完成」讓進度條跳過這些行
+    const left = untranslated(c, base);
+    if (left.length) throw new Error(`有 ${left.length} 行 AI 一直沒有翻出來（第 ${left.slice(0, 5).map((i) => i + 1).join("、")}${left.length > 5 ? "…" : ""} 行）。`);
   } catch (e) {
     await saving;
     drain();
@@ -687,10 +695,9 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
 
 /** 目前的翻譯進度（給畫面上的進度條）：重複的行算翻好了。 */
 export function lyricsProgress(c: LyricsCore, text: string): LyricsProgress {
-  const p = parseLyrics(text);
-  const { lines } = resolveLines(c, p);
+  // 只算譯文完整、不是空白的行：寫到一半或出錯沒翻的行不算已翻
   const total = lineIndexes(c).length;
-  return { done: lineIndexes(c).filter((i) => lines.has(i)).length, total };
+  return { done: total - untranslated(c, text).length, total };
 }
 
 /**

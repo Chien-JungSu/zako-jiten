@@ -2,7 +2,7 @@ import { ReactNode, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, TRUNCATED_MSG, Entry } from "../lib/api";
+import { api, Entry } from "../lib/api";
 import { Core, lookupCore, SentenceToken } from "../lib/lookup";
 import {
   alignLine,
@@ -28,7 +28,7 @@ import { furigana, Term } from "../lib/furigana";
 import { lineRomaji } from "../lib/lineRomaji";
 export { lineRomaji };
 import { lyricsVersion, NOTE_LABELS, NOTE_TYPES, NoteState, NoteType, refreshNotes, retryNote, sameVersion, startNotes, useLyricsNotes } from "../lib/lyricsNotes";
-import { clean, jlptOf, Prose, Paragraphs, SpeakBtn, zh, Ja, wordOf } from "./Detail";
+import { clean, jlptOf, Prose, Paragraphs, SpeakBtn, zh, Ja, wordOf, GenFailure, Missing } from "./Detail";
 import { Ruby } from "./Ruby";
 import { TokenLine } from "./TokenLine";
 import { Icon } from "./Icons";
@@ -92,13 +92,24 @@ export function rowTokens(raw: string, line: LyricsLine | undefined, local: Loca
 }
 
 /** 翻譯進度（使用者 2026-12-15 要求即時進度提示）：已翻行數、預估剩餘與經過秒數（從這次生成開始算，離開再回來不歸零）。整理不算在這裡。 */
-function LyricsProgressBar({ core, text, t0 }: { core: LyricsCore; text: string; t0: number }) {
+function LyricsProgressBar({ core, text, t0, failed }: { core: LyricsCore; text: string; t0: number; failed?: boolean }) {
   const p = lyricsProgress(core, text);
   const [, tick] = useState(0);
   useEffect(() => {
+    if (failed) return;
     const t = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(t);
-  }, []);
+  }, [failed]);
+  // 中斷時停在實際翻好的行數（出錯沒翻的行不算），條改成警示色
+  if (failed)
+    return (
+      <div className="ly-progress failed" role="status">
+        <div className="ly-progress-text">
+          <span>翻譯中斷：已翻 {p.done} / {p.total} 行，還有 {p.total - p.done} 行沒翻</span>
+        </div>
+        <div className="ly-progress-bar"><span style={{ width: `${p.total ? Math.round((p.done / p.total) * 100) : 0}%` }} /></div>
+      </div>
+    );
   const sec = Math.max(0, Math.floor((Date.now() - t0) / 1000));
   const pct = Math.round(p.total ? (p.done / p.total) * 100 : 100);
   // 預估剩餘：照目前的翻譯速度推算（至少翻好 3 行、超過 5 秒才估）
@@ -138,6 +149,7 @@ function LyricRow({
   local,
   align,
   pending,
+  failed,
   onOpen,
   onAlign,
 }: {
@@ -146,6 +158,8 @@ function LyricRow({
   local?: LocalTok[];
   align?: LyricsAlign;
   pending: boolean;
+  /** 翻譯中斷、這行還沒有譯文 */
+  failed?: boolean;
   onOpen: (e: Entry<Core>) => void;
   onAlign?: (tokens: SentenceToken[]) => Promise<void>;
 }) {
@@ -201,6 +215,8 @@ function LyricRow({
             </button>
           )}
         </div>
+      ) : failed ? (
+        <Missing text="這行還沒翻譯（翻譯中斷）" />
       ) : pending ? (
         <div className="skeleton ly-skel" />
       ) : (
@@ -567,7 +583,7 @@ function PdfDialog({ entryId, sections, notes, onExport, onClose }: { entryId: n
 }
 
 /** 整理的一段：生成中、失敗（可單獨重試）、完成。逐行翻譯還沒完成時是骨架。 */
-function NoteBlock({ type, st, has, ready, onRetry, children }: { type: NoteType; st?: NoteState; has: boolean; ready: boolean; onRetry: () => void; children?: ReactNode }) {
+function NoteBlock({ type, st, has, ready, blocked, onRetry, children }: { type: NoteType; st?: NoteState; has: boolean; ready: boolean; blocked?: boolean; onRetry: () => void; children?: ReactNode }) {
   const running = st?.status === "running";
   return (
     <section className={`d-block ly-note-block ${running ? "streaming" : has ? "done" : "pending"}`} data-note={type}>
@@ -580,12 +596,15 @@ function NoteBlock({ type, st, has, ready, onRetry, children }: { type: NoteType
         )}
       </div>
       {st?.status === "error" ? (
-        <div className="ly-note-err">
-          <span>這段沒有產生出來：{st.error}</span>
-          <button className="btn small" onClick={onRetry}>重試這段</button>
+        <div className="ly-note-err" role="alert">
+          <Icon name="alert" size={18} />
+          <span><b>這段沒有產生出來</b>{"\n"}{st.error}</span>
+          <button className="btn small primary" onClick={onRetry}><Icon name="refresh" size={14} /> 重試這段</button>
         </div>
       ) : has && !running ? (
         children
+      ) : blocked ? (
+        <Missing text="逐行翻譯中斷，翻完才會整理這段" />
       ) : (
         <div className={`skeleton${ready ? "" : " idle"}`} title={ready ? undefined : "翻譯完成後開始整理"} />
       )}
@@ -712,7 +731,7 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
   const canExport = translated && lines.size > 0;
   const [pdfDlg, setPdfDlg] = useState(false);
   const anyRunning = [...notes.values()].some((s) => s.status === "running");
-  const nb = (t: NoteType) => ({ type: t, st: notes.get(t), has: sections.has(t), ready: translated, onRetry: () => retryNote(entry.id, t) });
+  const nb = (t: NoteType) => ({ type: t, st: notes.get(t), has: sections.has(t), ready: translated, blocked: !d.streaming && !!d.error, onRetry: () => retryNote(entry.id, t) });
   return (
     <article className="card lyrics-card">
       <div className="word-head">
@@ -785,6 +804,12 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
       <section className="d-block">
         <div className="d-label">歌詞與翻譯</div>
         {d.streaming && <LyricsProgressBar core={c} text={d.text} t0={d.t0} />}
+        {!d.streaming && d.error && (
+          <>
+            <LyricsProgressBar core={c} text={d.text} t0={d.t0} failed />
+            <GenFailure error={d.error} retry={d.retry} />
+          </>
+        )}
         <p className="hint">點單字看解釋；按譯文旁的「對照」後，滑鼠停在單字上，中文會標出對應的部分。</p>
         <div className="ly-lines">
           {c.lines.map((l, i) =>
@@ -795,7 +820,8 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
                 line={lines.get(i)}
                 local={local?.[i]}
                 align={alignOf(i)}
-                pending={d.streaming || !!d.error}
+                pending={d.streaming}
+                failed={!d.streaming && !!d.error}
                 onOpen={a.onOpen}
                 onAlign={(t) => doAlign(i, t)}
               />
@@ -842,12 +868,6 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
       <NoteBlock {...nb("grammar")}>
         <GrammarList items={gItems} terms={terms} done={sections.has("grammar") && notes.get("grammar")?.status !== "running"} entry={entry} lines={lines} local={local ?? null} onGrammar={grammar} />
       </NoteBlock>
-      {d.error && (
-        <div className="error-box">
-          <span>{d.error === TRUNCATED_MSG ? "內容達到輸出上限，被截斷了。可以接著寫下去，或到「設定 › AI 用量」調高上限。" : `載入中斷：${d.error}`}</span>
-          <button className="btn" onClick={d.retry}>{d.error === TRUNCATED_MSG ? "繼續生成" : "從中斷處重試"}</button>
-        </div>
-      )}
     </article>
   );
 }

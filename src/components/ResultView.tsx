@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, TRUNCATED_MSG, Entry, Grammar } from "../lib/api";
+import { api, Entry, Grammar } from "../lib/api";
 import {
   Core,
   GrammarCore,
@@ -21,9 +21,9 @@ import { fixJapaneseFields, hasJapaneseFields } from "../lib/langfix";
 import { Ruby } from "./Ruby";
 import { Pitch } from "./Pitch";
 import { Icon } from "./Icons";
-import { clean, Ja, Prose, SentenceDetail, SpeakBtn, WordDetail, zh } from "./Detail";
+import { clean, GenFailure, Ja, Prose, SentenceDetail, SpeakBtn, WordDetail, zh } from "./Detail";
 import { headwordRuby, TokenLine } from "./TokenLine";
-import { ZakoFab } from "./ZakoFab";
+import { LABELS, ZakoFab } from "./ZakoFab";
 import { retryJob, runJob, useJob } from "../lib/jobs";
 import { ShareButton } from "./Share";
 import { LyricsCard } from "./LyricsCard";
@@ -69,6 +69,12 @@ function useDetail(entry: Entry<Core>) {
   return { ...j, text: fixedText ?? j.text, retry: () => retryJob(key) };
 }
 
+/** 生成中斷時還沒產生的段落（例如「還有 3 段沒產生：例句、近義詞、學習小提醒」）。 */
+function missingSections(entry: Entry<Core>, sections: Map<string, unknown>): string | undefined {
+  const miss = sectionsOf(entry.kind, entry.core).filter((t) => !sections.has(t));
+  return miss.length ? `還有 ${miss.length} 段沒產生（${miss.map((t) => LABELS[t] ?? t).join("、")}）` : undefined;
+}
+
 function Detail({ entry, onOpen, onAsk }: { entry: Entry<Core>; onOpen: (e: Entry<Core>) => void; onAsk?: (prefill?: string) => void }) {
   const d = useDetail(entry);
   const { sections, current } = parseDetail(d.text);
@@ -88,16 +94,11 @@ function Detail({ entry, onOpen, onAsk }: { entry: Entry<Core>; onOpen: (e: Entr
     onOpen,
     onAsk,
     source: entry,
+    failure: d.error && !d.streaming ? <GenFailure error={d.error} retry={d.retry} missing={missingSections(entry, sections)} /> : undefined,
   };
   return (
     <>
       {entry.kind === "sentence" ? <SentenceDetail {...props} /> : <WordDetail {...props} />}
-      {d.error && (
-        <div className="error-box">
-          <span>{d.error === TRUNCATED_MSG ? "內容達到輸出上限，被截斷了。可以接著寫下去，或到「設定 › AI 用量」調高上限。" : `載入中斷：${d.error}`}</span>
-          <button className="btn" onClick={d.retry}>{d.error === TRUNCATED_MSG ? "繼續生成" : "從中斷處重試"}</button>
-        </div>
-      )}
     </>
   );
 }

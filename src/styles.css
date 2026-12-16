@@ -10,6 +10,8 @@
   --accent-soft: #fde9e7;
   /* 文字用的強調色：亮色時加深，小字也有 4.5:1 以上的對比 */
   --accent-ink: #c4413a;
+  --danger: #c62828;
+  --danger-soft: #fdecec;
   --ok: #23824e;
   --nav-on: #3d4675;
   --furigana: #c93a56;
@@ -44,6 +46,8 @@
   --accent: #f27a72;
   --accent-soft: #3b2c37;
   --accent-ink: #f27a72;
+  --danger: #ff6b6b;
+  --danger-soft: #3d2229;
   --ok: #3fb374;
   --nav-on: #3d4675;
   --furigana: #ff8a9b;
@@ -69,6 +73,8 @@
     --accent: #f27a72;
     --accent-soft: #3b2c37;
   --accent-ink: #f27a72;
+  --danger: #ff6b6b;
+  --danger-soft: #3d2229;
   --ok: #3fb374;
     --nav-on: #3d4675;
     --furigana: #ff8a9b;
@@ -359,7 +365,15 @@ b.kun { color: var(--kun); }
 @keyframes dot { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
 .loading-card { display: flex; flex-direction: column; gap: 8px; }
 
-.error-box { white-space: pre-line; overflow-wrap: anywhere; display: flex; align-items: center; gap: 12px; justify-content: space-between; border: 1px solid var(--accent); color: var(--accent-ink); border-radius: 12px; padding: 8px 12px; margin: 12px 0; font-size: 14px; }
+.error-box { white-space: pre-line; overflow-wrap: anywhere; display: flex; align-items: center; gap: 12px; justify-content: space-between; border: 1px solid var(--danger); border-left-width: 4px; background: var(--danger-soft); color: var(--danger); border-radius: 12px; padding: 10px 14px; margin: 12px 0; font-size: 14px; font-weight: 600; }
+/* AI 生成中斷（使用者 2026-12-16 要求更明顯）：紅色警示框，放在內容停下來的地方 */
+.gen-fail { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 16px 0; padding: 14px 16px; border: 1px solid var(--danger); border-left-width: 5px; border-radius: 14px; background: var(--danger-soft); color: var(--text); }
+.gen-fail > svg { color: var(--danger); flex: none; }
+.gen-fail-body { flex: 1 1 260px; min-width: 0; }
+.gen-fail-title { color: var(--danger); font-weight: 700; font-size: 16px; line-height: 1.5; }
+.gen-fail-msg { font-size: 14px; line-height: 1.6; color: var(--text-2); white-space: pre-line; overflow-wrap: anywhere; margin-top: 2px; }
+.gen-fail .btn { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+.gen-missing { display: flex; align-items: center; gap: 6px; color: var(--danger); font-size: 14px; padding: 8px 12px; border: 1px dashed var(--danger); border-radius: 10px; }
 .blocked-hint { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text-2); border-radius: 12px; padding: 7px 10px 7px 12px; margin: 10px 0 12px; font-size: 13.5px; line-height: 1.5; }
 .blocked-hint > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .blocked-hint > svg { flex: none; color: var(--accent-ink); }
@@ -1126,8 +1140,10 @@ b.kun { color: var(--kun); }
 .ly-notes-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 18px 0 2px; flex-wrap: wrap; }
 .ly-note-state { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; font-size: 12.5px; font-weight: 400; color: var(--muted); }
 .ly-note-state .spin-dot { width: 12px; height: 12px; }
-.ly-note-err { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-radius: 12px; background: color-mix(in srgb, var(--accent) 8%, transparent); font-size: 14px; line-height: 1.6; }
-.ly-note-err span { flex: 1 1 240px; overflow-wrap: anywhere; }
+.ly-note-err { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--danger); border-left-width: 4px; background: var(--danger-soft); color: var(--text); font-size: 14px; line-height: 1.6; }
+.ly-note-err > svg { color: var(--danger); flex: none; }
+.ly-note-err span { flex: 1 1 240px; overflow-wrap: anywhere; white-space: pre-line; }
+.ly-note-err b { color: var(--danger); }
 .skeleton.idle { animation: none; opacity: .55; }
 .ly-points { margin: 0; padding-left: 1.3em; line-height: 2.1; }
 .ly-points li + li { margin-top: 4px; }
@@ -1147,6 +1163,9 @@ b.kun { color: var(--kun); }
 .ly-progress-text { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; color: var(--text); }
 .ly-progress-bar { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
 .ly-progress-bar span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .4s ease; }
+.ly-progress.failed .ly-progress-text { color: var(--danger); font-weight: 700; }
+.ly-progress.failed .ly-progress-bar { background: var(--danger-soft); outline: 1px solid var(--danger); }
+.ly-progress.failed .ly-progress-bar span { background: var(--danger); }
 .loading-card .elapsed { margin-top: 6px; }
 .msg-truncated { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
 

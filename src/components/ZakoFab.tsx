@@ -8,7 +8,7 @@ import { Icon } from "./Icons";
 import { Zako } from "./Zako";
 import { getSettings } from "../lib/settings";
 
-const LABELS: Record<string, string> = {
+export const LABELS: Record<string, string> = {
   explanation: "說明",
   kanji: "漢字",
   examples: "例句",
