@@ -1,6 +1,6 @@
-# 安裝程式外觀的實機截圖（CI 的「安裝與解除安裝視窗截圖」步驟用，也可以在自己的 Windows 上跑）。
+﻿# 安裝程式外觀的實機截圖（CI 的「安裝與解除安裝視窗截圖」步驟用，也可以在自己的 Windows 上跑）。
 #
-#   pwsh scripts/installer-screens.ps1 -Setup <安裝檔> -Out <截圖資料夾>
+#   powershell -File scripts/installer-screens.ps1 -Setup <安裝檔> -Out <截圖資料夾>
 #
 # 走一遍：全新安裝（歡迎、資料夾、安裝完成、完成頁）→ 確認 App 有啟動 → 解除安裝並「保留資料」
 # （確認頁、取消勾選後、完成頁）→ 確認資料夾還在、程式已刪。用 PrintWindow 截視窗，按鈕用 BM_CLICK，
@@ -13,9 +13,11 @@ param(
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force $Out | Out-Null
 
-# PowerShell 7（.NET）的 Bitmap 在 System.Drawing.Common、Rectangle 在 System.Drawing.Primitives；Windows PowerShell 5.1 是 System.Drawing
-$refs = if ($PSVersionTable.PSEdition -eq "Core") { @("System.Drawing.Common", "System.Drawing.Primitives") } else { @("System.Drawing") }
-Add-Type -ReferencedAssemblies $refs @"
+# 用 Windows PowerShell 5.1（.NET Framework）跑：PowerShell 7 的 Add-Type 編譯 Bitmap 要追一串內部組件
+# （System.Drawing.Common、Primitives、System.Private.Windows.GdiPlus…），CI 實測編不過。
+# 檔案存成 UTF-8 BOM，5.1 才不會把中文當成 ANSI。
+if ($PSVersionTable.PSEdition -eq "Core") { throw "請用 Windows PowerShell 5.1 執行（powershell -File …），不要用 pwsh" }
+Add-Type -ReferencedAssemblies System.Drawing @"
 using System;
 using System.Text;
 using System.Drawing;
