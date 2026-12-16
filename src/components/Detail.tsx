@@ -124,20 +124,32 @@ export function Paragraphs({ text, className, terms }: { text: string; className
   );
 }
 
+/** 詞卡要顯示的詞：AI 偶爾把詞放在別的欄位或只給讀音；英文名稱（supercell、nagi）照原文顯示、不標振假名與羅馬拼音。 */
+export function wordOf(it: any): { word: string; latin: boolean } {
+  const pick = [it?.word, it?.ja, it?.term, it?.headword, it?.text, it?.name].map(clean).find((v) => v);
+  const word = pick || clean(it?.reading);
+  return { word, latin: !!word && !/[\u3040-\u30ff\u3400-\u9fff々〆]/.test(word) };
+}
+
 function WordCards({ items, onLookup, terms }: { items: any[]; onLookup: (w: string) => void; terms: Term[] }) {
   return (
     <div className="word-cards">
-      {items.map((it, i) => (
-        <div key={i} className="word-card" onClick={() => it.word && onLookup(clean(it.word))} title="查這個詞">
-          <div className="wc-head">
-            <span className="wc-word jp"><Ja text={it.word} reading={it.reading} /></span>
-            {it.reading && <span className="romaji">{romaji(it.reading)}</span>}
-            <span className="spacer" />
-            {it.reading && <SpeakBtn kana={it.reading} />}
+      {items.map((it, i) => {
+        const { word, latin } = wordOf(it);
+        if (!word) return null;
+        const kana = /^[\u3040-\u30ffー\s]+$/.test(String(it.reading ?? "")) ? String(it.reading) : "";
+        return (
+          <div key={i} className="word-card" onClick={() => onLookup(word)} title="查這個詞">
+            <div className="wc-head">
+              <span className="wc-word jp">{latin ? word : <Ja text={word} reading={it.reading} />}</span>
+              {!latin && kana && <span className="romaji">{romaji(kana)}</span>}
+              <span className="spacer" />
+              {kana && <SpeakBtn kana={kana} />}
+            </div>
+            {it.note && <div className="wc-note"><Prose text={it.note} terms={terms} /></div>}
           </div>
-          {it.note && <div className="wc-note"><Prose text={it.note} terms={terms} /></div>}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

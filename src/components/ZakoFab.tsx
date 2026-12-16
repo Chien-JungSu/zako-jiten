@@ -69,27 +69,45 @@ function useFabPlacement(btn: React.RefObject<HTMLElement | null>) {
   const [scrolled, setScrolled] = useState(false);
   useLayoutEffect(() => {
     const el = btn.current;
-    const card = el?.closest(".result")?.querySelector<HTMLElement>(".card");
+    const result = el?.closest<HTMLElement>(".result");
     const scroller = el?.closest<HTMLElement>(".content");
-    if (!el || !card) return;
+    if (!el || !result) return;
+    // 詞條卡會被換掉（歌詞卡由骨架換成內容、重查後換成新版本），所以每次都重新找，
+    // 不能沿用掛載時的那張：舊卡脫離畫面後量到的右邊界是 0，按鈕會跑到頁面中間
+    let card: HTMLElement | null = null;
+    const ro = new ResizeObserver(() => place());
     const place = () => {
+      const now = result.querySelector<HTMLElement>(".card");
+      if (now !== card) {
+        if (card) ro.unobserve(card);
+        card = now;
+        if (card) ro.observe(card);
+      }
+      if (!card || !card.isConnected) return setRight(null);
       // 右邊界：捲動容器內側（不含捲軸）；沒有捲動容器時用視窗
       const edge = scroller ? scroller.getBoundingClientRect().left + scroller.clientWidth : window.innerWidth;
-      const cardRight = card.getBoundingClientRect().right;
-      const gap = edge - cardRight;
+      const rect = card.getBoundingClientRect();
+      if (!rect.width) return setRight(null);
+      const gap = edge - rect.right;
       const size = el.offsetWidth;
       // 中點要放得下整顆按鈕（兩邊各留 12px），否則用預設
-      setRight(gap >= size + 24 ? Math.round(window.innerWidth - (cardRight + gap / 2) - size / 2) : null);
+      setRight(gap >= size + 24 ? Math.round(window.innerWidth - (rect.right + gap / 2) - size / 2) : null);
     };
     const onScroll = () => setScrolled((scroller?.scrollTop ?? 0) > 480);
     place();
     onScroll();
-    const ro = new ResizeObserver(place);
-    ro.observe(card);
+    // 串流中 DOM 變動很頻繁：一個畫格只量一次
+    let raf = 0;
+    const mo = new MutationObserver(() => {
+      if (!raf) raf = requestAnimationFrame(() => ((raf = 0), place()));
+    });
+    mo.observe(result, { childList: true, subtree: true });
     window.addEventListener("resize", place);
     scroller?.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       ro.disconnect();
+      mo.disconnect();
+      cancelAnimationFrame(raf);
       window.removeEventListener("resize", place);
       scroller?.removeEventListener("scroll", onScroll);
     };

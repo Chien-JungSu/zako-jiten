@@ -28,7 +28,7 @@ import { furigana, Term } from "../lib/furigana";
 import { lineRomaji } from "../lib/lineRomaji";
 export { lineRomaji };
 import { lyricsVersion, NOTE_LABELS, NOTE_TYPES, NoteState, NoteType, refreshNotes, retryNote, sameVersion, startNotes, useLyricsNotes } from "../lib/lyricsNotes";
-import { clean, jlptOf, Prose, Paragraphs, SpeakBtn, zh, Ja } from "./Detail";
+import { clean, jlptOf, Prose, Paragraphs, SpeakBtn, zh, Ja, wordOf } from "./Detail";
 import { Ruby } from "./Ruby";
 import { TokenLine } from "./TokenLine";
 import { Icon } from "./Icons";
@@ -411,7 +411,7 @@ function LyricsPrint({ core: c, lines, local, sections, terms, opts }: { core: L
           <h2>重點單字</h2>
           {vocab.map((it: any, i: number) => (
             <div key={i} className="lp-item">
-              <b className="jp"><Ja text={it.word} reading={String(it.reading ?? "").replace(/\s+/g, "")} /></b>
+              <b className="jp">{wordOf(it).latin ? wordOf(it).word : <Ja text={wordOf(it).word} reading={String(it.reading ?? "").replace(/\s+/g, "")} />}</b>
               {jlptOf(it.jlpt) && <span className="lp-jlpt">{jlptOf(it.jlpt)}</span>}　{zh(it.meaning)}
               {it.note && <div className="lp-note"><Prose text={it.note} terms={terms} /></div>}
               {it.line && <div className="lp-quote jp">{clean(it.line)}</div>}
@@ -826,9 +826,9 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
       <NoteBlock {...nb("vocab")}>
         <div className="word-cards">
           {vocab.map((it: any, i: number) => (
-            <div key={i} className="word-card" onClick={() => it.word && lookup(clean(it.word))} title="查這個詞">
+            <div key={i} className="word-card" onClick={() => wordOf(it).word && lookup(wordOf(it).word)} title="查這個詞">
               <div className="wc-head">
-                <span className="wc-word jp"><Ja text={it.word} reading={String(it.reading ?? "").replace(/\s+/g, "")} /></span>
+                <span className="wc-word jp">{wordOf(it).latin ? wordOf(it).word : <Ja text={wordOf(it).word} reading={String(it.reading ?? "").replace(/\s+/g, "")} />}</span>
                 {jlptOf(it.jlpt) && <span className="jlpt-mini">{jlptOf(it.jlpt)}</span>}
                 <span className="spacer" />
                 {it.reading && <SpeakBtn kana={it.reading} />}
