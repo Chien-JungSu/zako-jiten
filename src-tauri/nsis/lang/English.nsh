@@ -1,0 +1,63 @@
+; ZAKO辞典: English text of the installer (tauri.conf.json bundle.windows.nsis.customLanguageFiles).
+; The first part is every string of Tauri's built-in English.nsh (tauri-bundler 2.11.0, i.e. tauri-cli v2.13.0)
+; with {{product_name}} replaced by ${PRODUCTNAME} (the built-in file never substitutes that marker).
+; Compare it with the new built-in file when upgrading tauri-cli (RELEASING.md「安裝程式外觀」).
+; The second part, "ZAKO辞典 custom", holds the text used by nsis/hooks.nsh. This file is loaded after
+; MUI_LANGUAGE, which is why the font is set here as well.
+
+LangString addOrReinstall ${LANG_ENGLISH} "Add/Reinstall components"
+LangString alreadyInstalled ${LANG_ENGLISH} "Already Installed"
+LangString alreadyInstalledLong ${LANG_ENGLISH} "${PRODUCTNAME} ${VERSION} is already installed. Select the operation you want to perform and click Next to continue."
+LangString appRunning ${LANG_ENGLISH} "${PRODUCTNAME} is running. Please close it and try again."
+LangString noPermissionToCloseApp ${LANG_ENGLISH} "Insufficient permissions to close ${PRODUCTNAME}. Please close it and try again."
+LangString appRunningOkKill ${LANG_ENGLISH} "${PRODUCTNAME} is running.$\nClick OK to close it and continue."
+LangString chooseMaintenanceOption ${LANG_ENGLISH} "Choose the maintenance option to perform."
+LangString chooseHowToInstall ${LANG_ENGLISH} "Choose how you want to install ${PRODUCTNAME}."
+LangString createDesktop ${LANG_ENGLISH} "Create a desktop shortcut"
+LangString dontUninstall ${LANG_ENGLISH} "Do not uninstall"
+LangString dontUninstallDowngrade ${LANG_ENGLISH} "Do not uninstall (downgrading without uninstalling is disabled for this installer)"
+LangString failedToKillApp ${LANG_ENGLISH} "Couldn't close ${PRODUCTNAME}. Please close it and try again."
+LangString installingWebview2 ${LANG_ENGLISH} "Installing WebView2..."
+LangString newerVersionInstalled ${LANG_ENGLISH} "A newer version of ${PRODUCTNAME} is already installed. Installing an older version isn't recommended; if you really want to, uninstall the current version first. Select the operation you want to perform and click Next to continue."
+LangString older ${LANG_ENGLISH} "older"
+LangString olderOrUnknownVersionInstalled ${LANG_ENGLISH} "An $ExistingVersionKind version of ${PRODUCTNAME} is installed on your system. It's recommended that you uninstall the current version before installing. Select the operation you want to perform and click Next to continue."
+LangString silentDowngrades ${LANG_ENGLISH} "Downgrades are disabled for this installer, can't proceed with the silent installer, please use the graphical interface installer instead.$\n"
+LangString unableToUninstall ${LANG_ENGLISH} "Unable to uninstall!"
+LangString uninstallApp ${LANG_ENGLISH} "Uninstall ${PRODUCTNAME}"
+LangString uninstallBeforeInstalling ${LANG_ENGLISH} "Uninstall before installing"
+LangString unknown ${LANG_ENGLISH} "unknown"
+LangString webview2AbortError ${LANG_ENGLISH} "Failed to install WebView2! The app can't run without it. Try restarting the installer."
+LangString webview2DownloadError ${LANG_ENGLISH} "Error: Downloading WebView2 Failed - $Webview2DownloadResult"
+LangString webview2DownloadSuccess ${LANG_ENGLISH} "WebView2 bootstrapper downloaded successfully"
+LangString webview2Downloading ${LANG_ENGLISH} "Downloading WebView2 bootstrapper..."
+LangString webview2InstallError ${LANG_ENGLISH} "Error: Installing WebView2 failed with exit code $Webview2InstallExitCode"
+LangString webview2InstallSuccess ${LANG_ENGLISH} "WebView2 installed successfully"
+LangString deleteAppData ${LANG_ENGLISH} "Also delete my data (uncheck to keep it)"
+
+; ---- ZAKO辞典 custom ----
+SetFont /LANG=${LANG_ENGLISH} "Segoe UI" 9
+
+LangString zakoWelcomeTitle ${LANG_ENGLISH} "Welcome to ${PRODUCTNAME}"
+LangString zakoWelcomeText ${LANG_ENGLISH} "${PRODUCTNAME} is a smart Japanese dictionary: look up words, grammar patterns, whole sentences and song lyrics, and ask ZAKO-sensei when something doesn't click.$\r$\n$\r$\nIt installs for your account only, needs no administrator rights and won't restart your computer. If ${PRODUCTNAME} is running, please close it first.$\r$\n$\r$\nClick Next to start."
+LangString zakoDirText ${LANG_ENGLISH} "${PRODUCTNAME} will be installed in the folder below. To use a different folder, click Browse."
+LangString zakoInstDoneTitle ${LANG_ENGLISH} "All done"
+LangString zakoInstDoneSub ${LANG_ENGLISH} "${PRODUCTNAME} is installed."
+LangString zakoInstAbortTitle ${LANG_ENGLISH} "Setup didn't finish"
+LangString zakoInstAbortSub ${LANG_ENGLISH} "Setup stopped before it finished. You can run it again."
+LangString zakoFinishTitle ${LANG_ENGLISH} "${PRODUCTNAME} is ready"
+LangString zakoFinishText ${LANG_ENGLISH} "The first launch walks you through choosing an AI provider and a voice. Your word list, history and settings stay on this computer."
+LangString zakoFinishRun ${LANG_ENGLISH} "Open ${PRODUCTNAME} now"
+LangString zakoUnConfirmText ${LANG_ENGLISH} "${PRODUCTNAME} will be removed from this computer.$\r$\nThe option below also deletes your word list, history, chats, settings and API keys. Uncheck it to keep them for a later reinstall."
+LangString zakoUnDoneTitle ${LANG_ENGLISH} "Uninstall complete"
+LangString zakoUnDoneSub ${LANG_ENGLISH} "${PRODUCTNAME} has been removed from this computer."
+LangString zakoUnAbortTitle ${LANG_ENGLISH} "Uninstall didn't finish"
+LangString zakoUnAbortSub ${LANG_ENGLISH} "Uninstall stopped before it finished."
+LangString zakoUnFinishTitle ${LANG_ENGLISH} "${PRODUCTNAME} has been removed"
+LangString zakoUnFinishDeleted ${LANG_ENGLISH} "Your data was deleted as well.$\r$\n$\r$\nThanks for learning Japanese with ${PRODUCTNAME}."
+LangString zakoUnFinishKept ${LANG_ENGLISH} "Your word list, history and settings are still here, so a later reinstall picks up where you left off.$\r$\n$\r$\nThanks for learning Japanese with ${PRODUCTNAME}."
+LangString zakoDirTitle ${LANG_ENGLISH} "Choose where to install"
+LangString zakoDirSub ${LANG_ENGLISH} "Where should ${PRODUCTNAME} go?"
+LangString zakoUnConfirmTitle ${LANG_ENGLISH} "Uninstall ${PRODUCTNAME}"
+LangString zakoUnConfirmSub ${LANG_ENGLISH} "Remove ${PRODUCTNAME} from this computer."
+LangString zakoUnRunTitle ${LANG_ENGLISH} "Uninstalling"
+LangString zakoUnRunSub ${LANG_ENGLISH} "Removing ${PRODUCTNAME}, please wait."
