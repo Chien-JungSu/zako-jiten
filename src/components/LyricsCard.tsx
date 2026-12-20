@@ -28,7 +28,7 @@ import { furigana, Term } from "../lib/furigana";
 import { lineRomaji } from "../lib/lineRomaji";
 export { lineRomaji };
 import { lyricsVersion, NOTE_LABELS, NOTE_TYPES, NoteState, NoteType, refreshNotes, retryNote, sameVersion, startNotes, useLyricsNotes } from "../lib/lyricsNotes";
-import { clean, jlptOf, Prose, Paragraphs, SpeakBtn, zh, Ja, wordOf, GenFailure, Missing } from "./Detail";
+import { clean, jlptOf, Prose, Paragraphs, SpeakBtn, zh, Ja, wordOf, GenFailure, GenRetrying, Missing } from "./Detail";
 import { Ruby } from "./Ruby";
 import { TokenLine } from "./TokenLine";
 import { Icon } from "./Icons";
@@ -234,7 +234,7 @@ function LyricRow({
       ) : (
         <div className="ly-zh muted small">（沒有翻譯）</div>
       )}
-      {err && <div className="error-text small">逐詞對照失敗：{err}</div>}
+      {err && <div className="ja-fail small" role="alert"><Icon name="alert" size={13} /> 逐詞對照沒有產生出來：{err}（再按一次「對照」重試）</div>}
     </div>
   );
 }
@@ -690,30 +690,40 @@ function PdfDialog({ entryId, data, notes, onExport, onClose }: { entryId: numbe
   );
 }
 
-/** 整理的一段：生成中、失敗（可單獨重試）、完成。逐行翻譯還沒完成時是骨架。 */
-function NoteBlock({ type, st, has, ready, blocked, onRetry, children }: { type: NoteType; st?: NoteState; has: boolean; ready: boolean; blocked?: boolean; onRetry: () => void; children?: ReactNode }) {
+/**
+ * 整理的一段：生成中、自動重試中（橘框寫上次失敗的原因與倒數）、失敗（紅框，可單獨重試）、完成。
+ * 逐行翻譯還沒完成時是骨架。和詳細內容、歌詞翻譯中斷用同一套提示（GenFailure／GenRetrying）。
+ */
+export function NoteBlock({ type, st, has, ready, blocked, onRetry, children }: { type: NoteType; st?: NoteState; has: boolean; ready: boolean; blocked?: boolean; onRetry: () => void; children?: ReactNode }) {
   const running = st?.status === "running";
+  const retrying = running && (st?.attempt ?? 1) > 1;
+  const tries = (st?.attempt ?? 1) - 1;
   return (
     <section className={`d-block ly-note-block ${running ? "streaming" : has ? "done" : "pending"}`} data-note={type}>
       <div className="d-label">
         {NOTE_LABELS[type]}
-        {running && (
+        {running && !retrying && (
           <span className="ly-note-state">
-            <span className="spin-dot" /> {st?.queued ? "排隊中…" : "生成中"}{!st?.queued ? (st?.attempt && st.attempt > 1 ? `（第 ${st.attempt} 次嘗試）` : "…") : ""}
+            <span className="spin-dot" /> {st?.queued ? "排隊中…" : "生成中…"}
           </span>
         )}
       </div>
+      {retrying && <GenRetrying attempt={st!.attempt!} max={st!.maxAttempts ?? 3} reason={st!.lastError} retryAt={st!.retryAt} queued={st!.queued} />}
       {st?.status === "error" ? (
-        <div className="ly-note-err" role="alert">
-          <Icon name="alert" size={18} />
-          <span><b>這段沒有產生出來</b>{"\n"}{st.error}</span>
-          <button className="btn small primary" onClick={onRetry}><Icon name="refresh" size={14} /> 重試這段</button>
-        </div>
-      ) : has && !running ? (
+        <GenFailure
+          compact
+          error={st.error ?? "未知的錯誤"}
+          retry={onRetry}
+          title={`「${NOTE_LABELS[type]}」沒有產生出來`}
+          note={tries > 0 ? `已自動重試 ${tries} 次仍然失敗。${has ? "下面先顯示上一次的內容。" : "可以稍後再按「重試這段」，其他段落不受影響。"}` : has ? "下面先顯示上一次的內容。" : "其他段落不受影響，可以單獨重試這段。"}
+          retryLabel="重試這段"
+        />
+      ) : null}
+      {has && !running ? (
         children
-      ) : blocked ? (
+      ) : st?.status === "error" ? null : blocked ? (
         <Missing text="逐行翻譯中斷，翻完才會整理這段" />
-      ) : (
+      ) : retrying ? null : (
         <div className={`skeleton${ready ? "" : " idle"}`} title={ready ? undefined : "翻譯完成後開始整理"} />
       )}
     </section>

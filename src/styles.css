@@ -12,6 +12,8 @@
   --accent-ink: #c4413a;
   --danger: #c62828;
   --danger-soft: #fdecec;
+  --warn: #a14a06;
+  --warn-soft: #fff3df;
   --ok: #23824e;
   --nav-on: #3d4675;
   --furigana: #c93a56;
@@ -48,6 +50,8 @@
   --accent-ink: #f27a72;
   --danger: #ff6b6b;
   --danger-soft: #3d2229;
+  --warn: #f2a94a;
+  --warn-soft: #3a2f1e;
   --ok: #3fb374;
   --nav-on: #3d4675;
   --furigana: #ff8a9b;
@@ -75,6 +79,8 @@
   --accent-ink: #f27a72;
   --danger: #ff6b6b;
   --danger-soft: #3d2229;
+  --warn: #f2a94a;
+  --warn-soft: #3a2f1e;
   --ok: #3fb374;
     --nav-on: #3d4675;
     --furigana: #ff8a9b;
@@ -375,6 +381,14 @@ b.kun { color: var(--kun); }
 .gen-fail-title { color: var(--danger); font-weight: 700; font-size: 16px; line-height: 1.5; }
 .gen-fail-msg { font-size: 14px; line-height: 1.6; color: var(--text-2); white-space: pre-line; overflow-wrap: anywhere; margin-top: 2px; }
 .gen-fail .btn { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+/* 自動重試中（上次失敗、等一下會再試）：橘色，和失敗的紅框同樣式 */
+.gen-retry { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 8px 0; padding: 10px 14px; border: 1px solid var(--warn); border-left-width: 4px; border-radius: 12px; background: var(--warn-soft); color: var(--text); }
+.gen-retry .spin-dot { display: inline-block; vertical-align: -1px; margin-left: 8px; }
+.gen-retry > svg { color: var(--warn); flex: none; }
+.gen-retry .gen-fail-title { color: var(--warn); font-size: 15px; }
+.gen-retry .gen-fail-msg { font-size: 13.5px; }
+.gen-fail.compact { margin: 8px 0; padding: 10px 14px; border-left-width: 4px; border-radius: 12px; }
+.gen-fail.compact .gen-fail-title { font-size: 15px; }
 .gen-missing { display: flex; align-items: center; gap: 6px; color: var(--danger); font-size: 14px; padding: 8px 12px; border: 1px dashed var(--danger); border-radius: 10px; }
 .blocked-hint { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text-2); border-radius: 12px; padding: 7px 10px 7px 12px; margin: 10px 0 12px; font-size: 13.5px; line-height: 1.5; }
 .blocked-hint > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -1204,3 +1218,4 @@ b.kun { color: var(--kun); }
 .notice-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 @media (prefers-reduced-motion: reduce) { .notice-backdrop { animation: none; } }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+.ja-fail { color: var(--danger); display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; overflow-wrap: anywhere; }

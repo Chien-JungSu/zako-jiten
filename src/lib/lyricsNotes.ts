@@ -8,6 +8,7 @@
 // 只有按「重新整理」才重跑。
 import { useEffect, useState } from "react";
 import { api, parseJson, recordTiming, streamAI } from "./api";
+import { FormatError, isFormatError } from "./jsonfix";
 import { LYRICS_GRAMMAR_SYSTEM, LYRICS_POINTS_SYSTEM, LYRICS_SUMMARY_SYSTEM, LYRICS_VOCAB_SYSTEM } from "./prompts";
 import { lyricsPrefer, tokenLimit } from "./settings";
 import { canonIndex, isInterjectionLine, LyricsCore, parseLyrics, patchDetail, resolveLines } from "./lyrics";
@@ -87,6 +88,12 @@ export interface NoteState {
   attempt?: number;
   /** 等待請求名額中（同時最多 NOTE_PARALLEL 個） */
   queued?: boolean;
+  /** 上一次嘗試失敗的原因（自動重試中顯示，讓使用者知道為什麼在重試） */
+  lastError?: string;
+  /** 自動重試前的等待：幾點（Date.now()）重新送出 */
+  retryAt?: number;
+  /** 最多嘗試幾次（第一次＋自動重試） */
+  maxAttempts?: number;
 }
 
 interface Notes {
@@ -104,8 +111,10 @@ const NOTES = new Map<number, Notes>();
 const LISTENERS = new Map<number, Set<() => void>>();
 const notify = (id: number) => LISTENERS.get(id)?.forEach((f) => f());
 
-/** 判斷可以重試的錯誤：逾時、速率限制、伺服器忙或故障 */
-const retriable = (e: any) => /逾時|速率限制|太頻繁|429|rate.?limit|too many|過載|overload|529|503|502|500|伺服器/i.test(String(e?.message ?? e));
+/** 判斷可以重試的錯誤：逾時、速率限制、伺服器忙或故障（含 Gemini 的「high demand」）、AI 回傳格式不對 */
+export const retriable = (e: any) =>
+  isFormatError(e) ||
+  /逾時|速率限制|太頻繁|429|rate.?limit|too many|過載|overload|529|503|502|500|504|伺服器|暫時|high demand|try again|unavailable|capacity|串流中斷|連線/i.test(String(e?.message ?? e));
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((res, rej) => {
     const t = setTimeout(res, ms);
@@ -129,21 +138,32 @@ export function notesInput(c: LyricsCore, detail: string): string {
   return `歌名：${c.title}（演唱：${c.artist}）\n\n${rows.join("\n")}`;
 }
 
-/** 檢查 AI 回傳的格式並限制長度、項目數 */
-function shape(type: NoteType, out: any): any {
-  const terms = Array.isArray(out?.terms) ? out.terms : [];
+/** 每段項目的必要欄位（缺了這個欄位的項目不採用） */
+const ITEM_KEY: Partial<Record<NoteType, string>> = { points: "text", vocab: "word", grammar: "pattern" };
+
+/** 檢查 AI 回傳的格式並限制長度、項目數；格式不對丟 FormatError（自動重試） */
+export function shape(type: NoteType, out: any): any {
+  if (!out || typeof out !== "object") throw new FormatError("不是 JSON 物件");
+  const terms = Array.isArray(out.terms) ? out.terms.filter((t: any) => t && typeof t.ja === "string" && typeof t.reading === "string") : [];
   if (type === "summary") {
-    const text = String(out?.text ?? "").trim();
-    if (!text) throw new Error("AI 回傳的寓意是空的");
+    const raw = out.text ?? out.summary;
+    const text = (Array.isArray(raw) ? raw.join("\n") : String(raw ?? "")).trim();
+    if (!text) throw new FormatError("寓意的 text 是空的");
     return { type, text, terms };
   }
-  const items = (Array.isArray(out?.items) ? out.items : []).filter((x: any) => x && typeof x === "object").slice(0, SPEC[type].items);
-  if (!items.length) throw new Error("AI 沒有列出任何項目");
+  // 模型偶爾把陣列放在別的名稱底下（vocab、grammar、points…），或直接給陣列
+  const list = Array.isArray(out.items) ? out.items : Array.isArray(out[type]) ? out[type] : (Object.values(out).find(Array.isArray) as any[] | undefined) ?? [];
+  const key = ITEM_KEY[type]!;
+  const items = list
+    .map((x: any) => (type === "points" && typeof x === "string" ? { text: x, terms: [] } : x))
+    .filter((x: any) => x && typeof x === "object" && typeof x[key] === "string" && x[key].trim())
+    .slice(0, SPEC[type].items);
+  if (!items.length) throw new FormatError(list.length ? `項目缺少必要欄位「${key}」` : "沒有列出任何項目（items 是空的）");
   return { type, items, terms };
 }
 
 async function runOne(n: Notes, type: NoteType, input: string, gen: number) {
-  const st: NoteState = { status: "running", attempt: 1 };
+  const st: NoteState = { status: "running", attempt: 1, maxAttempts: RETRIES + 1 };
   n.states.set(type, st);
   notify(n.entryId);
   const stale = () => n.ctl.signal.aborted || NOTES.get(n.entryId) !== n || n.gen !== gen;
@@ -194,6 +214,8 @@ async function runOne(n: Notes, type: NoteType, input: string, gen: number) {
       st.status = "done";
       st.obj = obj;
       st.error = undefined;
+      st.lastError = undefined;
+      st.retryAt = undefined;
       notify(n.entryId);
       return;
     } catch (e: any) {
@@ -201,12 +223,18 @@ async function runOne(n: Notes, type: NoteType, input: string, gen: number) {
       if (stale()) return;
       release();
       if (attempt <= RETRIES && retriable(err)) {
-        // 逾時或速率限制：等一下再試這一段（2 秒、4 秒）
-        await sleep(2000 * 2 ** (attempt - 1), n.ctl.signal);
+        // 逾時、速率限制、伺服器忙或格式不對：等一下再試這一段（2 秒、4 秒）；畫面顯示上次失敗的原因與倒數
+        const wait = 2000 * 2 ** (attempt - 1);
+        st.lastError = String(err?.message ?? err);
+        st.retryAt = Date.now() + wait;
+        notify(n.entryId);
+        await sleep(wait, n.ctl.signal);
+        st.retryAt = undefined;
         continue;
       }
       st.status = "error";
       st.error = String(err?.message ?? err);
+      st.retryAt = undefined;
       notify(n.entryId);
       return;
     } finally {

@@ -105,6 +105,9 @@ fn classify(p: Provider, model: &str, status: Option<u16>, msg: &str) -> String 
         return format!("{name} 的安全機制擋下了這次請求或回覆：請換個說法，或改用其他模型。");
     }
     // 伺服器端
+    if any(&low, &["high demand", "experiencing high", "at capacity", "over capacity", "try again later"]) {
+        return format!("{name} 現在使用的人太多，模型暫時忙不過來（不是你的設定問題）：通常稍等一下再試就好；一直失敗可以在使用順序加入其他模型當備援。");
+    }
     if st >= 500 || st == 529 || any(&low, &["overloaded", "unavailable", "internal error", "internal server", "server error", "bad gateway", "service_unavailable"]) {
         return format!("{name} 的伺服器暫時故障或過載（不是你的設定問題）：請稍後再試；使用順序裡有其他模型時會自動改用。");
     }
@@ -166,6 +169,10 @@ mod tests {
         assert!(e(Provider::ClaudeCli, "Invalid API key · Please run /login").contains("重新登入"));
         assert!(e(Provider::CodexCli, "429 Too Many Requests").contains("速率限制"));
         assert!(e(Provider::GeminiCli, "無法啟動：program not found").starts_with("無法啟動 Gemini CLI"));
+        // Gemini 串流中途的「high demand」（沒有狀態碼或 503）：說明是伺服器忙
+        let busy = "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.";
+        assert!(e(Provider::Gemini, busy).contains("忙不過來"));
+        assert!(e(Provider::Gemini, &format!("HTTP 503：{busy}")).contains("忙不過來"));
         // App 自己的中文訊息不動
         assert_eq!(e(Provider::Openai, "網路搜尋花太久，請再試一次。"), "網路搜尋花太久，請再試一次。");
         // 不明錯誤仍附原始訊息

@@ -8,7 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { api, Entry, parseJson, recordTiming, streamAI } from "./api";
 import { LYRICS_ALIGN_SYSTEM, LYRICS_ID_SYSTEM, LYRICS_LINES_SYSTEM, SEARCH_RULES } from "./prompts";
 import { lyricsPrefer, tokenLimit } from "./settings";
-import { parsePartialJson } from "./partialJson";
+import { FormatError, parseJsonLines } from "./jsonfix";
 import { dropJob } from "./jobs";
 import { dropNotes } from "./lyricsNotes";
 import { toJaGlyphs, toTrad } from "./zh";
@@ -395,19 +395,13 @@ export function parseLyrics(text: string, complete = false): ParsedLyrics {
   const sections = new Map<string, Section>();
   const aligns = new Map<number, LyricsAlign>();
   let current: string | null = null;
-  const rows = text.split("\n");
-  rows.forEach((row, n) => {
-    const t = row.trim().replace(/^```(json)?/, "").replace(/```$/, "");
-    if (!t.startsWith("{")) return;
-    let obj: any = null;
-    try {
-      obj = JSON.parse(t);
-    } catch {
-      if (complete || n !== rows.length - 1) return;
-      obj = parsePartialJson<any>(t);
-      if (obj?.type) current = obj.type === "line" ? `line:${obj.i}` : obj.type;
-    }
-    if (!obj?.type) return;
+  // 容錯解析（jsonfix.ts）：多行物件、圍欄、說明文字、包成陣列都照樣取出；最後寫到一半的物件寬鬆解析
+  const { objects, partial } = parseJsonLines(text, complete);
+  if (partial?.type) current = partial.type === "line" ? `line:${partial.i}` : partial.type;
+  for (const obj of partial ? [...objects, partial] : objects) {
+    if (!obj?.type) continue;
+    // 行號偶爾被寫成字串（"i":"3"）
+    if (typeof obj.i === "string" && /^\d+$/.test(obj.i.trim())) obj.i = Number(obj.i);
     if (obj.type === "line" && Number.isInteger(obj.i)) {
       lines.set(obj.i, {
         type: "line",
@@ -419,7 +413,7 @@ export function parseLyrics(text: string, complete = false): ParsedLyrics {
     } else if (obj.type === "align" && Number.isInteger(obj.i) && Array.isArray(obj.map)) {
       aligns.set(obj.i, obj as LyricsAlign);
     } else sections.set(obj.type, obj);
-  });
+  }
   return { lines, sections, aligns, current };
 }
 
@@ -762,7 +756,8 @@ export function alignLine(entry: Entry, i: number, tokens: { t: string }[], zh: 
         messages: [{ role: "user", content: `歌詞：${c.lines[i]}\n翻譯：${zh}\n詞（編號: 詞）：\n${list}` }],
       }),
     );
-    const arr = Array.isArray(out.zh) ? out.zh : [];
+    if (!Array.isArray(out.zh)) throw new FormatError("缺少 zh 陣列");
+    const arr = out.zh;
     const al: LyricsAlign = {
       type: "align",
       i: at,

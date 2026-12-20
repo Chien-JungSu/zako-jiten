@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, Chat, ChatMessage, parseJson, streamAI } from "../lib/api";
+import { api, Chat, ChatMessage, FormatError, parseJson, streamAI } from "../lib/api";
 import { getSettings, saveSettings, tokenLimit, useSettings } from "../lib/settings";
 import { providerName } from "../lib/api";
 import { Dropdown } from "./Dropdown";
@@ -12,7 +12,8 @@ import { Zako } from "./Zako";
 /** 日文版產生中的工作與失敗紀錄，key＝「對話 id:訊息序號」。 */
 type JaDone = { chatId: number | null; index: number; content: string; ja: ChatMessage["ja"] };
 const JA_JOBS = new Map<string, Promise<ChatMessage["ja"]>>();
-const JA_FAILED = new Set<string>();
+/** 日文版產生失敗的回覆 → 失敗原因 */
+const JA_FAILED = new Map<string, string>();
 const JA_LISTENERS = new Set<(d: JaDone) => void>();
 import { Info } from "./Info";
 
@@ -270,7 +271,7 @@ export function ChatView({
           speech: (Array.isArray(v.speech) ? v.speech : []).map((x: unknown) => String(x ?? "").trim()).filter(Boolean),
           terms: (Array.isArray(v.terms) ? v.terms : []).filter((t: any) => t && typeof t.ja === "string" && typeof t.reading === "string"),
         };
-        if (!ja.text) throw new Error("沒有產生日文版");
+        if (!ja.text) throw new FormatError("缺少日文版內容（ja）");
         // 從資料庫讀最新的對話再寫回，內容變了就不寫（之後按朗讀會再產生）
         if (owner) {
           const cur = await api.chatGet(owner);
@@ -280,8 +281,8 @@ export function ChatView({
           }
         }
         return ja;
-      } catch {
-        JA_FAILED.add(key);
+      } catch (e: any) {
+        JA_FAILED.set(key, String(e?.message ?? e));
         ja = null;
         return null;
       } finally {
@@ -333,7 +334,11 @@ export function ChatView({
             <Icon name="globe" size={14} /> {ja ? "中文" : "日本語"}
           </button>
           {wait && <span className="muted small ja-wait"><span className="spin-dot" aria-hidden />日文版準備中…</span>}
-          {jaFailed(i) && !wait && <span className="muted small">日文版產生失敗，再按一次重試</span>}
+          {jaFailed(i) && !wait && (
+            <span className="ja-fail small" title={JA_FAILED.get(jaKey(i))}>
+              <Icon name="alert" size={13} /> 日文版沒有產生出來（{(JA_FAILED.get(jaKey(i)) ?? "").split("\n")[0]}），再按一次「朗讀」或「日本語」重試
+            </span>
+          )}
         </div>}
         {m.truncated && i === messages.length - 1 && streaming === null && (
           <div className="msg-truncated">
