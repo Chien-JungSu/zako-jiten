@@ -35,6 +35,32 @@ export interface LyricsLine {
   yomi?: { t: string; r: string }[];
 }
 
+/**
+ * 使用者自己改的讀音（使用者 2026-12-20 要求：點振假名手動改，存在這首歌）。
+ * ln 有值＝只套用在這一行（以原文比對，重複的副歌一起套；歌詞換版本後原文對不上就不套）；沒有＝整首歌的這個詞都套。
+ * r 是空字串＝還原（拿掉之前改的讀音）。存在詳細內容裡，同一個詞與範圍以最後一筆為準。
+ */
+export interface UserYomi {
+  type: "uyomi";
+  t: string;
+  r: string;
+  ln?: string;
+}
+/** 讀音只能是假名（平假名、片假名、長音） */
+export const isKanaReading = (r: string) => /^[ぁ-ゖァ-ヺー]+$/.test(r);
+/** 比對行用的原文（和 canonIndex 一樣把空白正規化） */
+export const lineKey = (l: string) => l.replace(/\s+/g, " ").trim();
+const uyKey = (u: { t: string; ln?: string }) => `${u.t}\u0000${u.ln ?? ""}`;
+/** 同一個詞與範圍只留最後一筆，拿掉還原（r 空白）的 */
+export function mergeUserYomi(list: UserYomi[]): UserYomi[] {
+  const m = new Map<string, UserYomi>();
+  for (const u of list) {
+    m.delete(uyKey(u));
+    m.set(uyKey(u), u);
+  }
+  return [...m.values()].filter((u) => u.r);
+}
+
 /** 本機形態素解析的詞（後端 morph_tokenize）。 */
 export interface LocalTok {
   t: string;
@@ -373,6 +399,7 @@ export async function fixRomajiEntry(entry: Entry): Promise<{ entry: Entry } | {
   const next: LyricsCore = { ...c, lines: splitLyrics(lyr.plain), lrclib_id: lyr.id, synced: lyr.synced, album: c.album || lyr.album };
   await invoke("entry_update_core", { id: entry.id, summary: entry.summary, core: next });
   await api.saveDetail(entry.id, "");
+  USER_YOMI.delete(entry.id);
   dropJob(`lyrics:${entry.id}`);
   dropNotes(entry.id);
   CHECKED.add(entry.id);
@@ -385,6 +412,8 @@ export interface ParsedLyrics {
   sections: Map<string, Section>;
   /** 逐詞對照（行號 → 每個詞的對應片段） */
   aligns: Map<number, LyricsAlign>;
+  /** 使用者改的讀音（已合併，最後一筆為準） */
+  uyomi: UserYomi[];
   /** 最後一行還在串流中的段落或行（"line:3"、"summary"…） */
   current: string | null;
 }
@@ -394,6 +423,7 @@ export function parseLyrics(text: string, complete = false): ParsedLyrics {
   const lines = new Map<number, LyricsLine>();
   const sections = new Map<string, Section>();
   const aligns = new Map<number, LyricsAlign>();
+  const uy: UserYomi[] = [];
   let current: string | null = null;
   // 容錯解析（jsonfix.ts）：多行物件、圍欄、說明文字、包成陣列都照樣取出；最後寫到一半的物件寬鬆解析
   const { objects, partial } = parseJsonLines(text, complete);
@@ -412,9 +442,12 @@ export function parseLyrics(text: string, complete = false): ParsedLyrics {
       });
     } else if (obj.type === "align" && Number.isInteger(obj.i) && Array.isArray(obj.map)) {
       aligns.set(obj.i, obj as LyricsAlign);
+    } else if (obj.type === "uyomi") {
+      if (typeof obj.t === "string" && obj.t && typeof obj.r === "string" && (!obj.r || isKanaReading(obj.r)))
+        uy.push({ type: "uyomi", t: obj.t, r: obj.r, ...(typeof obj.ln === "string" && obj.ln ? { ln: obj.ln } : {}) });
     } else sections.set(obj.type, obj);
   }
-  return { lines, sections, aligns, current };
+  return { lines, sections, aligns, uyomi: mergeUserYomi(uy), current };
 }
 
 /**
@@ -581,6 +614,18 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
   const t0 = performance.now();
   let base = keepComplete(partial);
   if (base) base += "\n";
+  // 翻譯中斷後才存的讀音修改與逐詞對照（直接寫進資料庫，不在 partial 裡）：接回來，重試存檔時才不會蓋掉。
+  // 讀音修改以資料庫為準（還原過的不能從 partial 裡復活）
+  {
+    const saved = await api.get(entry.id).catch(() => null);
+    if (saved) {
+      const isUy = (r: string) => /"type"\s*:\s*"uyomi"/.test(r);
+      const rows = keepComplete(saved.detail ?? "").split("\n");
+      const extra = rows.filter((r) => isUy(r) || (/"type"\s*:\s*"align"/.test(r) && !base.includes(r)));
+      base = base.split("\n").filter((r) => !isUy(r)).join("\n");
+      if (extra.length) base += extra.join("\n") + "\n";
+    }
+  }
   // 同時進行的串流各自累積，畫面上依開始順序接在已完成內容後面
   const live = new Map<number, string>();
   let seq = 0;
@@ -782,6 +827,40 @@ export function alignLine(entry: Entry, i: number, tokens: { t: string }[], zh: 
   aligning.set(key, p);
   p.catch(() => aligning.delete(key));
   return p;
+}
+
+/**
+ * 存使用者改的讀音（r 空字串＝還原）。翻譯還在跑時交給翻譯流程一起存；否則讀最新內容、拿掉同一個詞與範圍的舊紀錄再加上新的。
+ */
+const USER_YOMI = new Map<number, UserYomi[]>();
+/** 這次開 App 之後改過的讀音（已完成的翻譯工作保留的是舊內容，所以另外記；重開 App 時從資料庫讀） */
+export const editedYomi = (entryId: number): UserYomi[] => USER_YOMI.get(entryId) ?? [];
+export function saveUserYomi(entryId: number, u: UserYomi): Promise<void> {
+  USER_YOMI.set(entryId, [...editedYomi(entryId), u]);
+  const line = JSON.stringify(u);
+  if (RUNNING.has(entryId)) {
+    EXTRA.set(entryId, [...(EXTRA.get(entryId) ?? []), line]);
+    return Promise.resolve();
+  }
+  return patchDetail(entryId, (raw) => {
+    const partialMark = raw.includes("<!--partial-->");
+    const kept = raw
+      .replace("<!--partial-->", "")
+      .split("\n")
+      .filter((r) => {
+        if (!r.includes('"uyomi"')) return true;
+        try {
+          const o = JSON.parse(r.trim());
+          return !(o?.type === "uyomi" && uyKey(o) === uyKey(u));
+        } catch {
+          return true;
+        }
+      })
+      .join("\n")
+      .replace(/\n*$/, "\n");
+    // 還原時不必留紀錄（舊紀錄已拿掉）
+    return `${kept}${u.r ? line + "\n" : ""}${partialMark ? "<!--partial-->" : ""}`;
+  });
 }
 
 /** 給問ZAKO先生的背景：歌名、演唱者、逐行歌詞與翻譯、寓意總結。 */

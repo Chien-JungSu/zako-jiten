@@ -53,6 +53,8 @@ export interface SentenceToken {
   pos?: string;
   /** 本機分詞的活用說明（寒かった →「過去」），小卡顯示「原形 寒い・過去」 */
   form?: string;
+  /** 歌詞：讀音和辭典不同（歌唱讀音），是 AI 標的還是使用者改的；振假名換顏色 */
+  yomi?: "ai" | "user";
 }
 
 export interface SentenceCore {

@@ -1219,3 +1219,28 @@ b.kun { color: var(--kun); }
 @media (prefers-reduced-motion: reduce) { .notice-backdrop { animation: none; } }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 .ja-fail { color: var(--danger); display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; overflow-wrap: anywhere; }
+
+/* 歌詞的特殊讀音（使用者 2026-12-20 要求）：AI 標的歌唱讀音藍色、使用者改的綠色；振假名可以點來改 */
+.ly-ja > .tok > .tok-text rt, .ly-ja > span > ruby rt { cursor: pointer; }
+.ly-ja > .tok > .tok-text rt:hover, .ly-ja > span > ruby rt:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* 只標那個詞本身（不影響詞下方打開的小卡） */
+.yomi-ai > .tok-text rt, .yomi-ai > ruby rt, .yomi-ai-text { color: var(--kun); }
+.yomi-user > .tok-text rt, .yomi-user > ruby rt { color: var(--ok); }
+.mini-yomi { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.mini-yomi .yomi-ai { color: var(--kun); }
+.mini-yomi .yomi-user { color: var(--ok); }
+.ly-yomi-edit { margin: 6px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2, var(--panel)); display: flex; flex-direction: column; gap: 8px; }
+.ly-yomi-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ly-yomi-word { font-size: 18px; }
+.ly-yomi-input { width: 9em; max-width: 100%; padding: 5px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 16px; }
+.ly-yomi-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ly-yomi-all { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: inherit; padding: 2px 0; cursor: pointer; font: inherit; }
+.ly-yomi-all .pick-box { width: 16px; height: 16px; border-radius: 5px; }
+.ly-yomi-all.on .pick-box { background: var(--accent); border-color: var(--accent); }
+.ly-legend { display: inline-flex; gap: 10px; margin-left: 6px; }
+.ly-legend .yomi-ai-text { color: var(--kun); }
+.ly-legend .yomi-user-text { color: var(--ok); }
+.lyrics-print .yomi-ai rt { color: #3b4fc0; }
+.lyrics-print .yomi-user rt { color: #1f7a48; }
+.lyrics-print.dark .yomi-ai rt { color: #9aa8ff; }
+.lyrics-print.dark .yomi-user rt { color: #5fd08f; }

@@ -11,14 +11,17 @@ import { Ruby, useReadingsVersion } from "./Ruby";
 import { dropRepeated, toTrad } from "../lib/zh";
 
 /** 日文片段：振假名由程式依讀音對齊，不吃 AI 手寫的標記。 */
-export function Ja({ text, reading }: { text: string; reading?: string }) {
+export function Ja({ text, reading, forced }: { text: string; reading?: string; forced?: boolean }) {
   useReadingsVersion();
   // 分詞裡的空白（英文歌詞「La la la」、「Ohh, I love you」的詞間空格）原樣保留，不被 clean() 去掉
   if (typeof text === "string" && text && !text.trim()) return <>{" "}</>;
   const t = clean(text);
   const parts = furigana(t, reading);
+  if (parts.some((p) => p.r)) return <Ruby parts={parts} />;
+  // 指定的讀音（歌詞的歌唱讀音、使用者改的）對不上逐字：整個詞標這個讀音，不退回辭典讀音
+  if (forced && reading && /[\p{Script=Han}々]/u.test(t)) return <Ruby parts={[{ t, r: reading }]} />;
   // 沒有讀音或讀音對不上（整段不標）時，改用辭典與訓讀逐詞補標
-  return <Ruby parts={parts.some((p) => p.r) ? parts : fallbackRuby(t)} />;
+  return <Ruby parts={fallbackRuby(t)} />;
 }
 
 /** 移除 AI 偶爾仍會混進來的 Markdown 或振假名記法。 */
