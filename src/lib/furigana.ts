@@ -34,6 +34,12 @@ function plausible(kanji: string, reading: string): boolean {
 }
 
 const isKanji = (c: string) => /[㐀-鿿豈-﫿々〆ヶ]/.test(c);
+const isDigit = (c: string) => /[0-9０-９]/.test(c);
+const toHalf = (c: string) => (/[０-９]/.test(c) ? String.fromCharCode(c.charCodeAt(0) - 0xfee0) : c);
+// 數字念法的第一個假名（第3 不能分成 だ｜いさん）
+const DIGIT_INITIALS: Record<string, string> = {
+  "0": "ぜれまお", "1": "いひじせ", "2": "にふ", "3": "さみ", "4": "よしす", "5": "ごいこ", "6": "ろむ", "7": "なしひ", "8": "はやほ", "9": "きくこ",
+};
 
 export function toHiragana(s: string): string {
   return s.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
@@ -47,13 +53,16 @@ export function furigana(surface: string, reading: string | null | undefined, st
   if (!surface) return [];
   if (!reading || ![...surface].some(isKanji)) return [{ t: surface }];
   // 切成漢字段與非漢字段
-  const runs: { t: string; kanji: boolean }[] = [];
-  for (const c of surface) {
+  // 數字（8.8畳、3人、１本）：讀音裡有數字的念法，數字本身不標振假名，只分走那一段讀音
+  const runs: { t: string; kanji: boolean; num?: boolean }[] = [];
+  const cs = [...surface];
+  cs.forEach((c, i) => {
     const k = isKanji(c);
+    const num = isDigit(c) || (/[.,．，]/.test(c) && isDigit(cs[i - 1] ?? "") && isDigit(cs[i + 1] ?? ""));
     const last = runs[runs.length - 1];
-    if (last && last.kanji === k) last.t += c;
-    else runs.push({ t: c, kanji: k });
-  }
+    if (last && last.kanji === k && !!last.num === num) last.t += c;
+    else runs.push({ t: c, kanji: k, num: num || undefined });
+  });
   const norm = (s: string) => toHiragana(s).replace(/[\s・、。,.!?！？「」『』（）()〜~]/g, "");
   const rd = norm(reading);
   // 讀音必須全是假名：AI 偶爾把中文詞配上漢語拼音（zhídào…），這種一律不標
@@ -66,6 +75,18 @@ export function furigana(surface: string, reading: string | null | undefined, st
   const solve = (i: number, pos: number): string[] | null => {
     if (i === runs.length) return pos === rd.length ? [] : null;
     const r = runs[i];
+    if (r.num) {
+      // 由長到短：數字念法通常比助數詞長，先短會把「はちじょう」切成 は｜ちじょう（畳 也能念ち…）。
+      // 後面必須接著漢字段（才有讀音可以分），且整段至少一拍、最多每位數 6 拍
+      const max = Math.min([...r.t].length * 6, rd.length - pos);
+      const d = DIGIT_INITIALS[toHalf([...r.t][0])] ?? "";
+      for (let len = max; len >= 1; len--) {
+        if (!d.includes(rd[pos])) break;
+        const rest = solve(i + 1, pos + len);
+        if (rest) return [rd.slice(pos, pos + len), ...rest];
+      }
+      return null;
+    }
     if (!r.kanji) {
       const lit = norm(r.t);
       return rd.startsWith(lit, pos) ? solve(i + 1, pos + lit.length) : null;
@@ -82,7 +103,13 @@ export function furigana(surface: string, reading: string | null | undefined, st
   const got = solve(0, 0);
   if (!got) return [{ t: surface }];
   let g = 0;
-  return runs.map((r) => (r.kanji ? { t: r.t, r: got[g++] } : { t: r.t }));
+  return runs.map((r) => {
+    if (r.num) {
+      g++;
+      return { t: r.t };
+    }
+    return r.kanji ? { t: r.t, r: got[g++] } : { t: r.t };
+  });
 }
 
 /**

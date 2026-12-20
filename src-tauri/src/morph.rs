@@ -220,6 +220,7 @@ const COMPOUND_V: &[&str] = &["始める", "続ける", "出す", "込む", "合
 /// 1. MeCab 形態素（保留活用型、活用形）→ 2. 未知詞整段 → 3. 辭典保護 → 4. 合併活用鏈等成顯示詞。
 pub fn tokenize_line(tagger: &mut Tagger<Arc<Dictionary>>, line: &str) -> Vec<Tok> {
     let ms = morphemes(tagger, line);
+    let ms = merge_decimal(ms);
     let ms = merge_unknown(ms);
     let ms = protect(ms);
     group(ms)
@@ -234,8 +235,11 @@ fn is_break(c: char) -> bool {
 fn morphemes(tagger: &mut Tagger<Arc<Dictionary>>, line: &str) -> Vec<M> {
     let mut out = Vec::new();
     let mut seg = String::new();
-    for c in line.chars() {
-        if is_break(c) {
+    let cs: Vec<char> = line.chars().collect();
+    for (i, &c) in cs.iter().enumerate() {
+        // 小數點與千分位（8.8、1,000）夾在數字中間時不切開，交給 merge_decimal 合成一個數
+        let in_number = matches!(c, '.' | ',') && i > 0 && is_digit(cs[i - 1]) && cs.get(i + 1).is_some_and(|&n| is_digit(n));
+        if is_break(c) && !in_number {
             if !seg.is_empty() {
                 out.extend(morphemes_seg(tagger, &seg));
                 seg.clear();
@@ -247,6 +251,38 @@ fn morphemes(tagger: &mut Tagger<Arc<Dictionary>>, line: &str) -> Vec<M> {
     }
     if !seg.is_empty() {
         out.extend(morphemes_seg(tagger, &seg));
+    }
+    out
+}
+
+fn is_digit(c: char) -> bool {
+    c.is_ascii_digit() || ('０'..='９').contains(&c)
+}
+
+/// MeCab 把「8.8」切成 8｜.｜8（點是サ変接続名詞），「8.8畳」就只剩「8畳」和助數詞合併，前面的「8.」沒有讀音。
+/// 把「數字＋小數點／千分位＋數字」合成一個數詞，讀音照 number_reading（はってんはち）。
+fn merge_decimal(ms: Vec<M>) -> Vec<M> {
+    let num = |m: &M| !m.gap && m.f1 == "数" && m.t.chars().all(is_digit);
+    let mut out: Vec<M> = Vec::with_capacity(ms.len());
+    let mut i = 0;
+    while i < ms.len() {
+        if num(&ms[i]) {
+            let mut t = ms[i].t.clone();
+            let mut j = i + 1;
+            while j + 1 < ms.len() && matches!(ms[j].t.as_str(), "." | "．" | "," | "，") && num(&ms[j + 1]) {
+                t.push_str(&ms[j].t);
+                t.push_str(&ms[j + 1].t);
+                j += 2;
+            }
+            if j > i + 1 {
+                let r = number_reading(&t).unwrap_or_default();
+                out.push(M { t, r, ..ms[i].clone() });
+                i = j;
+                continue;
+            }
+        }
+        out.push(ms[i].clone());
+        i += 1;
     }
     out
 }
@@ -716,19 +752,75 @@ fn group_reading(parts: &[&M], kind: Kind) -> String {
     parts.iter().map(|m| m.r.as_str()).collect()
 }
 
-/// 阿拉伯數字（半形、全形）1～99 的念法；其他回傳 None（漢數字用 MeCab 的讀音）。
+/// 阿拉伯數字（半形、全形）的念法：整數到 9999万（2026→にせんにじゅうろく），千分位逗號略過，
+/// 小數念成「整數＋てん＋逐位」（8.8→はってんはち、0.5→れいてんご）。念不出來回傳 None。
 fn number_reading(s: &str) -> Option<String> {
-    let d: String = s.chars().map(|c| if ('０'..='９').contains(&c) { char::from_u32(c as u32 - '０' as u32 + '0' as u32).unwrap() } else { c }).collect();
-    let n: u32 = d.parse().ok().filter(|_| d.chars().all(|c| c.is_ascii_digit()))?;
     const ONES: [&str; 10] = ["ぜろ", "いち", "に", "さん", "よん", "ご", "ろく", "なな", "はち", "きゅう"];
-    match n {
-        0..=9 => Some(ONES[n as usize].into()),
-        10..=99 => {
-            let (t, o) = (n / 10, n % 10);
-            let tens = if t == 1 { "じゅう".to_string() } else { format!("{}じゅう", ONES[t as usize]) };
-            Some(if o == 0 { tens } else { format!("{tens}{}", ONES[o as usize]) })
+    let d: String = s
+        .chars()
+        .filter(|c| !matches!(c, ',' | '，'))
+        .map(|c| match c {
+            '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32).unwrap(),
+            '．' => '.',
+            _ => c,
+        })
+        .collect();
+    let (int, frac) = match d.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (d.as_str(), None),
+    };
+    if int.is_empty() || !int.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let digit = |c: char| ONES[c.to_digit(10).unwrap() as usize];
+    // 007 這類補零的數字逐位念
+    let int_r = if int.len() > 1 && int.starts_with('0') {
+        int.chars().map(digit).collect::<String>()
+    } else {
+        let n: u64 = int.parse().ok().filter(|n| *n < 100_000_000)?;
+        if n == 0 {
+            if frac.is_some() { "れい".into() } else { "ぜろ".into() }
+        } else {
+            kanji_number_reading(&to_kanji_number(n))?
         }
-        _ => None,
+    };
+    let Some(frac) = frac else { return Some(int_r) };
+    if frac.is_empty() || !frac.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    // 「點」前面的促音：1.5 いってん、8.8 はってん、10.5 じゅってん
+    let mut head = int_r;
+    for (from, to) in [("いち", "いっ"), ("はち", "はっ"), ("じゅう", "じゅっ")] {
+        if head.ends_with(from) {
+            head = format!("{}{to}", &head[..head.len() - from.len()]);
+            break;
+        }
+    }
+    Some(format!("{head}てん{}", frac.chars().map(digit).collect::<String>()))
+}
+
+/// 1～99999999 換成漢數字（2026→二千二十六、10000→一万），交給 kanji_number_reading 念（含百・千的音便）。
+fn to_kanji_number(n: u64) -> String {
+    const K: [&str; 10] = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+    let section = |x: u64| -> String {
+        let mut out = String::new();
+        for (unit, v) in [("千", x / 1000 % 10), ("百", x / 100 % 10), ("十", x / 10 % 10)] {
+            if v > 0 {
+                if v > 1 {
+                    out.push_str(K[v as usize]);
+                }
+                out.push_str(unit);
+            }
+        }
+        out.push_str(K[(x % 10) as usize]);
+        out
+    };
+    let (hi, lo) = (n / 10000, n % 10000);
+    if hi > 0 {
+        let h = section(hi);
+        format!("{}万{}", if h.is_empty() { "一".into() } else { h }, section(lo))
+    } else {
+        section(lo)
     }
 }
 
@@ -950,6 +1042,15 @@ mod tests {
             ("十分後", "十分(じゅうぶん)|後(ご)"),
             ("これから先何十年分の", "これから|先(さき)|何十年分(なんじゅうねんぶん)|の"),
             ("十年分", "十年分(じゅうねんぶん)"),
+            // 小數、千分位、三位數以上的阿拉伯數字（8.8畳 原本切成 8|.|8畳，8. 沒有讀音）
+            ("8.8畳の部屋", "8.8畳(はってんはちじょう)|の|部屋(へや)"),
+            ("８．８畳", "８．８畳(はってんはちじょう)"),
+            ("0.5秒", "0.5秒(れいてんごびょう)"),
+            ("1.5倍", "1.5倍(いってんごばい)"),
+            ("1,000円", "1,000円(せんえん)"),
+            ("100人", "100人(ひゃくにん)"),
+            ("2026年", "2026年(にせんにじゅうろくねん)"),
+            ("1本", "1本(いっぽん)"),
             // 標點、括號不黏在詞上
             ("(落ちてく過去は)", "(|落ちてく(おちてく)|過去(かこ)|は|)"),
         ];
