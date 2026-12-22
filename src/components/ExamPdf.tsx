@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, ExamRecord } from "../lib/api";
 import { ROLE_LABEL } from "../lib/examAudio";
-import { QTYPE_LABEL, SECTION_LABEL } from "../lib/examBlueprint";
+import { buildQuestionNumbers, formatExamLabel, QTYPE_LABEL, SECTION_LABEL } from "../lib/examBlueprint";
 import type { ExamAnswerState, ExamPaperData, ExamPassage, ExamQuestion, ExamReview, ExamScore } from "../lib/examTypes";
 import { furigana } from "../lib/furigana";
 import { Icon } from "./Icons";
@@ -118,10 +118,12 @@ function ExamPrint({
   measure?: boolean;
 }) {
   const isReview = opts.sheet === "review";
+  const examLabel = formatExamLabel(exam);
+  const qNums = buildQuestionNumbers(data);
   return (
     <div className={`exam-print ${opts.theme}${preview ? " preview" : ""}${measure ? " preview measure" : ""}`} aria-hidden>
       <header className="ep-head">
-        <h1>{exam.title}{opts.sheet === "blank" ? "（試題卷）" : "（試題與詳解）"}</h1>
+        <h1>{examLabel}{opts.sheet === "blank" ? "（試題卷）" : "（試題與詳解）"}</h1>
         <div className="ep-meta">
           JLPT {exam.level}　｜　{exam.practice ? "練習模式" : "實戰模式"}
           {isReview && score
@@ -156,6 +158,7 @@ function ExamPrint({
               if (showP && p) shownP.add(p.id);
               const picked = answers[q.id]?.choice;
               const ok = picked === q.answer;
+              const qno = qNums.byId.get(q.id);
               return (
                 <div key={q.id}>
                   {showP && p && (
@@ -167,7 +170,7 @@ function ExamPrint({
                   )}
                   <div className="ep-q">
                     <div className="ep-q-head">
-                      <b>{qi + 1}. [{QTYPE_LABEL[q.qtype]}]</b>
+                      <b>{qno ? `Q${qno}.` : `${qi + 1}.`} [{QTYPE_LABEL[q.qtype]}]</b>
                       {isReview && (
                         <span className={`ep-mark ${ok ? "ok" : "bad"}`}>
                           {ok ? "答對" : picked == null ? "未作答" : "答錯"}
@@ -318,7 +321,7 @@ export function ExamPdfDialog({
         }
       }
       const suffix = opts.sheet === "blank" ? "試題卷" : opts.onlyWrong ? "錯題詳解" : "詳解卷";
-      const path = await api.examPdfSave(`${exam.title} - ${suffix}`);
+      const path = await api.examPdfSave(`${formatExamLabel(exam)} - ${suffix}`);
       setStatus({ ok: true, text: `已存到 ${path}`, path });
     } catch (e: any) {
       setStatus({ ok: false, text: `匯出失敗：${String(e?.message ?? e)}` });

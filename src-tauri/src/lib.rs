@@ -706,6 +706,16 @@ fn exam_list(state: State<AppState>, limit: Option<i64>) -> R<Vec<store::ExamSum
 }
 
 #[tauri::command]
+fn exam_rename(state: State<AppState>, id: i64, title: String) -> R<()> {
+    let t = title.trim();
+    if t.is_empty() {
+        return Err("名稱不能是空的".into());
+    }
+    let t: String = t.chars().take(80).collect();
+    state.store.lock().unwrap().exam_rename(id, &t).map_err(e)
+}
+
+#[tauri::command]
 fn exam_delete(state: State<AppState>, id: i64) -> R<()> {
     state.store.lock().unwrap().exam_delete(id).map_err(e)
 }
@@ -857,6 +867,7 @@ pub fn run() {
             exam_save,
             exam_get,
             exam_list,
+            exam_rename,
             exam_delete,
             exam_mistake_upsert,
             exam_mistake_list,

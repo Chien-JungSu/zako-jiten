@@ -1,4 +1,4 @@
-import type { ExamMode, ExamQType, ExamSectionId, JlptLevel } from "./examTypes";
+import type { ExamMode, ExamPaperData, ExamQType, ExamSectionId, JlptLevel } from "./examTypes";
 
 export const JLPT_LEVELS: JlptLevel[] = ["N5", "N4", "N3", "N2", "N1"];
 
@@ -197,4 +197,43 @@ export function modeLabel(mode: ExamMode, single?: ExamSectionId): string {
 export function makeExamTitle(level: JlptLevel, mode: ExamMode, single?: ExamSectionId): string {
   if (mode === "mistakes") return `JLPT ${level} 錯題重練`;
   return `JLPT ${level} ${modeLabel(mode, single)}`;
+}
+
+/** 模擬考流水號格式化為 #001（超過 999 自動延伸）。 */
+export function formatExamCode(seq?: number | null): string {
+  if (!seq || seq <= 0) return "";
+  return `#${String(seq).padStart(3, "0")}`;
+}
+
+/** 模擬考完整顯示名稱（如「#001 JLPT N3 完整模擬考」）。 */
+export function formatExamLabel(exam: { seq?: number | null; title: string }): string {
+  const code = formatExamCode(exam.seq);
+  return code ? `${code} ${exam.title}` : exam.title;
+}
+
+/** 錯題本出處標籤（如「#001 - Q14」）。 */
+export function formatMistakeRef(examSeq?: number | null, qno?: number | null): string {
+  const code = formatExamCode(examSeq);
+  const q = qno && qno > 0 ? `Q${qno}` : "";
+  if (code && q) return `${code} - ${q}`;
+  return code || q;
+}
+
+/** 依考科順序計算整份考卷的 1-based 全卷連續題號。 */
+export function buildQuestionNumbers(data?: ExamPaperData | null): {
+  byId: Map<string, number>;
+  offsets: number[];
+  total: number;
+} {
+  const byId = new Map<string, number>();
+  const offsets: number[] = [];
+  let total = 0;
+  for (const sec of data?.sections ?? []) {
+    offsets.push(total);
+    for (const q of sec.questions ?? []) {
+      total += 1;
+      byId.set(q.id, total);
+    }
+  }
+  return { byId, offsets, total };
 }

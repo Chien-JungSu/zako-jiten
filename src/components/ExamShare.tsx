@@ -4,6 +4,7 @@ import { toPng } from "html-to-image";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ExamRecord } from "../lib/api";
+import { formatExamLabel } from "../lib/examBlueprint";
 import type { ExamReview, ExamScore } from "../lib/examTypes";
 import { Icon } from "./Icons";
 import { SOCIAL, ShareTheme } from "./Share";
@@ -39,9 +40,10 @@ function dataUrlBytes(url: string): Uint8Array {
 }
 
 function shareText(exam: ExamRecord, score: ExamScore): string {
+  const label = formatExamLabel(exam);
   const headline = score.scaled
-    ? `${exam.title} 模擬換算 ${score.total}/180（${score.passed ? "模擬合格" : "再接再厲"}）`
-    : `${exam.title} 正確率 ${score.rate}%（${score.correct}/${score.totalQuestions}）`;
+    ? `${label} 模擬換算 ${score.total}/180（${score.passed ? "模擬合格" : "再接再厲"}）`
+    : `${label} 正確率 ${score.rate}%（${score.correct}/${score.totalQuestions}）`;
   return `${headline}\n#JLPT #日文學習 #ZAKO辞典 ${APP_URL}`;
 }
 
@@ -78,7 +80,7 @@ export function ExamShareCard({
         </span>
       </div>
 
-      <h1 className="sc-exam-title">{exam.title}</h1>
+      <h1 className="sc-exam-title">{formatExamLabel(exam)}</h1>
 
       <div className="sc-exam-score-box">
         <div className="sc-exam-big">
@@ -206,7 +208,7 @@ export function ExamShareDialog({
     };
   }, [exam, score, review, mode, logo, theme]);
 
-  const fileName = `ZAKO辞典-${exam.title}`.slice(0, 48);
+  const fileName = `ZAKO辞典-${formatExamLabel(exam)}`.slice(0, 56);
   const save = async () => {
     if (!png) return;
     try {

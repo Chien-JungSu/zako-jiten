@@ -1,20 +1,21 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import { QTYPE_LABEL, SECTION_LABEL } from "../lib/examBlueprint";
+import { formatExamLabel, formatMistakeRef, QTYPE_LABEL, SECTION_LABEL } from "../lib/examBlueprint";
 import type { ExamAnswerState, ExamPassage, ExamQuestion } from "../lib/examTypes";
 import { AskSamples, ChatView } from "./ChatView";
 import { Icon } from "./Icons";
 import { Zako } from "./Zako";
 
 function buildQuestionContext(
-  examTitle: string,
+  examLabel: string,
+  qLabel: string,
   q: ExamQuestion,
   passage: ExamPassage | undefined,
   ans: ExamAnswerState | undefined,
 ): string {
   const lines: string[] = [
-    `考卷：${examTitle}`,
-    `題目：${SECTION_LABEL[q.section]} / ${QTYPE_LABEL[q.qtype]}（題號 ${q.id}）`,
+    `考卷：${examLabel}`,
+    `題目：${SECTION_LABEL[q.section]} / ${QTYPE_LABEL[q.qtype]}（題號 ${qLabel}）`,
   ];
   if (passage) {
     lines.push(`文章標題：${passage.title || "（無）"}`);
@@ -44,14 +45,18 @@ function buildQuestionContext(
 /** 檢討模式／即時對答案的「問ZAKO先生這題」浮動對話窗（以 ref_key 存進 chats）。 */
 export function ExamZakoPanel({
   examId,
+  examSeq,
   examTitle,
+  qno,
   question,
   passage,
   answerState,
   onClose,
 }: {
   examId: number;
+  examSeq?: number;
   examTitle: string;
+  qno?: number;
   question: ExamQuestion;
   passage?: ExamPassage;
   answerState?: ExamAnswerState;
@@ -69,7 +74,10 @@ export function ExamZakoPanel({
       .catch(() => setChatId(null));
   }, [refKey]);
 
-  const title = `${examTitle}・${QTYPE_LABEL[question.qtype]}`;
+  const examLabel = formatExamLabel({ seq: examSeq, title: examTitle });
+  const qLabel = qno && qno > 0 ? `Q${qno}` : question.id;
+  const refLabel = formatMistakeRef(examSeq, qno) || qLabel;
+  const title = `${examLabel}・${qLabel}・${QTYPE_LABEL[question.qtype]}`;
   const samples = [
     "為什麼其他選項不能選？幫我逐一比較",
     "這題的核心文法或單字可以再舉兩個例句嗎？",
@@ -82,7 +90,7 @@ export function ExamZakoPanel({
         <Zako size={40} />
         <div className="zako-title">
           <b>問ZAKO先生這題</b>
-          <span className="muted">{QTYPE_LABEL[question.qtype]}・{question.id}</span>
+          <span className="muted">{refLabel}・{QTYPE_LABEL[question.qtype]}</span>
         </div>
         <button className="icon-btn" onClick={onClose} title="收起" aria-label="收起">
           <Icon name="x" size={17} />
@@ -92,7 +100,7 @@ export function ExamZakoPanel({
         <ChatView
           chatId={chatId}
           refKey={refKey}
-          getContext={async () => buildQuestionContext(examTitle, question, passage, answerState)}
+          getContext={async () => buildQuestionContext(examLabel, qLabel, question, passage, answerState)}
           title={title}
           draftId={`exam-${examId}-${question.id}`}
           onSaved={(id) => setChatId(id)}

@@ -120,6 +120,7 @@ export interface TtsSpeaker {
 
 export interface ExamRecord {
   id: number;
+  seq: number;
   level: string;
   mode: string;
   practice: boolean;
@@ -139,6 +140,7 @@ export interface ExamRecord {
 
 export interface ExamSummary {
   id: number;
+  seq: number;
   level: string;
   mode: string;
   practice: boolean;
@@ -156,6 +158,8 @@ export interface ExamMistake {
   id: number;
   qkey: string;
   exam_id: number | null;
+  exam_seq: number;
+  qno: number;
   level: string;
   section: string;
   qtype: string;
@@ -166,6 +170,8 @@ export interface ExamMistake {
   wrong_count: number;
   created_at: number;
   updated_at: number;
+  exam_exists?: boolean;
+  exam_title?: string | null;
 }
 
 export interface ClearOptions {
@@ -545,6 +551,7 @@ export const api = {
     invoke<number>("exam_save", {
       exam: {
         id: 0,
+        seq: 0,
         practice: false,
         instant_check: false,
         status: "in_progress",
@@ -562,8 +569,11 @@ export const api = {
     }),
   examGet: (id: number) => invoke<ExamRecord | null>("exam_get", { id }),
   examList: (limit = 100) => invoke<ExamSummary[]>("exam_list", { limit }),
+  examRename: (id: number, title: string) => invoke<void>("exam_rename", { id, title }),
   examDelete: (id: number) => invoke<void>("exam_delete", { id }),
-  examMistakeUpsert: (mistake: Omit<ExamMistake, "id" | "mastered" | "wrong_count" | "created_at" | "updated_at">) =>
+  examMistakeUpsert: (
+    mistake: Omit<ExamMistake, "id" | "mastered" | "wrong_count" | "created_at" | "updated_at" | "exam_exists" | "exam_title">,
+  ) =>
     invoke<number>("exam_mistake_upsert", {
       mistake: { id: 0, mastered: false, wrong_count: 1, created_at: 0, updated_at: 0, ...mistake },
     }),

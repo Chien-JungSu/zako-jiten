@@ -3,7 +3,7 @@
 // 切換分頁不取消；沒人在看模擬考時完成／失敗／被截斷送出 exam-job 事件。
 import { useEffect, useState } from "react";
 import { api, ExamRecord, TRUNCATED_MSG } from "./api";
-import { buildBlueprint, SECTION_LABEL } from "./examBlueprint";
+import { buildBlueprint, formatExamLabel, SECTION_LABEL } from "./examBlueprint";
 import { streamExamSection } from "./examGen";
 import type { ExamConfig, ExamPaperData, ExamSectionId } from "./examTypes";
 
@@ -18,6 +18,7 @@ export interface ExamJobNotice {
 
 interface ActiveJob {
   examId: number;
+  seq: number;
   title: string;
   config: ExamConfig;
   data: ExamPaperData;
@@ -38,6 +39,10 @@ export const setActiveExamId = (id: number | null) => {
 };
 export const setExamTabVisible = (v: boolean) => {
   examTabVisible = v;
+};
+export const updateExamJobTitle = (examId: number, title: string) => {
+  const j = JOBS.get(examId);
+  if (j) j.title = title;
 };
 
 const notify = (examId: number) => {
@@ -138,7 +143,7 @@ async function runQueue(job: ActiveJob, onlySection?: ExamSectionId) {
         if (msg === TRUNCATED_MSG) {
           fireNotice({
             examId: job.examId,
-            title: job.title,
+            title: formatExamLabel({ seq: job.seq, title: job.title }),
             sectionId: sec.id,
             ok: false,
             error: msg,
@@ -157,7 +162,7 @@ async function runQueue(job: ActiveJob, onlySection?: ExamSectionId) {
   if (!job.ctl.signal.aborted && !examTabVisible) {
     fireNotice({
       examId: job.examId,
-      title: job.title,
+      title: formatExamLabel({ seq: job.seq, title: job.title }),
       ok: !anyError,
       error: lastError,
       truncated: lastError?.includes(TRUNCATED_MSG) ?? false,
@@ -176,6 +181,7 @@ export function startExamGeneration(exam: ExamRecord) {
     : { sections: [] };
   const job: ActiveJob = {
     examId: exam.id,
+    seq: exam.seq ?? 0,
     title: exam.title,
     config: exam.config as ExamConfig,
     data,
@@ -195,6 +201,7 @@ export function retryExamSection(exam: ExamRecord, sectionId: ExamSectionId) {
   if (!job) {
     job = {
       examId: exam.id,
+      seq: exam.seq ?? 0,
       title: exam.title,
       config: exam.config as ExamConfig,
       data: exam.data?.sections ? JSON.parse(JSON.stringify(exam.data)) : { sections: [] },
@@ -205,6 +212,8 @@ export function retryExamSection(exam: ExamRecord, sectionId: ExamSectionId) {
     };
     JOBS.set(exam.id, job);
   } else {
+    job.seq = exam.seq ?? job.seq;
+    job.title = exam.title;
     job.ctl = new AbortController();
   }
   const sec = job.data.sections.find((s) => s.id === sectionId);

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, Entry, ExamRecord } from "../lib/api";
-import { QTYPE_LABEL, SECTION_LABEL, SECTION_SHORT } from "../lib/examBlueprint";
+import { buildQuestionNumbers, formatExamCode, QTYPE_LABEL, SECTION_LABEL, SECTION_SHORT } from "../lib/examBlueprint";
 import { retryExamSection, useExamJob } from "../lib/examJobs";
 import type {
   ExamAnswerState,
@@ -48,6 +48,8 @@ export function ExamRunner({
     [job?.data, exam.data],
   );
   const sections = data?.sections ?? [];
+  // job.data 會在串流中直接更新 sec.questions（同一物件參照），不可只依 [data] memo
+  const qNums = buildQuestionNumbers(data);
 
   const [answers, setAnswers] = useState<Record<string, ExamAnswerState>>(() => (exam.answers ?? {}) as Record<string, ExamAnswerState>);
   const [secIdx, setSecIdx] = useState(0);
@@ -287,6 +289,11 @@ export function ExamRunner({
         </button>
 
         <div className="ex-top-meta">
+          {exam.seq > 0 && (
+            <span className="ex-code" title={exam.title}>
+              {formatExamCode(exam.seq)}
+            </span>
+          )}
           <span className="tag jlpt small">JLPT {level}</span>
           <span className="ex-mode-chip">{exam.practice ? "練習" : "實戰"}</span>
         </div>
@@ -406,7 +413,8 @@ export function ExamRunner({
           <section className="panel ex-q-card">
             <div className="ex-q-top">
               <div className="ex-q-badges">
-                <span className="ex-q-no">第 {qIdx + 1} / {currentSec.questions.length} 題</span>
+                <span className="ex-q-no">Q{(qNums.offsets[secIdx] ?? 0) + qIdx + 1}</span>
+                <span className="muted small">{SECTION_SHORT[currentSec.id]} {qIdx + 1}/{currentSec.questions.length}</span>
                 <span className="badge">{QTYPE_LABEL[currentQ.qtype]}</span>
                 {currentQ.level && exam.mode === "mistakes" && <span className="tag jlpt small">{currentQ.level}</span>}
               </div>
@@ -610,9 +618,10 @@ export function ExamRunner({
                           ]
                             .filter(Boolean)
                             .join(" ");
+                          const globalNo = (qNums.offsets[si] ?? 0) + qi + 1;
                           return (
-                            <button key={q.id} className={cls} onClick={() => jumpTo(si, qi)}>
-                              {qi + 1}
+                            <button key={q.id} className={cls} onClick={() => jumpTo(si, qi)} aria-label={`Q${globalNo}`}>
+                              {globalNo}
                               {st?.flagged && <i className="ex-flag-dot" />}
                             </button>
                           );
@@ -655,7 +664,9 @@ export function ExamRunner({
       {zakoQ && (
         <ExamZakoPanel
           examId={exam.id}
+          examSeq={exam.seq}
           examTitle={exam.title}
+          qno={qNums.byId.get(zakoQ.id) ?? 0}
           question={zakoQ}
           passage={zakoQ.passage_id ? sections.flatMap((s) => s.passages).find((p) => p.id === zakoQ.passage_id) : undefined}
           answerState={answers[zakoQ.id]}

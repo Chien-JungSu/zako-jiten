@@ -1,8 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, Entry, ExamMistake, ExamRecord, ExamSummary, onDataChanged } from "../lib/api";
 import {
   buildBlueprint,
+  buildQuestionNumbers,
   defaultTimeLimitSec,
+  formatExamCode,
+  formatExamLabel,
+  formatMistakeRef,
   JLPT_LEVELS,
   makeExamTitle,
   modeLabel,
@@ -16,6 +20,7 @@ import {
   getActiveExamId,
   setActiveExamId,
   startExamGeneration,
+  updateExamJobTitle,
 } from "../lib/examJobs";
 import { scoreExam } from "../lib/examScoring";
 import type {
@@ -50,6 +55,9 @@ export function ExamPage({
   const [history, setHistory] = useState<ExamSummary[]>([]);
   const [mistakes, setMistakes] = useState<ExamMistake[]>([]);
   const [confirmDelId, setConfirmDelId] = useState<number | null>(null);
+  const [renaming, setRenaming] = useState<{ id: number; text: string } | null>(null);
+  const cancelRenameRef = useRef(false);
+  const [jumpQno, setJumpQno] = useState<number | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   // 新考卷設定
@@ -63,6 +71,7 @@ export function ExamPage({
   // 錯題本篩選
   const [mLevel, setMLevel] = useState<string>("");
   const [mSec, setMSec] = useState<string>("");
+  const [mExamSeq, setMExamSeq] = useState<string>("");
   const [mShowMastered, setMShowMastered] = useState(false);
 
   const loadLobby = async () => {
@@ -93,14 +102,16 @@ export function ExamPage({
     return onDataChanged(() => {
       setActive(null);
       setActiveExamId(null);
+      setJumpQno(null);
       loadLobby();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const openExam = async (id: number) => {
+  const openExam = async (id: number, targetQno: number | null = null) => {
     const ex = await api.examGet(id);
     if (ex) {
+      setJumpQno(targetQno);
       setActive(ex);
       setActiveExamId(ex.id);
       // 還有尚未完成的考科且是進行中時自動續產
@@ -112,6 +123,46 @@ export function ExamPage({
       }
     }
   };
+
+  const saveRename = async () => {
+    if (cancelRenameRef.current) {
+      cancelRenameRef.current = false;
+      setRenaming(null);
+      return;
+    }
+    if (!renaming) return;
+    const { id, text } = renaming;
+    const t = text.trim();
+    setRenaming(null);
+    const old = history.find((h) => h.id === id)?.title;
+    if (!t || t === old) return;
+    try {
+      await api.examRename(id, t);
+      updateExamJobTitle(id, t);
+      loadLobby();
+    } catch {
+      /* 忽略 */
+    }
+  };
+
+  const examFilterOptions = useMemo(() => {
+    const map = new Map<number, { seq: number; label: string }>();
+    for (const m of mistakes) {
+      if (!m.exam_seq || m.exam_seq <= 0 || map.has(m.exam_seq)) continue;
+      const code = formatExamCode(m.exam_seq);
+      const label = m.exam_exists && m.exam_title ? `${code} ${m.exam_title}` : `${code}（已刪除）`;
+      map.set(m.exam_seq, { seq: m.exam_seq, label });
+    }
+    return [...map.values()].sort((a, b) => b.seq - a.seq);
+  }, [mistakes]);
+
+  const activeExamSeq =
+    mExamSeq && examFilterOptions.some((o) => String(o.seq) === mExamSeq) ? mExamSeq : "";
+
+  const visibleMistakes = useMemo(
+    () => (activeExamSeq ? mistakes.filter((m) => String(m.exam_seq) === activeExamSeq) : mistakes),
+    [mistakes, activeExamSeq],
+  );
 
   const startNewExam = async (override?: { level?: JlptLevel; mode?: ExamMode; singleSec?: ExamSectionId }) => {
     setErr(null);
@@ -156,7 +207,7 @@ export function ExamPage({
     setErr(null);
     let qs: ExamQuestion[] = sourceQs ?? [];
     if (!qs.length) {
-      const pool = mistakes.filter((m) => !m.mastered).slice(0, 20);
+      const pool = visibleMistakes.filter((m) => !m.mastered).slice(0, 20);
       qs = pool.map((m) => ({
         ...(m.question as ExamQuestion),
         mistake_id: m.id,
@@ -167,6 +218,15 @@ export function ExamPage({
       setErr("目前沒有可練習的錯題。");
       return;
     }
+    // 不同考卷的錯題可能有相同 q.id（如都是 "v1"），這裡確保每題 id 唯一避免作答與題號撞鍵
+    const usedIds = new Set<string>();
+    qs = qs.map((q, i) => {
+      const base = q.id || `${q.section[0]}${i + 1}`;
+      let uid = base;
+      if (usedIds.has(uid)) uid = `${base}_m${i + 1}`;
+      usedIds.add(uid);
+      return uid === q.id ? q : { ...q, id: uid };
+    });
     const srcPassageMap = new Map<string, ExamPassage>((sourcePassages ?? []).map((p) => [p.id, p]));
     // 依考科分組並還原所屬文章（reading / passage_grammar）
     const secMap = new Map<ExamSectionId, ExamQuestion[]>();
@@ -221,6 +281,7 @@ export function ExamPage({
     });
     const rec = await api.examGet(id);
     if (rec) {
+      setJumpQno(null);
       setActive(rec);
       setActiveExamId(rec.id);
     }
@@ -234,6 +295,7 @@ export function ExamPage({
   ) => {
     cancelExamJob(exam.id);
     const sc = scoreExam(exam.level as JlptLevel, exam.mode as ExamMode, data, answers);
+    const qNums = buildQuestionNumbers(data);
     const updated: ExamRecord = {
       ...exam,
       data,
@@ -245,7 +307,7 @@ export function ExamPage({
     };
     await api.examSave(updated);
 
-    // 寫入錯題本（答錯收錄並附帶所屬文章快照；錯題重練答對自動標記為已掌握）
+    // 寫入錯題本（答錯收錄並附帶所屬文章快照、原始考試編號與全卷題號；錯題重練答對自動標記為已掌握）
     for (const sec of data.sections) {
       const pMap = new Map(sec.passages.map((p) => [p.id, p]));
       for (const q of sec.questions) {
@@ -257,6 +319,8 @@ export function ExamPage({
             .examMistakeUpsert({
               qkey: q.qkey || `${exam.level}|${q.qtype}|${q.stem.slice(0, 40)}`,
               exam_id: exam.id,
+              exam_seq: exam.seq ?? 0,
+              qno: qNums.byId.get(q.id) ?? 0,
               level: q.level || exam.level,
               section: q.section,
               qtype: q.qtype,
@@ -282,6 +346,7 @@ export function ExamPage({
         onExit={(latest) => {
           setActive(null);
           setActiveExamId(null);
+          setJumpQno(null);
           loadLobby();
           if (latest.id) api.examSave(latest).catch(() => {});
         }}
@@ -296,9 +361,17 @@ export function ExamPage({
     return (
       <ExamResult
         exam={active}
+        initialQno={jumpQno}
+        onJumpConsumed={() => setJumpQno(null)}
+        onTitleChanged={(newTitle) => {
+          updateExamJobTitle(active.id, newTitle);
+          setActive((prev) => (prev ? { ...prev, title: newTitle } : prev));
+          loadLobby();
+        }}
         onBack={() => {
           setActive(null);
           setActiveExamId(null);
+          setJumpQno(null);
           loadLobby();
         }}
         onRetake={() => {
@@ -307,12 +380,14 @@ export function ExamPage({
           const ss = (active.config as ExamConfig)?.singleSection;
           setActive(null);
           setActiveExamId(null);
+          setJumpQno(null);
           startNewExam({ level: lv, mode: md === "mistakes" ? "quick" : md, singleSec: ss });
         }}
         onRetryMistakes={(qs) => {
           const activePassages = ((active.data as ExamPaperData)?.sections ?? []).flatMap((s) => s.passages ?? []);
           setActive(null);
           setActiveExamId(null);
+          setJumpQno(null);
           startMistakeDrill(qs, activePassages);
         }}
         onOpenEntry={onOpenEntry}
@@ -347,7 +422,7 @@ export function ExamPage({
             <Icon name="clock" size={18} />
             <div>
               <b>你有 {inProgress.length} 份進行中的模擬考</b>
-              <div className="muted small">{inProgress[0].title}・上次儲存 {new Date(inProgress[0].updated_at).toLocaleString("zh-TW", { hour12: false })}</div>
+              <div className="muted small">{formatExamLabel(inProgress[0])}・上次儲存 {new Date(inProgress[0].updated_at).toLocaleString("zh-TW", { hour12: false })}</div>
             </div>
           </div>
           <button className="btn primary small" onClick={() => openExam(inProgress[0].id)}>
@@ -462,10 +537,10 @@ export function ExamPage({
               考試紀錄（{history.length}）
             </button>
             <button role="tab" aria-selected={lobbyTab === "mistakes"} className={`seg-btn${lobbyTab === "mistakes" ? " on" : ""}`} onClick={() => setLobbyTab("mistakes")}>
-              錯題本（{mistakes.length}）
+              錯題本（{visibleMistakes.length}）
             </button>
           </div>
-          {lobbyTab === "mistakes" && mistakes.some((m) => !m.mastered) && (
+          {lobbyTab === "mistakes" && visibleMistakes.some((m) => !m.mastered) && (
             <button className="btn primary small" onClick={() => startMistakeDrill()}>
               <Icon name="refresh" size={14} /> 開始錯題重練
             </button>
@@ -482,44 +557,84 @@ export function ExamPage({
               {history.map((h) => (
                 <li key={h.id} className="ex-hist-row">
                   <span className="jlpt-slot">{h.level}</span>
-                  <div className="ex-hist-main" onClick={() => openExam(h.id)}>
-                    <b>{h.title}</b>
-                    <div className="muted small">
-                      {h.status === "in_progress" ? "進行中" : "已完成"}・{h.practice ? "練習" : "實戰"}・
-                      {modeLabel(h.mode as ExamMode)}・
-                      {new Date(h.updated_at).toLocaleDateString("zh-TW")}
-                    </div>
-                  </div>
-                  <div className="ex-hist-score">
-                    {h.status === "completed" && h.score ? (
-                      h.score.scaled ? (
-                        <b className={h.score.passed ? "ok-txt" : "bad-txt"}>{h.score.total}/180</b>
-                      ) : (
-                        <b>{h.score.rate}%</b>
-                      )
-                    ) : (
-                      <span className="badge">續考</span>
-                    )}
-                  </div>
-                  {confirmDelId === h.id ? (
-                    <div className="set-line">
-                      <button className="btn small" onClick={() => setConfirmDelId(null)}>取消</button>
-                      <button
-                        className="btn danger small"
-                        onClick={async () => {
-                          await api.examDelete(h.id);
-                          cancelExamJob(h.id);
-                          setConfirmDelId(null);
-                          loadLobby();
+                  {renaming?.id === h.id ? (
+                    <div className="ex-rename">
+                      {h.seq > 0 && <span className="ex-code">{formatExamCode(h.seq)}</span>}
+                      <input
+                        autoFocus
+                        value={renaming.text}
+                        maxLength={80}
+                        aria-label="考卷標題／備註"
+                        onChange={(e) => setRenaming({ id: h.id, text: e.target.value })}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.nativeEvent.isComposing) saveRename();
+                          if (e.key === "Escape") {
+                            cancelRenameRef.current = true;
+                            e.currentTarget.blur();
+                          }
                         }}
-                      >
-                        刪除
-                      </button>
+                        onBlur={saveRename}
+                      />
                     </div>
                   ) : (
-                    <button className="icon-btn" title="刪除紀錄" aria-label="刪除紀錄" onClick={() => setConfirmDelId(h.id)}>
-                      <Icon name="trash" size={15} />
-                    </button>
+                    <>
+                      <div className="ex-hist-main" onClick={() => openExam(h.id)}>
+                        <div className="ex-hist-title">
+                          {h.seq > 0 && <span className="ex-code">{formatExamCode(h.seq)}</span>}
+                          <b>{h.title}</b>
+                        </div>
+                        <div className="muted small">
+                          {h.status === "in_progress" ? "進行中" : "已完成"}・{h.practice ? "練習" : "實戰"}・
+                          {modeLabel(h.mode as ExamMode)}・
+                          {new Date(h.updated_at).toLocaleDateString("zh-TW")}
+                        </div>
+                      </div>
+                      <div className="ex-hist-score">
+                        {h.status === "completed" && h.score ? (
+                          h.score.scaled ? (
+                            <b className={h.score.passed ? "ok-txt" : "bad-txt"}>{h.score.total}/180</b>
+                          ) : (
+                            <b>{h.score.rate}%</b>
+                          )
+                        ) : (
+                          <span className="badge">續考</span>
+                        )}
+                      </div>
+                      {confirmDelId === h.id ? (
+                        <div className="set-line">
+                          <button className="btn small" onClick={() => setConfirmDelId(null)}>取消</button>
+                          <button
+                            className="btn danger small"
+                            onClick={async () => {
+                              await api.examDelete(h.id);
+                              cancelExamJob(h.id);
+                              setConfirmDelId(null);
+                              loadLobby();
+                            }}
+                          >
+                            刪除
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="ex-hist-acts">
+                          <button
+                            className="icon-btn"
+                            title="修改標題／備註"
+                            aria-label="修改標題／備註"
+                            onClick={() => {
+                              cancelRenameRef.current = false;
+                              setRenaming({ id: h.id, text: h.title });
+                            }}
+                          >
+                            <Icon name="pencil" size={14} />
+                          </button>
+                          <button className="icon-btn" title="刪除紀錄" aria-label="刪除紀錄" onClick={() => setConfirmDelId(h.id)}>
+                            <Icon name="trash" size={15} />
+                          </button>
+                        </div>
+                      )}
+                    </>
                   )}
                 </li>
               ))}
@@ -546,6 +661,15 @@ export function ExamPage({
                   ...SECTION_ORDER.map((id) => ({ value: id, label: SECTION_LABEL[id] })),
                 ]}
               />
+              <Dropdown
+                value={activeExamSeq}
+                onChange={setMExamSeq}
+                label="篩選考卷"
+                options={[
+                  { value: "", label: "全部考卷" },
+                  ...examFilterOptions.map((o) => ({ value: String(o.seq), label: o.label })),
+                ]}
+              />
               <button
                 type="button"
                 role="checkbox"
@@ -558,44 +682,65 @@ export function ExamPage({
               </button>
             </div>
 
-            {mistakes.length === 0 ? (
+            {visibleMistakes.length === 0 ? (
               <div className="panel muted" style={{ textAlign: "center" }}>
                 目前沒有符合條件的錯題。
               </div>
             ) : (
               <ul className="panel ex-hist-list">
-                {mistakes.map((m) => (
-                  <li key={m.id} className={`ex-hist-row${m.mastered ? " mastered" : ""}`}>
-                    <span className="jlpt-slot">{m.level}</span>
-                    <div className="ex-hist-main">
-                      <b className="jp">{m.question?.target || String(m.question?.stem ?? "").slice(0, 40)}</b>
-                      <div className="muted small">
-                        {SECTION_LABEL[m.section as ExamSectionId] ?? m.section}・
-                        {QTYPE_LABEL[m.qtype as keyof typeof QTYPE_LABEL] ?? m.qtype}・錯 {m.wrong_count} 次
+                {visibleMistakes.map((m) => {
+                  const refLabel = formatMistakeRef(m.exam_seq, m.qno);
+                  const canJump = !!m.exam_exists && m.exam_id != null;
+                  return (
+                    <li key={m.id} className={`ex-hist-row${m.mastered ? " mastered" : ""}`}>
+                      <span className="jlpt-slot">{m.level}</span>
+                      <div className="ex-hist-main">
+                        <b className="jp">{m.question?.target || String(m.question?.stem ?? "").slice(0, 40)}</b>
+                        <div className="muted small ex-m-meta">
+                          {refLabel &&
+                            (canJump ? (
+                              <button
+                                type="button"
+                                className="ex-ref-badge link"
+                                title={m.exam_title ? `前往 ${formatExamCode(m.exam_seq)} ${m.exam_title} 檢討這題` : `前往 ${refLabel}`}
+                                onClick={() => openExam(m.exam_id!, m.qno > 0 ? m.qno : null)}
+                              >
+                                {refLabel}
+                              </button>
+                            ) : (
+                              <span className="ex-ref-badge deleted" title="原考卷已刪除">
+                                {refLabel}
+                              </span>
+                            ))}
+                          <span>
+                            {SECTION_LABEL[m.section as ExamSectionId] ?? m.section}・
+                            {QTYPE_LABEL[m.qtype as keyof typeof QTYPE_LABEL] ?? m.qtype}・錯 {m.wrong_count} 次
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                    <button
-                      className={`btn small${m.mastered ? "" : " ghost"}`}
-                      onClick={async () => {
-                        await api.examMistakeSetMastered(m.id, !m.mastered);
-                        loadLobby();
-                      }}
-                    >
-                      <Icon name="check" size={14} /> {m.mastered ? "已掌握" : "標記掌握"}
-                    </button>
-                    <button
-                      className="icon-btn"
-                      title="移除錯題"
-                      aria-label="移除錯題"
-                      onClick={async () => {
-                        await api.examMistakeDelete(m.id);
-                        loadLobby();
-                      }}
-                    >
-                      <Icon name="trash" size={15} />
-                    </button>
-                  </li>
-                ))}
+                      <button
+                        className={`btn small${m.mastered ? "" : " ghost"}`}
+                        onClick={async () => {
+                          await api.examMistakeSetMastered(m.id, !m.mastered);
+                          loadLobby();
+                        }}
+                      >
+                        <Icon name="check" size={14} /> {m.mastered ? "已掌握" : "標記掌握"}
+                      </button>
+                      <button
+                        className="icon-btn"
+                        title="移除錯題"
+                        aria-label="移除錯題"
+                        onClick={async () => {
+                          await api.examMistakeDelete(m.id);
+                          loadLobby();
+                        }}
+                      >
+                        <Icon name="trash" size={15} />
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

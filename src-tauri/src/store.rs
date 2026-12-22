@@ -69,6 +69,8 @@ pub struct Chat {
 pub struct Exam {
     #[serde(default)]
     pub id: i64,
+    #[serde(default)]
+    pub seq: i64,
     pub level: String,
     pub mode: String,
     #[serde(default)]
@@ -102,6 +104,7 @@ pub struct Exam {
 #[derive(Debug, Serialize, Clone)]
 pub struct ExamSummary {
     pub id: i64,
+    pub seq: i64,
     pub level: String,
     pub mode: String,
     pub practice: bool,
@@ -123,6 +126,10 @@ pub struct ExamMistake {
     pub qkey: String,
     #[serde(default)]
     pub exam_id: Option<i64>,
+    #[serde(default)]
+    pub exam_seq: i64,
+    #[serde(default)]
+    pub qno: i64,
     pub level: String,
     pub section: String,
     pub qtype: String,
@@ -138,6 +145,10 @@ pub struct ExamMistake {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+    #[serde(default)]
+    pub exam_exists: bool,
+    #[serde(default)]
+    pub exam_title: Option<String>,
 }
 
 fn default_exam_status() -> String {
@@ -148,6 +159,43 @@ fn empty_obj() -> serde_json::Value {
 }
 fn one_i64() -> i64 {
     1
+}
+
+/// 從考卷 data JSON 的 sections[].questions[] 依序計算全卷 1-based 題號（供舊錯題回補）。
+fn find_qno_in_data(data_s: &str, qkey: &str, question_s: &str) -> i64 {
+    let Ok(data) = serde_json::from_str::<serde_json::Value>(data_s) else {
+        return 0;
+    };
+    let Some(sections) = data.get("sections").and_then(|v| v.as_array()) else {
+        return 0;
+    };
+    let mq = serde_json::from_str::<serde_json::Value>(question_s).ok();
+    let mq_id = mq.as_ref().and_then(|v| v.get("id")).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+    let mq_stem = mq.as_ref().and_then(|v| v.get("stem")).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+
+    let mut fallback = 0i64;
+    let mut no = 0i64;
+    for sec in sections {
+        let Some(qs) = sec.get("questions").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for q in qs {
+            no += 1;
+            if !qkey.is_empty() && q.get("qkey").and_then(|v| v.as_str()) == Some(qkey) {
+                return no;
+            }
+            if fallback == 0 {
+                if let (Some(mid), Some(mstem)) = (mq_id, mq_stem) {
+                    if q.get("id").and_then(|v| v.as_str()) == Some(mid)
+                        && q.get("stem").and_then(|v| v.as_str()) == Some(mstem)
+                    {
+                        fallback = no;
+                    }
+                }
+            }
+        }
+    }
+    fallback
 }
 
 /// 清除資料的細項。
@@ -317,6 +365,7 @@ impl Store {
              );
              CREATE TABLE IF NOT EXISTS exams (
                id INTEGER PRIMARY KEY,
+               seq INTEGER NOT NULL DEFAULT 0,
                level TEXT NOT NULL,
                mode TEXT NOT NULL,
                practice INTEGER NOT NULL DEFAULT 0,
@@ -337,6 +386,8 @@ impl Store {
                id INTEGER PRIMARY KEY,
                qkey TEXT NOT NULL UNIQUE,
                exam_id INTEGER,
+               exam_seq INTEGER NOT NULL DEFAULT 0,
+               qno INTEGER NOT NULL DEFAULT 0,
                level TEXT NOT NULL,
                section TEXT NOT NULL,
                qtype TEXT NOT NULL,
@@ -356,7 +407,65 @@ impl Store {
         let _ = conn.execute("ALTER TABLE entries ADD COLUMN in_history INTEGER NOT NULL DEFAULT 1", []);
         let _ = conn.execute("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE chats ADD COLUMN ref_key TEXT", []);
+        let _ = conn.execute("ALTER TABLE exams ADD COLUMN seq INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE exam_mistakes ADD COLUMN exam_seq INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE exam_mistakes ADD COLUMN qno INTEGER NOT NULL DEFAULT 0", []);
+        Self::backfill_exam_numbers(&conn)?;
         Ok(Self { conn })
+    }
+
+    /// 舊版模擬考補編號（依 created_at、id 遞增），並回補既有錯題的考試編號與全卷題號。
+    fn backfill_exam_numbers(conn: &Connection) -> rusqlite::Result<()> {
+        let kv_val: i64 = conn
+            .query_row("SELECT value FROM kv WHERE key = 'exam_seq'", [], |r| r.get::<_, String>(0))
+            .optional()?
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or(0)
+            .max(0);
+        let max_val: i64 = conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM exams", [], |r| r.get(0))?;
+        let mut next_seq = kv_val.max(max_val);
+
+        let missing_ids: Vec<i64> = {
+            let mut stmt = conn.prepare("SELECT id FROM exams WHERE seq <= 0 ORDER BY created_at ASC, id ASC")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for id in missing_ids {
+            next_seq += 1;
+            conn.execute("UPDATE exams SET seq = ?2 WHERE id = ?1", params![id, next_seq])?;
+        }
+        if next_seq > kv_val {
+            conn.execute(
+                "INSERT INTO kv (key, value) VALUES ('exam_seq', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![next_seq.to_string()],
+            )?;
+        }
+
+        let missing_mistakes: Vec<(i64, i64, String, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT id, exam_id, qkey, question FROM exam_mistakes
+                 WHERE (exam_seq <= 0 OR qno <= 0) AND exam_id IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (mid, eid, qkey, question_s) in missing_mistakes {
+            let exam_info: Option<(i64, String)> = conn
+                .query_row("SELECT seq, data FROM exams WHERE id = ?1", params![eid], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let Some((eseq, data_s)) = exam_info else {
+                continue;
+            };
+            let qno = find_qno_in_data(&data_s, &qkey, &question_s);
+            conn.execute(
+                "UPDATE exam_mistakes SET
+                   exam_seq = CASE WHEN exam_seq > 0 THEN exam_seq ELSE ?2 END,
+                   qno = CASE WHEN qno > 0 THEN qno ELSE ?3 END
+                 WHERE id = ?1",
+                params![mid, eseq, qno],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn find(&self, query: &str) -> rusqlite::Result<Option<Entry>> {
@@ -571,6 +680,7 @@ impl Store {
         if o.exams {
             c.exams = self.conn.execute("DELETE FROM exams", [])?;
             c.mistakes = self.conn.execute("DELETE FROM exam_mistakes", [])?;
+            self.conn.execute("DELETE FROM kv WHERE key = 'exam_seq'", [])?;
         }
         Ok(c)
     }
@@ -683,26 +793,42 @@ impl Store {
 
     // ---------- 模擬考 ----------
 
+    /// 取得並遞增全域模擬考流水號（刪除單筆不回收；清空全部模擬考紀錄才歸零）。
+    fn next_exam_seq(&self) -> rusqlite::Result<i64> {
+        let kv_val: i64 = self
+            .kv_get("exam_seq")?
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or(0)
+            .max(0);
+        let max_val: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM exams", [], |r| r.get(0))?;
+        let next = kv_val.max(max_val) + 1;
+        self.kv_set("exam_seq", &next.to_string())?;
+        Ok(next)
+    }
+
     fn exam_row(r: &rusqlite::Row) -> rusqlite::Result<Exam> {
         let parse = |s: String| serde_json::from_str(&s).unwrap_or_else(|_| empty_obj());
         let parse_opt = |s: Option<String>| s.and_then(|x| serde_json::from_str(&x).ok());
         Ok(Exam {
             id: r.get(0)?,
-            level: r.get(1)?,
-            mode: r.get(2)?,
-            practice: r.get::<_, i64>(3)? != 0,
-            instant_check: r.get::<_, i64>(4)? != 0,
-            status: r.get(5)?,
-            title: r.get(6)?,
-            config: parse(r.get(7)?),
-            data: parse(r.get(8)?),
-            answers: parse(r.get(9)?),
-            elapsed_sec: r.get(10)?,
-            score: parse_opt(r.get(11)?),
-            review: parse_opt(r.get(12)?),
-            created_at: r.get(13)?,
-            updated_at: r.get(14)?,
-            completed_at: r.get(15)?,
+            seq: r.get(1)?,
+            level: r.get(2)?,
+            mode: r.get(3)?,
+            practice: r.get::<_, i64>(4)? != 0,
+            instant_check: r.get::<_, i64>(5)? != 0,
+            status: r.get(6)?,
+            title: r.get(7)?,
+            config: parse(r.get(8)?),
+            data: parse(r.get(9)?),
+            answers: parse(r.get(10)?),
+            elapsed_sec: r.get(11)?,
+            score: parse_opt(r.get(12)?),
+            review: parse_opt(r.get(13)?),
+            created_at: r.get(14)?,
+            updated_at: r.get(15)?,
+            completed_at: r.get(16)?,
         })
     }
 
@@ -717,9 +843,10 @@ impl Store {
         };
         if exam.id > 0 {
             let n = self.conn.execute(
-                "UPDATE exams SET level = ?2, mode = ?3, practice = ?4, instant_check = ?5, status = ?6, title = ?7,
-                 config = ?8, data = ?9, answers = ?10, elapsed_sec = ?11, score = ?12, review = ?13,
-                 updated_at = ?14, completed_at = ?15 WHERE id = ?1",
+                // 標題與編號只在新增時設定；更新進度或背景寫檔不可覆寫使用者改名（改名請用 exam_rename）
+                "UPDATE exams SET level = ?2, mode = ?3, practice = ?4, instant_check = ?5, status = ?6,
+                 config = ?7, data = ?8, answers = ?9, elapsed_sec = ?10, score = ?11, review = ?12,
+                 updated_at = ?13, completed_at = ?14 WHERE id = ?1",
                 params![
                     exam.id,
                     exam.level,
@@ -727,7 +854,6 @@ impl Store {
                     exam.practice as i64,
                     exam.instant_check as i64,
                     exam.status,
-                    exam.title,
                     exam.config.to_string(),
                     exam.data.to_string(),
                     exam.answers.to_string(),
@@ -742,10 +868,12 @@ impl Store {
                 return Ok(exam.id);
             }
         }
+        let seq = self.next_exam_seq()?;
         self.conn.execute(
-            "INSERT INTO exams (level, mode, practice, instant_check, status, title, config, data, answers, elapsed_sec, score, review, created_at, updated_at, completed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)",
+            "INSERT INTO exams (seq, level, mode, practice, instant_check, status, title, config, data, answers, elapsed_sec, score, review, created_at, updated_at, completed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15)",
             params![
+                seq,
                 exam.level,
                 exam.mode,
                 exam.practice as i64,
@@ -765,10 +893,16 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// 手動修改模擬考標題／備註：只改標題，不動編號與 updated_at 排序時間。
+    pub fn exam_rename(&self, id: i64, title: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE exams SET title = ?2 WHERE id = ?1", params![id, title])?;
+        Ok(())
+    }
+
     pub fn exam_get(&self, id: i64) -> rusqlite::Result<Option<Exam>> {
         self.conn
             .query_row(
-                "SELECT id, level, mode, practice, instant_check, status, title, config, data, answers, elapsed_sec, score, review, created_at, updated_at, completed_at
+                "SELECT id, seq, level, mode, practice, instant_check, status, title, config, data, answers, elapsed_sec, score, review, created_at, updated_at, completed_at
                  FROM exams WHERE id = ?1",
                 params![id],
                 Self::exam_row,
@@ -779,24 +913,25 @@ impl Store {
     /// 模擬考紀錄清單：進行中（in_progress）排最前，其餘依 updated_at 由新到舊。
     pub fn exam_list(&self, limit: i64) -> rusqlite::Result<Vec<ExamSummary>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, level, mode, practice, instant_check, status, title, elapsed_sec, score, created_at, updated_at, completed_at
+            "SELECT id, seq, level, mode, practice, instant_check, status, title, elapsed_sec, score, created_at, updated_at, completed_at
              FROM exams ORDER BY (CASE WHEN status = 'in_progress' THEN 0 ELSE 1 END) ASC, updated_at DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit], |r| {
-            let score: Option<String> = r.get(8)?;
+            let score: Option<String> = r.get(9)?;
             Ok(ExamSummary {
                 id: r.get(0)?,
-                level: r.get(1)?,
-                mode: r.get(2)?,
-                practice: r.get::<_, i64>(3)? != 0,
-                instant_check: r.get::<_, i64>(4)? != 0,
-                status: r.get(5)?,
-                title: r.get(6)?,
-                elapsed_sec: r.get(7)?,
+                seq: r.get(1)?,
+                level: r.get(2)?,
+                mode: r.get(3)?,
+                practice: r.get::<_, i64>(4)? != 0,
+                instant_check: r.get::<_, i64>(5)? != 0,
+                status: r.get(6)?,
+                title: r.get(7)?,
+                elapsed_sec: r.get(8)?,
                 score: score.and_then(|s| serde_json::from_str(&s).ok()),
-                created_at: r.get(9)?,
-                updated_at: r.get(10)?,
-                completed_at: r.get(11)?,
+                created_at: r.get(10)?,
+                updated_at: r.get(11)?,
+                completed_at: r.get(12)?,
             })
         })?;
         rows.collect()
@@ -810,10 +945,13 @@ impl Store {
     pub fn exam_mistake_upsert(&self, m: &ExamMistake) -> rusqlite::Result<i64> {
         let t = now();
         self.conn.execute(
-            "INSERT INTO exam_mistakes (qkey, exam_id, level, section, qtype, question, user_choice, correct_choice, mastered, wrong_count, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 1, ?9, ?9)
+            // 同 qkey 再次答錯時永久保留第一次答錯的原始考卷編號與題號（舊資料尚未補號時才允許回填）
+            "INSERT INTO exam_mistakes (qkey, exam_id, exam_seq, qno, level, section, qtype, question, user_choice, correct_choice, mastered, wrong_count, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, 1, ?11, ?11)
              ON CONFLICT(qkey) DO UPDATE SET
-               exam_id = excluded.exam_id,
+               exam_id = CASE WHEN exam_mistakes.exam_seq > 0 THEN exam_mistakes.exam_id ELSE excluded.exam_id END,
+               exam_seq = CASE WHEN exam_mistakes.exam_seq > 0 THEN exam_mistakes.exam_seq ELSE excluded.exam_seq END,
+               qno = CASE WHEN exam_mistakes.qno > 0 THEN exam_mistakes.qno ELSE excluded.qno END,
                level = excluded.level,
                section = excluded.section,
                qtype = excluded.qtype,
@@ -826,6 +964,8 @@ impl Store {
             params![
                 m.qkey,
                 m.exam_id,
+                m.exam_seq,
+                m.qno,
                 m.level,
                 m.section,
                 m.qtype,
@@ -848,37 +988,46 @@ impl Store {
         let mut vals: Vec<String> = Vec::new();
         if let Some(lv) = level.filter(|s| !s.is_empty()) {
             vals.push(lv.to_string());
-            conds.push(format!("level = ?{}", vals.len()));
+            conds.push(format!("m.level = ?{}", vals.len()));
         }
         if let Some(sec) = section.filter(|s| !s.is_empty()) {
             vals.push(sec.to_string());
-            conds.push(format!("section = ?{}", vals.len()));
+            conds.push(format!("m.section = ?{}", vals.len()));
         }
         if !include_mastered {
-            conds.push("mastered = 0".into());
+            conds.push("m.mastered = 0".into());
         }
         let where_sql = if conds.is_empty() { String::new() } else { format!("WHERE {}", conds.join(" AND ")) };
         let sql = format!(
-            "SELECT id, qkey, exam_id, level, section, qtype, question, user_choice, correct_choice, mastered, wrong_count, created_at, updated_at
-             FROM exam_mistakes {where_sql} ORDER BY mastered ASC, updated_at DESC"
+            "SELECT m.id, m.qkey, m.exam_id, m.exam_seq, m.qno, m.level, m.section, m.qtype, m.question,
+                    m.user_choice, m.correct_choice, m.mastered, m.wrong_count, m.created_at, m.updated_at,
+                    (e.id IS NOT NULL) AS exam_exists, e.title AS exam_title
+             FROM exam_mistakes m
+             LEFT JOIN exams e ON e.id = m.exam_id
+             {where_sql}
+             ORDER BY m.mastered ASC, m.updated_at DESC"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(vals.iter()), |r| {
-            let q: String = r.get(6)?;
+            let q: String = r.get(8)?;
             Ok(ExamMistake {
                 id: r.get(0)?,
                 qkey: r.get(1)?,
                 exam_id: r.get(2)?,
-                level: r.get(3)?,
-                section: r.get(4)?,
-                qtype: r.get(5)?,
+                exam_seq: r.get(3)?,
+                qno: r.get(4)?,
+                level: r.get(5)?,
+                section: r.get(6)?,
+                qtype: r.get(7)?,
                 question: serde_json::from_str(&q).unwrap_or_else(|_| empty_obj()),
-                user_choice: r.get(7)?,
-                correct_choice: r.get(8)?,
-                mastered: r.get::<_, i64>(9)? != 0,
-                wrong_count: r.get(10)?,
-                created_at: r.get(11)?,
-                updated_at: r.get(12)?,
+                user_choice: r.get(9)?,
+                correct_choice: r.get(10)?,
+                mastered: r.get::<_, i64>(11)? != 0,
+                wrong_count: r.get(12)?,
+                created_at: r.get(13)?,
+                updated_at: r.get(14)?,
+                exam_exists: r.get::<_, i64>(15)? != 0,
+                exam_title: r.get(16)?,
             })
         })?;
         rows.collect()
@@ -1215,6 +1364,8 @@ mod tests {
             id: 0,
             qkey: "N5|kanji_reading|食べる".into(),
             exam_id: Some(ex.id),
+            exam_seq: loaded.seq,
+            qno: 1,
             level: "N5".into(),
             section: "vocab".into(),
             qtype: "kanji_reading".into(),
@@ -1225,6 +1376,8 @@ mod tests {
             wrong_count: 1,
             created_at: 0,
             updated_at: 0,
+            exam_exists: false,
+            exam_title: None,
         };
         let mid = s.exam_mistake_upsert(&m).unwrap();
         s.exam_mistake_set_mastered(mid, true).unwrap();
@@ -1236,6 +1389,10 @@ mod tests {
         assert_eq!(ms.len(), 1);
         assert_eq!(ms[0].wrong_count, 2);
         assert!(!ms[0].mastered);
+        assert_eq!(ms[0].exam_seq, 1);
+        assert_eq!(ms[0].qno, 1);
+        assert!(ms[0].exam_exists);
+        assert_eq!(ms[0].exam_title.as_deref(), Some("N5 完整模擬考"));
 
         let sz = s.sizes().unwrap();
         assert_eq!(sz.exams.count, 3);
@@ -1244,5 +1401,195 @@ mod tests {
         assert_eq!((cleared.exams, cleared.mistakes), (2, 1));
         assert!(s.exam_list(20).unwrap().is_empty());
         assert!(s.exam_mistake_list(None, None, true).unwrap().is_empty());
+        assert!(s.kv_get("exam_seq").unwrap().is_none());
+    }
+
+    #[test]
+    fn exam_numbering_rename_and_migration() {
+        let dir = std::env::temp_dir().join(format!("jpdict-exnum-{}", now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("t.db");
+        let s = Store::open(&db_path).unwrap();
+
+        let mk = |title: &str| -> Exam {
+            serde_json::from_value(serde_json::json!({
+                "level": "N4",
+                "mode": "quick",
+                "title": title,
+                "status": "in_progress",
+                "data": {"sections": []}
+            }))
+            .unwrap()
+        };
+
+        let mut e1 = mk("第一次");
+        e1.id = s.exam_save(&e1).unwrap();
+        let e1 = s.exam_get(e1.id).unwrap().unwrap();
+        assert_eq!(e1.seq, 1);
+
+        let mut e2 = mk("第二次");
+        e2.id = s.exam_save(&e2).unwrap();
+        let e2 = s.exam_get(e2.id).unwrap().unwrap();
+        assert_eq!(e2.seq, 2);
+
+        // 刪除 #002 不回收編號，下一份是 #003
+        s.exam_delete(e2.id).unwrap();
+        let mut e3 = mk("第三次");
+        e3.id = s.exam_save(&e3).unwrap();
+        let e3 = s.exam_get(e3.id).unwrap().unwrap();
+        assert_eq!(e3.seq, 3);
+
+        // exam_rename 只改標題，不動 seq 與 updated_at；後續 exam_save 不可覆寫標題
+        let orig_updated = e1.updated_at;
+        s.exam_rename(e1.id, "考前衝刺備註").unwrap();
+        let renamed = s.exam_get(e1.id).unwrap().unwrap();
+        assert_eq!(renamed.title, "考前衝刺備註");
+        assert_eq!(renamed.seq, 1);
+        assert_eq!(renamed.updated_at, orig_updated);
+
+        let mut stale = renamed.clone();
+        stale.title = "舊標題".into();
+        stale.seq = 999;
+        stale.elapsed_sec = 42;
+        s.exam_save(&stale).unwrap();
+        let after_save = s.exam_get(e1.id).unwrap().unwrap();
+        assert_eq!(after_save.title, "考前衝刺備註", "exam_save 不可覆寫手動改名");
+        assert_eq!(after_save.seq, 1, "exam_save 不可覆寫 seq");
+        assert_eq!(after_save.elapsed_sec, 42);
+
+        // 錯題第一次答錯來自 #001 Q14，從 #003 Q2 再答錯保留 #001 Q14 並累計次數
+        let m1 = ExamMistake {
+            id: 0,
+            qkey: "N4|context|約束".into(),
+            exam_id: Some(e1.id),
+            exam_seq: e1.seq,
+            qno: 14,
+            level: "N4".into(),
+            section: "vocab".into(),
+            qtype: "context".into(),
+            question: serde_json::json!({"id": "v1", "stem": "約束"}),
+            user_choice: Some(1),
+            correct_choice: 0,
+            mastered: false,
+            wrong_count: 1,
+            created_at: 0,
+            updated_at: 0,
+            exam_exists: false,
+            exam_title: None,
+        };
+        s.exam_mistake_upsert(&m1).unwrap();
+        let mut m2 = m1.clone();
+        m2.exam_id = Some(e3.id);
+        m2.exam_seq = e3.seq;
+        m2.qno = 2;
+        m2.user_choice = Some(3);
+        s.exam_mistake_upsert(&m2).unwrap();
+        let ms = s.exam_mistake_list(None, None, true).unwrap();
+        assert_eq!(ms.len(), 1);
+        assert_eq!(ms[0].exam_id, Some(e1.id));
+        assert_eq!(ms[0].exam_seq, 1);
+        assert_eq!(ms[0].qno, 14);
+        assert_eq!(ms[0].wrong_count, 2);
+        assert_eq!(ms[0].user_choice, Some(3));
+        assert!(ms[0].exam_exists);
+        assert_eq!(ms[0].exam_title.as_deref(), Some("考前衝刺備註"));
+
+        // 刪除 #001 後錯題仍保留 #001 - Q14，但 exam_exists=false
+        s.exam_delete(e1.id).unwrap();
+        let ms_after = s.exam_mistake_list(None, None, true).unwrap();
+        assert_eq!(ms_after[0].exam_seq, 1);
+        assert_eq!(ms_after[0].qno, 14);
+        assert!(!ms_after[0].exam_exists);
+        assert!(ms_after[0].exam_title.is_none());
+
+        // 清空模擬考資料後，編號重置回 #001
+        s.clear(&ClearOptions { exams: true, ..Default::default() }).unwrap();
+        let mut e_reset = mk("重置後");
+        e_reset.id = s.exam_save(&e_reset).unwrap();
+        assert_eq!(s.exam_get(e_reset.id).unwrap().unwrap().seq, 1);
+        drop(s);
+
+        // 舊版資料庫遷移測試（不含 seq / exam_seq / qno）
+        let legacy_path = dir.join("legacy.db");
+        {
+            let conn = Connection::open(&legacy_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE exams (
+                   id INTEGER PRIMARY KEY,
+                   level TEXT NOT NULL,
+                   mode TEXT NOT NULL,
+                   practice INTEGER NOT NULL DEFAULT 0,
+                   instant_check INTEGER NOT NULL DEFAULT 0,
+                   status TEXT NOT NULL DEFAULT 'completed',
+                   title TEXT NOT NULL,
+                   config TEXT NOT NULL DEFAULT '{}',
+                   data TEXT NOT NULL DEFAULT '{}',
+                   answers TEXT NOT NULL DEFAULT '{}',
+                   elapsed_sec INTEGER NOT NULL DEFAULT 0,
+                   score TEXT,
+                   review TEXT,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL,
+                   completed_at INTEGER
+                 );
+                 CREATE TABLE exam_mistakes (
+                   id INTEGER PRIMARY KEY,
+                   qkey TEXT NOT NULL UNIQUE,
+                   exam_id INTEGER,
+                   level TEXT NOT NULL,
+                   section TEXT NOT NULL,
+                   qtype TEXT NOT NULL,
+                   question TEXT NOT NULL,
+                   user_choice INTEGER,
+                   correct_choice INTEGER NOT NULL,
+                   mastered INTEGER NOT NULL DEFAULT 0,
+                   wrong_count INTEGER NOT NULL DEFAULT 1,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );",
+            )
+            .unwrap();
+            let data1 = serde_json::json!({
+                "sections": [
+                    {"id": "vocab", "questions": [{"id": "v1", "qkey": "k1", "stem": "S1"}, {"id": "v2", "qkey": "k2", "stem": "S2"}]},
+                    {"id": "grammar", "questions": [{"id": "g1", "qkey": "k3", "stem": "S3"}]}
+                ]
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO exams (id, level, mode, title, data, created_at, updated_at) VALUES (10, 'N5', 'quick', '舊卷A', ?1, 100, 100)",
+                params![data1],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO exams (id, level, mode, title, data, created_at, updated_at) VALUES (11, 'N4', 'quick', '舊卷B', '{}', 200, 200)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO exam_mistakes (qkey, exam_id, level, section, qtype, question, correct_choice, created_at, updated_at)
+                 VALUES ('k3', 10, 'N5', 'grammar', 'grammar_form', '{\"id\":\"g1\",\"stem\":\"S3\"}', 0, 101, 101)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO exam_mistakes (qkey, exam_id, level, section, qtype, question, correct_choice, created_at, updated_at)
+                 VALUES ('missing_k', 10, 'N5', 'vocab', 'context', '{\"id\":\"v2\",\"stem\":\"S2\"}', 1, 102, 102)",
+                [],
+            )
+            .unwrap();
+        }
+        let s_leg = Store::open(&legacy_path).unwrap();
+        assert_eq!(s_leg.exam_get(10).unwrap().unwrap().seq, 1);
+        assert_eq!(s_leg.exam_get(11).unwrap().unwrap().seq, 2);
+        let lms = s_leg.exam_mistake_list(None, None, true).unwrap();
+        let m_k3 = lms.iter().find(|x| x.qkey == "k3").unwrap();
+        assert_eq!((m_k3.exam_seq, m_k3.qno, m_k3.exam_exists), (1, 3, true));
+        let m_fb = lms.iter().find(|x| x.qkey == "missing_k").unwrap();
+        assert_eq!((m_fb.exam_seq, m_fb.qno), (1, 2));
+        // 遷移後新開的考卷接續 #003
+        let mut e_new = mk("遷移後新卷");
+        e_new.id = s_leg.exam_save(&e_new).unwrap();
+        assert_eq!(s_leg.exam_get(e_new.id).unwrap().unwrap().seq, 3);
     }
 }

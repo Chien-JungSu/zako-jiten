@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, Entry, ExamRecord } from "../lib/api";
 import { ExamAudioController, ROLE_LABEL, resolveLineKana } from "../lib/examAudio";
-import { QTYPE_LABEL, SECTION_LABEL, SECTION_SHORT } from "../lib/examBlueprint";
+import { buildQuestionNumbers, formatExamCode, QTYPE_LABEL, SECTION_LABEL, SECTION_SHORT } from "../lib/examBlueprint";
 import { generateExamReview } from "../lib/examGen";
 import { scoreExam } from "../lib/examScoring";
 import type {
@@ -27,6 +27,9 @@ import { Zako } from "./Zako";
 
 export function ExamResult({
   exam,
+  initialQno = null,
+  onJumpConsumed,
+  onTitleChanged,
   onBack,
   onRetake,
   onRetryMistakes,
@@ -35,6 +38,9 @@ export function ExamResult({
   onReviewSaved,
 }: {
   exam: ExamRecord;
+  initialQno?: number | null;
+  onJumpConsumed?: () => void;
+  onTitleChanged?: (title: string) => void;
   onBack: () => void;
   onRetake: () => void;
   onRetryMistakes: (questions: ExamQuestion[]) => void;
@@ -44,6 +50,7 @@ export function ExamResult({
 }) {
   const data = (exam.data ?? { sections: [] }) as ExamPaperData;
   const answers = (exam.answers ?? {}) as Record<string, ExamAnswerState>;
+  const qNums = useMemo(() => buildQuestionNumbers(data), [data]);
   const score: ExamScore = useMemo(
     () => (exam.score as ExamScore | null) ?? scoreExam(exam.level as any, exam.mode as any, data, answers),
     [exam.score, exam.level, exam.mode, data, answers],
@@ -60,8 +67,60 @@ export function ExamResult({
   const [savedGrammars, setSavedGrammars] = useState<Record<string, boolean>>({});
   const [playingTurn, setPlayingTurn] = useState<string | null>(null);
   const [showConfetti, setShowConfetti] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(exam.title);
+  const [hiQno, setHiQno] = useState<number | null>(null);
+  const cancelEditRef = useRef(false);
   const audioRef = useRef<ExamAudioController | null>(null);
   const genStarted = useRef(false);
+
+  useEffect(() => {
+    setTitleDraft(exam.title);
+    setEditingTitle(false);
+  }, [exam.id, exam.title]);
+
+  const saveTitle = async () => {
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false;
+      setEditingTitle(false);
+      setTitleDraft(exam.title);
+      return;
+    }
+    const t = titleDraft.trim();
+    setEditingTitle(false);
+    if (!t || t === exam.title) {
+      setTitleDraft(exam.title);
+      return;
+    }
+    try {
+      await api.examRename(exam.id, t);
+      onTitleChanged?.(t);
+    } catch {
+      setTitleDraft(exam.title);
+    }
+  };
+
+  useEffect(() => {
+    if (!initialQno || initialQno <= 0) return;
+    setFilter("all");
+    setSecFilter("all");
+    setHiQno(initialQno);
+    const outerTimer = window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(`[data-qno="${initialQno}"]`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      onJumpConsumed?.();
+    }, 60);
+    return () => {
+      window.clearTimeout(outerTimer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialQno, exam.id]);
+
+  useEffect(() => {
+    if (hiQno == null) return;
+    const t = window.setTimeout(() => setHiQno(null), 2600);
+    return () => window.clearTimeout(t);
+  }, [hiQno]);
 
   useEffect(() => {
     if (score.scaled && score.passed) {
@@ -217,7 +276,45 @@ export function ExamResult({
                     : "繼續加油"}
               </span>
             </div>
-            <h1>{exam.title}</h1>
+            {editingTitle ? (
+              <div className="ex-title-row">
+                {exam.seq > 0 && <span className="ex-code lg">{formatExamCode(exam.seq)}</span>}
+                <input
+                  className="ex-title-input"
+                  autoFocus
+                  value={titleDraft}
+                  maxLength={80}
+                  aria-label="考卷標題／備註"
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) saveTitle();
+                    if (e.key === "Escape") {
+                      cancelEditRef.current = true;
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  onBlur={saveTitle}
+                />
+              </div>
+            ) : (
+              <div className="ex-title-row">
+                {exam.seq > 0 && <span className="ex-code lg">{formatExamCode(exam.seq)}</span>}
+                <h1>{exam.title}</h1>
+                <button
+                  className="icon-btn"
+                  title="修改標題／備註"
+                  aria-label="修改標題／備註"
+                  onClick={() => {
+                    cancelEditRef.current = false;
+                    setTitleDraft(exam.title);
+                    setEditingTitle(true);
+                  }}
+                >
+                  <Icon name="pencil" size={16} />
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="ex-big-score">
@@ -382,13 +479,18 @@ export function ExamResult({
                 const st = answers[q.id];
                 const ok = st?.choice === q.answer;
                 const p = q.passage_id ? pMap.get(q.passage_id) : undefined;
+                const qno = qNums.byId.get(q.id) ?? 0;
                 return (
-                  <article key={q.id} className={`panel ex-rev-q${ok ? " ok" : " bad"}`}>
+                  <article
+                    key={q.id}
+                    data-qno={qno || undefined}
+                    className={`panel ex-rev-q${ok ? " ok" : " bad"}${hiQno != null && hiQno === qno ? " jump-hi" : ""}`}
+                  >
                     <div className="ex-q-top">
                       <div className="ex-q-badges">
+                        {qno > 0 && <span className="ex-q-no">Q{qno}</span>}
                         <span className={`badge ${ok ? "ok" : "bad"}`}>{ok ? "答對" : st?.choice == null ? "未作答" : "答錯"}</span>
                         <span className="badge">{QTYPE_LABEL[q.qtype]}</span>
-                        <span className="muted small">{q.id}</span>
                         {st?.flagged && <span className="badge">已標記</span>}
                       </div>
                       <div className="set-line">
@@ -527,7 +629,9 @@ export function ExamResult({
       {zakoQ && (
         <ExamZakoPanel
           examId={exam.id}
+          examSeq={exam.seq}
           examTitle={exam.title}
+          qno={qNums.byId.get(zakoQ.id) ?? 0}
           question={zakoQ}
           passage={zakoQ.passage_id ? pMap.get(zakoQ.passage_id) : undefined}
           answerState={answers[zakoQ.id]}
