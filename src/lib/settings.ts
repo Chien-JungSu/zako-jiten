@@ -8,7 +8,7 @@ export interface ModelRef {
 }
 
 /** 各功能每次呼叫的輸出 token 上限（max_tokens）。 */
-export type TokenFeature = "core" | "detail" | "chat" | "ja" | "reco" | "lyrics";
+export type TokenFeature = "core" | "detail" | "chat" | "ja" | "reco" | "lyrics" | "exam";
 export type TokenLimits = Record<TokenFeature, number>;
 
 /**
@@ -16,13 +16,14 @@ export type TokenLimits = Record<TokenFeature, number>;
  * 聊天回覆約 400～1,500、日文版約 700～2,000、推薦約 40 tokens）再留好幾倍空間；
  * 思考型模型（Gemini 2.5、OpenAI o 系列／GPT-5）的思考 token 也算在這個上限裡，太低時正文會被擠掉。
  */
-export const DEFAULT_TOKEN_LIMITS: TokenLimits = { core: 6000, detail: 8000, chat: 8000, ja: 8000, reco: 2000, lyrics: 16000 };
+export const DEFAULT_TOKEN_LIMITS: TokenLimits = { core: 6000, detail: 8000, chat: 8000, ja: 8000, reco: 2000, lyrics: 16000, exam: 16000 };
 export const TOKEN_FEATURES: { id: TokenFeature; label: string; info: string }[] = [
   { id: "core", label: "查詞核心", info: "查詢時第一段：詞條、讀音、核心意思（句子卡含譯文與分詞）。實際輸出約 100～400 tokens。" },
   { id: "detail", label: "詳細內容", info: "說明、形態變化、例句、近反義詞等。單字約 1,000～2,000、句子與句型約 500～1,000 tokens。" },
   { id: "chat", label: "問ZAKO先生", info: "每則回覆。一般問題約 400～1,500 tokens，要求長篇比較或表格時更多。" },
   { id: "ja", label: "日文版", info: "每則回覆在背景產生的日文版與口語朗讀稿，約是中文回覆的 1.5～2 倍。" },
   { id: "lyrics", label: "歌詞翻譯", info: "歌詞模式每 16 行翻一次（只翻中文，振假名在本機產生），每批的實際上限依行數計算（每行約 120 tokens，最多到這裡設定的值）；思考型模型的思考 tokens 也算在內，所以預設 16,000。寓意總結、重點單字與文法用「詳細內容」的上限。" },
+  { id: "exam", label: "JLPT 模擬考", info: "模擬考分科出題（語彙、文法、讀解、聽解，每科約 1,500～4,500 tokens）與ZAKO先生總評（約 400～800 tokens）。思考型模型的思考 tokens 也算在內，所以預設 16,000。" },
   { id: "reco", label: "推薦單字", info: "首頁的推薦清單，約 40～100 tokens。" },
 ];
 export const TOKEN_MIN = 500;
@@ -57,6 +58,8 @@ export interface Settings {
   tokenLimits: TokenLimits;
   /** 歌詞逐行翻譯用的模型（使用者 2026-12-15 規格 B6）：fast＝使用順序裡的速度型模型優先、chain＝照使用順序、或指定「供應商|模型」 */
   lyricsModel: string;
+  /** JLPT 模擬考出題與總評用的模型：chain＝照使用順序（預設主力模型）、fast＝速度型優先、或指定「供應商|模型」 */
+  examModel: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -77,6 +80,7 @@ export const DEFAULT_SETTINGS: Settings = {
   onboarded: false,
   tokenLimits: DEFAULT_TOKEN_LIMITS,
   lyricsModel: "fast",
+  examModel: "chain",
 };
 
 /** 速度型模型的名稱特徵（各家的 flash、mini、haiku、lite…）。 */
@@ -86,6 +90,17 @@ export const FAST_MODEL = /flash|mini|haiku|lite|nano|fast|small|instant/i;
 export function lyricsPrefer(): ModelRef | null {
   const chain = current.chain.filter((m) => m.model.trim());
   const v = current.lyricsModel || "fast";
+  if (v === "chain") return null;
+  if (v === "fast") return chain.find((m) => FAST_MODEL.test(m.model)) ?? null;
+  const [provider, ...rest] = v.split("|");
+  const model = rest.join("|");
+  return chain.find((m) => m.provider === provider && m.model === model) ?? null;
+}
+
+/** JLPT 模擬考優先用的模型（預設照使用順序主力模型）；null＝照使用順序。 */
+export function examPrefer(): ModelRef | null {
+  const chain = current.chain.filter((m) => m.model.trim());
+  const v = current.examModel || "chain";
   if (v === "chain") return null;
   if (v === "fast") return chain.find((m) => FAST_MODEL.test(m.model)) ?? null;
   const [provider, ...rest] = v.split("|");

@@ -50,6 +50,9 @@ pub struct Chat {
     /// 從詞條的浮動按鈕開始的對話，記下詞條 id，下次打開同一詞條接著聊
     #[serde(default)]
     pub entry_id: Option<i64>,
+    /// 通用關聯鍵（例如模擬考題目 "exam:<id>:q:<qid>"），下次打開同一題接著聊
+    #[serde(default)]
+    pub ref_key: Option<String>,
     #[serde(default = "empty_array")]
     pub messages: serde_json::Value,
     /// 釘選的對話固定排在清單最上方（只用 chat_pin 改，存檔不動）
@@ -59,6 +62,92 @@ pub struct Chat {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+}
+
+/// 一筆 JLPT 模擬考紀錄（含進行中與已完成）。
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Exam {
+    #[serde(default)]
+    pub id: i64,
+    pub level: String,
+    pub mode: String,
+    #[serde(default)]
+    pub practice: bool,
+    #[serde(default)]
+    pub instant_check: bool,
+    #[serde(default = "default_exam_status")]
+    pub status: String,
+    pub title: String,
+    #[serde(default = "empty_obj")]
+    pub config: serde_json::Value,
+    #[serde(default = "empty_obj")]
+    pub data: serde_json::Value,
+    #[serde(default = "empty_obj")]
+    pub answers: serde_json::Value,
+    #[serde(default)]
+    pub elapsed_sec: i64,
+    #[serde(default)]
+    pub score: Option<serde_json::Value>,
+    #[serde(default)]
+    pub review: Option<serde_json::Value>,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default)]
+    pub completed_at: Option<i64>,
+}
+
+/// 模擬考紀錄清單的輕量摘要（不含龐大題庫 data）。
+#[derive(Debug, Serialize, Clone)]
+pub struct ExamSummary {
+    pub id: i64,
+    pub level: String,
+    pub mode: String,
+    pub practice: bool,
+    pub instant_check: bool,
+    pub status: String,
+    pub title: String,
+    pub elapsed_sec: i64,
+    pub score: Option<serde_json::Value>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub completed_at: Option<i64>,
+}
+
+/// 模擬考錯題本項目（以 qkey 去重）。
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ExamMistake {
+    #[serde(default)]
+    pub id: i64,
+    pub qkey: String,
+    #[serde(default)]
+    pub exam_id: Option<i64>,
+    pub level: String,
+    pub section: String,
+    pub qtype: String,
+    pub question: serde_json::Value,
+    #[serde(default)]
+    pub user_choice: Option<i64>,
+    pub correct_choice: i64,
+    #[serde(default)]
+    pub mastered: bool,
+    #[serde(default = "one_i64")]
+    pub wrong_count: i64,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+fn default_exam_status() -> String {
+    "in_progress".into()
+}
+fn empty_obj() -> serde_json::Value {
+    serde_json::json!({})
+}
+fn one_i64() -> i64 {
+    1
 }
 
 /// 清除資料的細項。
@@ -83,6 +172,9 @@ pub struct ClearOptions {
     pub lyrics: bool,
     #[serde(default)]
     pub chats: bool,
+    /// 模擬考紀錄與錯題本
+    #[serde(default)]
+    pub exams: bool,
     /// 朗讀音檔（在 lib.rs 處理）
     #[serde(default)]
     pub audio: bool,
@@ -105,6 +197,7 @@ pub struct DataSizes {
     pub grammar: DataSize,
     pub lyrics: DataSize,
     pub chats: DataSize,
+    pub exams: DataSize,
     pub audio: DataSize,
     /// 資料所在磁碟的可用空間（位元組）；讀不到時 None
     pub free: Option<u64>,
@@ -117,6 +210,8 @@ pub struct Cleared {
     pub grammar: usize,
     pub lyrics: usize,
     pub chats: usize,
+    pub exams: usize,
+    pub mistakes: usize,
     pub audio_files: usize,
 }
 
@@ -220,6 +315,39 @@ impl Store {
                created_at INTEGER NOT NULL,
                updated_at INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS exams (
+               id INTEGER PRIMARY KEY,
+               level TEXT NOT NULL,
+               mode TEXT NOT NULL,
+               practice INTEGER NOT NULL DEFAULT 0,
+               instant_check INTEGER NOT NULL DEFAULT 0,
+               status TEXT NOT NULL DEFAULT 'in_progress',
+               title TEXT NOT NULL,
+               config TEXT NOT NULL DEFAULT '{}',
+               data TEXT NOT NULL DEFAULT '{}',
+               answers TEXT NOT NULL DEFAULT '{}',
+               elapsed_sec INTEGER NOT NULL DEFAULT 0,
+               score TEXT,
+               review TEXT,
+               created_at INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL,
+               completed_at INTEGER
+             );
+             CREATE TABLE IF NOT EXISTS exam_mistakes (
+               id INTEGER PRIMARY KEY,
+               qkey TEXT NOT NULL UNIQUE,
+               exam_id INTEGER,
+               level TEXT NOT NULL,
+               section TEXT NOT NULL,
+               qtype TEXT NOT NULL,
+               question TEXT NOT NULL,
+               user_choice INTEGER,
+               correct_choice INTEGER NOT NULL,
+               mastered INTEGER NOT NULL DEFAULT 0,
+               wrong_count INTEGER NOT NULL DEFAULT 1,
+               created_at INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL
+             );
              PRAGMA foreign_keys=ON;",
         )?;
         // 舊版資料庫補欄位（已存在時會失敗，忽略）
@@ -227,6 +355,7 @@ impl Store {
         // 0＝已從「紀錄」移除，但因為收藏在生字本或文法而保留資料
         let _ = conn.execute("ALTER TABLE entries ADD COLUMN in_history INTEGER NOT NULL DEFAULT 1", []);
         let _ = conn.execute("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE chats ADD COLUMN ref_key TEXT", []);
         Ok(Self { conn })
     }
 
@@ -394,6 +523,11 @@ impl Store {
             grammar: q("SELECT SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(pattern AS BLOB)) + LENGTH(CAST(explain AS BLOB)) + LENGTH(CAST(terms AS BLOB))
                 + LENGTH(CAST(example_ja AS BLOB)) + LENGTH(CAST(example_reading AS BLOB)) + LENGTH(CAST(example_zh AS BLOB)) + LENGTH(CAST(example_tokens AS BLOB))), COUNT(*) FROM grammar")?,
             chats: q("SELECT SUM(LENGTH(CAST(title AS BLOB)) + IFNULL(LENGTH(CAST(context AS BLOB)), 0) + LENGTH(CAST(messages AS BLOB))), COUNT(*) FROM chats")?,
+            exams: {
+                let e = q("SELECT SUM(LENGTH(CAST(title AS BLOB)) + LENGTH(CAST(config AS BLOB)) + LENGTH(CAST(data AS BLOB)) + LENGTH(CAST(answers AS BLOB)) + IFNULL(LENGTH(CAST(score AS BLOB)), 0) + IFNULL(LENGTH(CAST(review AS BLOB)), 0)), COUNT(*) FROM exams")?;
+                let m = q("SELECT SUM(LENGTH(CAST(qkey AS BLOB)) + LENGTH(CAST(question AS BLOB))), COUNT(*) FROM exam_mistakes")?;
+                DataSize { bytes: e.bytes + m.bytes, count: e.count + m.count }
+            },
             audio: DataSize::default(),
             free: None,
         })
@@ -434,6 +568,10 @@ impl Store {
         if o.chats {
             c.chats = self.conn.execute("DELETE FROM chats", [])?;
         }
+        if o.exams {
+            c.exams = self.conn.execute("DELETE FROM exams", [])?;
+            c.mistakes = self.conn.execute("DELETE FROM exam_mistakes", [])?;
+        }
         Ok(c)
     }
 
@@ -445,16 +583,16 @@ impl Store {
         if chat.id > 0 {
             let n = self.conn.execute(
                 // 標題只在新增時設定，之後只能用 chat_rename 改（使用者手動改名不會被存檔蓋掉）
-                "UPDATE chats SET context = ?2, entry_id = ?3, messages = ?4, updated_at = ?5 WHERE id = ?1",
-                params![chat.id, chat.context, chat.entry_id, chat.messages.to_string(), t],
+                "UPDATE chats SET context = ?2, entry_id = ?3, ref_key = ?4, messages = ?5, updated_at = ?6 WHERE id = ?1",
+                params![chat.id, chat.context, chat.entry_id, chat.ref_key, chat.messages.to_string(), t],
             )?;
             if n > 0 {
                 return Ok(chat.id);
             }
         }
         self.conn.execute(
-            "INSERT INTO chats (title, context, entry_id, messages, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            params![chat.title, chat.context, chat.entry_id, chat.messages.to_string(), t],
+            "INSERT INTO chats (title, context, entry_id, ref_key, messages, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![chat.title, chat.context, chat.entry_id, chat.ref_key, chat.messages.to_string(), t],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -470,13 +608,14 @@ impl Store {
             created_at: r.get(5)?,
             updated_at: r.get(6)?,
             pinned: r.get::<_, i64>(7)? != 0,
+            ref_key: r.get(8)?,
         })
     }
 
     /// 對話清單（新到舊）。清單不帶訊息內容。
     pub fn chat_list(&self) -> rusqlite::Result<Vec<Chat>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, context, entry_id, '[]', created_at, updated_at, pinned FROM chats ORDER BY pinned DESC, updated_at DESC",
+            "SELECT id, title, context, entry_id, '[]', created_at, updated_at, pinned, ref_key FROM chats ORDER BY pinned DESC, updated_at DESC",
         )?;
         let rows = stmt.query_map([], Self::chat_row)?;
         rows.collect()
@@ -485,7 +624,7 @@ impl Store {
     pub fn chat_get(&self, id: i64) -> rusqlite::Result<Option<Chat>> {
         self.conn
             .query_row(
-                "SELECT id, title, context, entry_id, messages, created_at, updated_at, pinned FROM chats WHERE id = ?1",
+                "SELECT id, title, context, entry_id, messages, created_at, updated_at, pinned, ref_key FROM chats WHERE id = ?1",
                 params![id],
                 Self::chat_row,
             )
@@ -496,9 +635,21 @@ impl Store {
     pub fn chat_for_entry(&self, entry_id: i64) -> rusqlite::Result<Option<Chat>> {
         self.conn
             .query_row(
-                "SELECT id, title, context, entry_id, messages, created_at, updated_at, pinned FROM chats
+                "SELECT id, title, context, entry_id, messages, created_at, updated_at, pinned, ref_key FROM chats
                  WHERE entry_id = ?1 ORDER BY updated_at DESC LIMIT 1",
                 params![entry_id],
+                Self::chat_row,
+            )
+            .optional()
+    }
+
+    /// 某個關聯鍵（如模擬考題目）最近一次的浮動對話。
+    pub fn chat_for_ref(&self, ref_key: &str) -> rusqlite::Result<Option<Chat>> {
+        self.conn
+            .query_row(
+                "SELECT id, title, context, entry_id, messages, created_at, updated_at, pinned, ref_key FROM chats
+                 WHERE ref_key = ?1 ORDER BY updated_at DESC LIMIT 1",
+                params![ref_key],
                 Self::chat_row,
             )
             .optional()
@@ -507,7 +658,7 @@ impl Store {
     /// 所有對話（含訊息），給對話紀錄搜尋用。
     pub fn chat_all(&self) -> rusqlite::Result<Vec<Chat>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, context, entry_id, messages, created_at, updated_at, pinned FROM chats ORDER BY pinned DESC, updated_at DESC",
+            "SELECT id, title, context, entry_id, messages, created_at, updated_at, pinned, ref_key FROM chats ORDER BY pinned DESC, updated_at DESC",
         )?;
         let rows = stmt.query_map([], Self::chat_row)?;
         rows.collect()
@@ -527,6 +678,222 @@ impl Store {
 
     pub fn chat_delete(&self, id: i64) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM chats WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    // ---------- 模擬考 ----------
+
+    fn exam_row(r: &rusqlite::Row) -> rusqlite::Result<Exam> {
+        let parse = |s: String| serde_json::from_str(&s).unwrap_or_else(|_| empty_obj());
+        let parse_opt = |s: Option<String>| s.and_then(|x| serde_json::from_str(&x).ok());
+        Ok(Exam {
+            id: r.get(0)?,
+            level: r.get(1)?,
+            mode: r.get(2)?,
+            practice: r.get::<_, i64>(3)? != 0,
+            instant_check: r.get::<_, i64>(4)? != 0,
+            status: r.get(5)?,
+            title: r.get(6)?,
+            config: parse(r.get(7)?),
+            data: parse(r.get(8)?),
+            answers: parse(r.get(9)?),
+            elapsed_sec: r.get(10)?,
+            score: parse_opt(r.get(11)?),
+            review: parse_opt(r.get(12)?),
+            created_at: r.get(13)?,
+            updated_at: r.get(14)?,
+            completed_at: r.get(15)?,
+        })
+    }
+
+    pub fn exam_save(&self, exam: &Exam) -> rusqlite::Result<i64> {
+        let t = now();
+        let score_s = exam.score.as_ref().map(|v| v.to_string());
+        let review_s = exam.review.as_ref().map(|v| v.to_string());
+        let completed = if exam.status == "completed" {
+            exam.completed_at.or(Some(t))
+        } else {
+            exam.completed_at
+        };
+        if exam.id > 0 {
+            let n = self.conn.execute(
+                "UPDATE exams SET level = ?2, mode = ?3, practice = ?4, instant_check = ?5, status = ?6, title = ?7,
+                 config = ?8, data = ?9, answers = ?10, elapsed_sec = ?11, score = ?12, review = ?13,
+                 updated_at = ?14, completed_at = ?15 WHERE id = ?1",
+                params![
+                    exam.id,
+                    exam.level,
+                    exam.mode,
+                    exam.practice as i64,
+                    exam.instant_check as i64,
+                    exam.status,
+                    exam.title,
+                    exam.config.to_string(),
+                    exam.data.to_string(),
+                    exam.answers.to_string(),
+                    exam.elapsed_sec,
+                    score_s,
+                    review_s,
+                    t,
+                    completed,
+                ],
+            )?;
+            if n > 0 {
+                return Ok(exam.id);
+            }
+        }
+        self.conn.execute(
+            "INSERT INTO exams (level, mode, practice, instant_check, status, title, config, data, answers, elapsed_sec, score, review, created_at, updated_at, completed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)",
+            params![
+                exam.level,
+                exam.mode,
+                exam.practice as i64,
+                exam.instant_check as i64,
+                exam.status,
+                exam.title,
+                exam.config.to_string(),
+                exam.data.to_string(),
+                exam.answers.to_string(),
+                exam.elapsed_sec,
+                score_s,
+                review_s,
+                t,
+                completed,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn exam_get(&self, id: i64) -> rusqlite::Result<Option<Exam>> {
+        self.conn
+            .query_row(
+                "SELECT id, level, mode, practice, instant_check, status, title, config, data, answers, elapsed_sec, score, review, created_at, updated_at, completed_at
+                 FROM exams WHERE id = ?1",
+                params![id],
+                Self::exam_row,
+            )
+            .optional()
+    }
+
+    /// 模擬考紀錄清單：進行中（in_progress）排最前，其餘依 updated_at 由新到舊。
+    pub fn exam_list(&self, limit: i64) -> rusqlite::Result<Vec<ExamSummary>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, level, mode, practice, instant_check, status, title, elapsed_sec, score, created_at, updated_at, completed_at
+             FROM exams ORDER BY (CASE WHEN status = 'in_progress' THEN 0 ELSE 1 END) ASC, updated_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |r| {
+            let score: Option<String> = r.get(8)?;
+            Ok(ExamSummary {
+                id: r.get(0)?,
+                level: r.get(1)?,
+                mode: r.get(2)?,
+                practice: r.get::<_, i64>(3)? != 0,
+                instant_check: r.get::<_, i64>(4)? != 0,
+                status: r.get(5)?,
+                title: r.get(6)?,
+                elapsed_sec: r.get(7)?,
+                score: score.and_then(|s| serde_json::from_str(&s).ok()),
+                created_at: r.get(9)?,
+                updated_at: r.get(10)?,
+                completed_at: r.get(11)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn exam_delete(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM exams WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn exam_mistake_upsert(&self, m: &ExamMistake) -> rusqlite::Result<i64> {
+        let t = now();
+        self.conn.execute(
+            "INSERT INTO exam_mistakes (qkey, exam_id, level, section, qtype, question, user_choice, correct_choice, mastered, wrong_count, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 1, ?9, ?9)
+             ON CONFLICT(qkey) DO UPDATE SET
+               exam_id = excluded.exam_id,
+               level = excluded.level,
+               section = excluded.section,
+               qtype = excluded.qtype,
+               question = excluded.question,
+               user_choice = excluded.user_choice,
+               correct_choice = excluded.correct_choice,
+               mastered = 0,
+               wrong_count = wrong_count + 1,
+               updated_at = excluded.updated_at",
+            params![
+                m.qkey,
+                m.exam_id,
+                m.level,
+                m.section,
+                m.qtype,
+                m.question.to_string(),
+                m.user_choice,
+                m.correct_choice,
+                t,
+            ],
+        )?;
+        self.conn.query_row("SELECT id FROM exam_mistakes WHERE qkey = ?1", params![m.qkey], |r| r.get(0))
+    }
+
+    pub fn exam_mistake_list(
+        &self,
+        level: Option<&str>,
+        section: Option<&str>,
+        include_mastered: bool,
+    ) -> rusqlite::Result<Vec<ExamMistake>> {
+        let mut conds: Vec<String> = Vec::new();
+        let mut vals: Vec<String> = Vec::new();
+        if let Some(lv) = level.filter(|s| !s.is_empty()) {
+            vals.push(lv.to_string());
+            conds.push(format!("level = ?{}", vals.len()));
+        }
+        if let Some(sec) = section.filter(|s| !s.is_empty()) {
+            vals.push(sec.to_string());
+            conds.push(format!("section = ?{}", vals.len()));
+        }
+        if !include_mastered {
+            conds.push("mastered = 0".into());
+        }
+        let where_sql = if conds.is_empty() { String::new() } else { format!("WHERE {}", conds.join(" AND ")) };
+        let sql = format!(
+            "SELECT id, qkey, exam_id, level, section, qtype, question, user_choice, correct_choice, mastered, wrong_count, created_at, updated_at
+             FROM exam_mistakes {where_sql} ORDER BY mastered ASC, updated_at DESC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(vals.iter()), |r| {
+            let q: String = r.get(6)?;
+            Ok(ExamMistake {
+                id: r.get(0)?,
+                qkey: r.get(1)?,
+                exam_id: r.get(2)?,
+                level: r.get(3)?,
+                section: r.get(4)?,
+                qtype: r.get(5)?,
+                question: serde_json::from_str(&q).unwrap_or_else(|_| empty_obj()),
+                user_choice: r.get(7)?,
+                correct_choice: r.get(8)?,
+                mastered: r.get::<_, i64>(9)? != 0,
+                wrong_count: r.get(10)?,
+                created_at: r.get(11)?,
+                updated_at: r.get(12)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn exam_mistake_set_mastered(&self, id: i64, mastered: bool) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE exam_mistakes SET mastered = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, mastered as i64, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn exam_mistake_delete(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM exam_mistakes WHERE id = ?1", params![id])?;
         Ok(())
     }
 
@@ -790,5 +1157,92 @@ mod tests {
         s.chat_delete(o).unwrap();
         assert_eq!(s.chat_list().unwrap().len(), 1);
         assert_eq!(s.clear(&ClearOptions { chats: true, ..Default::default() }).unwrap().chats, 1);
+    }
+
+    #[test]
+    fn chat_for_ref_works() {
+        let dir = std::env::temp_dir().join(format!("jpdict-cref-{}", now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::open(&dir.join("t.db")).unwrap();
+        let mut c: Chat = serde_json::from_value(serde_json::json!({
+            "title": "N5 語彙第1題",
+            "ref_key": "exam:12:q:v1",
+            "messages": [{"role":"user","content":"為什麼選這個？"}]
+        }))
+        .unwrap();
+        c.id = s.chat_save(&c).unwrap();
+        let got = s.chat_for_ref("exam:12:q:v1").unwrap().unwrap();
+        assert_eq!(got.id, c.id);
+        assert_eq!(got.ref_key.as_deref(), Some("exam:12:q:v1"));
+        assert!(s.chat_for_ref("exam:12:q:other").unwrap().is_none());
+    }
+
+    #[test]
+    fn exams_and_mistakes_crud_and_clear() {
+        let dir = std::env::temp_dir().join(format!("jpdict-exam-{}", now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::open(&dir.join("t.db")).unwrap();
+        let mut ex: Exam = serde_json::from_value(serde_json::json!({
+            "level": "N5",
+            "mode": "full",
+            "title": "N5 完整模擬考",
+            "status": "in_progress",
+            "config": {"personalize": true},
+            "data": {"sections": []},
+            "answers": {"v1": 1}
+        }))
+        .unwrap();
+        ex.id = s.exam_save(&ex).unwrap();
+        assert_eq!(s.exam_list(20).unwrap().len(), 1);
+        ex.status = "completed".into();
+        ex.score = Some(serde_json::json!({"total": 120, "passed": true}));
+        s.exam_save(&ex).unwrap();
+        let loaded = s.exam_get(ex.id).unwrap().unwrap();
+        assert_eq!(loaded.status, "completed");
+        assert!(loaded.completed_at.is_some());
+
+        // in_progress 排在 completed 前面
+        let mut ex2 = ex.clone();
+        ex2.id = 0;
+        ex2.status = "in_progress".into();
+        ex2.title = "N4 進行中".into();
+        ex2.completed_at = None;
+        ex2.id = s.exam_save(&ex2).unwrap();
+        let list = s.exam_list(20).unwrap();
+        assert_eq!(list[0].id, ex2.id);
+
+        let m = ExamMistake {
+            id: 0,
+            qkey: "N5|kanji_reading|食べる".into(),
+            exam_id: Some(ex.id),
+            level: "N5".into(),
+            section: "vocab".into(),
+            qtype: "kanji_reading".into(),
+            question: serde_json::json!({"stem": "【食べる】"}),
+            user_choice: Some(0),
+            correct_choice: 2,
+            mastered: false,
+            wrong_count: 1,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let mid = s.exam_mistake_upsert(&m).unwrap();
+        s.exam_mistake_set_mastered(mid, true).unwrap();
+        assert!(s.exam_mistake_list(Some("N5"), Some("vocab"), false).unwrap().is_empty());
+        assert_eq!(s.exam_mistake_list(Some("N5"), Some("vocab"), true).unwrap().len(), 1);
+        // 再次答錯會重設 mastered=0 並累加 wrong_count
+        s.exam_mistake_upsert(&m).unwrap();
+        let ms = s.exam_mistake_list(Some("N5"), None, false).unwrap();
+        assert_eq!(ms.len(), 1);
+        assert_eq!(ms[0].wrong_count, 2);
+        assert!(!ms[0].mastered);
+
+        let sz = s.sizes().unwrap();
+        assert_eq!(sz.exams.count, 3);
+        assert!(sz.exams.bytes > 0);
+        let cleared = s.clear(&ClearOptions { exams: true, ..Default::default() }).unwrap();
+        assert_eq!((cleared.exams, cleared.mistakes), (2, 1));
+        assert!(s.exam_list(20).unwrap().is_empty());
+        assert!(s.exam_mistake_list(None, None, true).unwrap().is_empty());
     }
 }

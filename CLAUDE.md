@@ -42,8 +42,8 @@
 
 ## 2. 資訊架構
 
-- 主要功能：**查辭典**、**問ZAKO先生**（原「問 Muse」）。另有 **生字本**、**文法**、**歌詞**、**紀錄**、【桌面版】**設定**。
-- 【桌面版】寬視窗用左側導覽列放這七項；窄視窗改成底部導覽。
+- 主要功能：**查辭典**、**問ZAKO先生**（原「問 Muse」）、**模擬考**（Beta，見 6.3）。另有 **生字本**、**文法**、**歌詞**、**紀錄**、【桌面版】**設定**。
+- 【桌面版】寬視窗用左側導覽列放這八項；窄視窗改成底部導覽（隱藏 Beta 膠囊、緊湊等寬，不水平溢出）。
 - 歌詞頁（使用者 2026-12-15 要求）：列出收藏的歌詞（`entry_list` 的 `lyrics: true`，kind = lyrics 且 favorite = 1），和生字本同樣的清單與篩選框（可篩歌名、讀音、演唱者、專輯、中文歌名），不顯示詞性與 JLPT 篩選；歌詞卡的愛心收藏到這裡，生字本不列歌詞（`favorite = 1 AND kind != 'lyrics'`），紀錄仍列出所有查過的歌。
 - 生字本、紀錄、文法頁上方有篩選框，邊打邊篩選（`src/lib/search.ts`）：部分比對詞、讀音（片假名當平假名）、羅馬拼音與中文意思，中文簡繁都能配到。生字本與紀錄另有「詞性」（名詞、他動詞、自動詞、動詞（自他兩用・其他）、い形容詞、な形容詞、副詞…由 AI 的詞性文字歸類）與「JLPT」下拉篩選；文法頁有 JLPT 篩選（AI 在文法重點給 `jlpt`）。只列出資料裡有的選項。
 - 文法頁：和生字本一樣的清單排版，每列只有句型、JLPT 與一行說明；點列打開完整的「句型卡」（見 6.1，沒生成過就到查辭典生成，並帶入收藏時的說明）。句子卡「文法重點」每列有愛心，收藏句型、說明與例句；句型標籤可點，開句型卡。句型卡上的愛心也收藏到這裡。同一個句型只存一份，存在 SQLite `grammar` 表。句型卡若有收藏時的出處句子，下方顯示「收藏時的句子」（可點單字、可「打開句子」）。
@@ -137,6 +137,17 @@
 - 產生：版面放在畫面外的 `.share-holder`，等 450ms（辭典補標振假名、重音推定）後用 `html-to-image` 的 `toPng`（pixelRatio 2、`skipFonts`）轉成 2160px 寬的 PNG；CSP 不允許 fetch，所以 LOGO 先用 canvas 轉成 data URL。
 - 下載：後端 `share_image_save` 收原始位元組（不經 JSON，檔名放 `x-name` 標頭並 URL 編碼），檢查 PNG 開頭，存到「下載」資料夾（找不到改「圖片」），同名加 (2)、(3)…，檔名去掉 Windows 不允許的字元、最多 60 字（`share_file_stem`），完成後可「打開資料夾」（`revealItemInDir`）。
 - 社群：網頁發文頁不能由其他程式附上圖片，所以按「分享到」會先複製圖片（`navigator.clipboard.write` image/png），再用系統瀏覽器開發文頁（X、Threads 預填「「詞」：意思 #日文學習 #ZAKO辞典 公開 repo 網址」，Facebook 開首頁），提示按 Ctrl+V 貼上。LINE、Discord 等用「複製圖片」。
+
+## 6.3 JLPT 模擬考（Beta）
+
+- 導覽：側欄第 8 個分頁「模擬考」，排在「問ZAKO先生」之後，附橘色 `Beta` 小膠囊（窄視窗 `<=640px` 底部導覽隱藏 Beta 膠囊、緊湊等寬，不水平溢出）。
+- 等級與考科：支援 N5～N1 全等級與「文字・語彙」「文法」「讀解」「聽解」四大考科。四種模式：`full` 完整模擬考（38 題：語彙 12、文法 10、讀解 8、聽解 8；N5/N4 45 分、N3 50 分、N2/N1 55 分）、`section` 單科練習（8～12 題，12～15 分）、`quick` 快速測驗（12 題，15 分）、`mistakes` 錯題重練（直接讀本機 SQLite `exam_mistakes` 5～20 題立即開考）。
+- 出題來源與背景預產：後端 `jlpt.rs`（`jlpt_sample`、`jlpt_levels`）從內建 `data/jlpt.tsv`（8,039 詞）隨機抽種子詞彙給 AI；可勾選融入個人生字本／文法／錯題（約 30%）。各科獨立以 JSON Lines 逐題串流（`examGen.ts`、`examJobs.ts`），第一科開始即可進考場作答，其餘科目背景自動排隊預產並即時存進 SQLite；切頁不中斷，失敗科目保留已產題目並顯示 `GenFailure` 可單獨重試；背景完成／失敗／截斷時送出 `exam-job` 事件彈 `NoticeModal`。
+- 聽解配音與播放（`tts.rs` 的 `tts_speakers`、`examAudio.ts`、`ExamAudioPlayer.tsx`）：VOICEVOX 啟動時查詢 `/speakers` 自動指派「旁白／男性／女性／男性 2／女性 2」聲線，未開時退回 Web Speech API（微調 pitch）。所有送 VOICEVOX 的文字必經 `resolveLineKana`＋`speechKana` 驗證無漢字，絕不把漢字丟給引擎。考中隱藏原文稿；實戰限播 1 次，練習不限重播且支援 `0.8x / 1.0x / 1.2x` 語速。
+- 實戰與練習／振假名防雷（`ExamText.tsx`）：實戰倒數歸零自動交卷、交卷才看解析、N3～N1 不標振假名、N5/N4 僅對超出等級的非考點漢字標輔助讀音；練習不限時可暫停、可開「逐題即時對答案」、可開關非考點振假名。硬性防雷：`kanji_reading` 題型的 `【...】` 考點詞在任何模式皆絕不顯示 `<rt>`。
+- 計分與 ZAKO先生總評（`examScoring.ts`、`EXAM_REVIEW_SYSTEM`）：`full` 模式套用官方 JLPT 180 分制與各科門檻（N1/N2/N3 三大項各 60、門檻 19、總分 100/90/95；N4/N5 120＋60、門檻 38/19、總分 90/80），明標「模擬換算分（非官方 IRT 計分）」；合格播放 `Confetti`。交卷後由 AI 生成結構化 JSON「ZAKO先生總評與補強建議」（套用 8.1 角色語氣，低分認真鼓勵），存入資料庫不重算。
+- 檢討與資料聯動：逐題檢討使用 `TokenLine`（本機 `morph_tokenize`）可點字開小卡；每題附「問ZAKO先生這題」浮動對話（`ExamZakoPanel.tsx`，以 `chats.ref_key = "exam:<examId>:q:<qId>"` 透過 `chat_for_ref` 關聯續聊）；文法題可直接收藏到文法頁／開句型卡；聽解逐字稿支援逐句重聽；支援「分享成績圖片」（`ExamShare.tsx`，沿用 `ShareCard` 與 `share_image_save`）與「匯出考卷／解析 PDF」（`ExamPdf.tsx`，獨立 `html.print-exam`／`.exam-print` 與 `exam_pdf_save`，左勾選右第一頁即時預覽＋`paginate` 分頁）。
+- 資料庫與設定：SQLite 新增 `exams` 與 `exam_mistakes` 表，`chats` 遷移加 `ref_key` 欄位；設定頁「AI 模型」新增「模擬考模型」（`examModel`，預設 `chain` 主力模型）、「AI 用量」新增「JLPT 模擬考」（`exam`，預設 16,000）、「資料」新增「模擬考紀錄與錯題本」（`ClearOptions.exams`）。
 
 ## 7. 句中小單字卡
 

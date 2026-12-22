@@ -4,7 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { diagnostics, issueUrl } from "../lib/feedback";
 import { useDevBuild } from "../lib/channel";
 import { api, CliStatus, ClearOptions, DataSizes, isCli, notifyDataChanged, Provider, providerName, PROVIDERS, resetUsageStats, usageStats } from "../lib/api";
-import { DEFAULT_TOKEN_LIMITS, FAST_MODEL, getSettings, lyricsPrefer, saveSettings, TOKEN_FEATURES, TOKEN_MAX, TOKEN_MIN, useSettings } from "../lib/settings";
+import { DEFAULT_TOKEN_LIMITS, examPrefer, FAST_MODEL, getSettings, lyricsPrefer, saveSettings, TOKEN_FEATURES, TOKEN_MAX, TOKEN_MIN, useSettings } from "../lib/settings";
 import { voicevoxAvailable, speak } from "../lib/tts";
 import { ensureEngine, progressText, refreshEngine, useEngine } from "../lib/engine";
 import { Icon, IconName } from "./Icons";
@@ -510,6 +510,7 @@ const CLEAR_ITEMS: { key: keyof ClearOptions; label: string; unit: string; group
   { key: "grammar", label: "文法收藏", unit: "個句型", group: "資料" },
   { key: "lyrics", label: "歌詞（含翻譯與收藏）", unit: "首", group: "資料" },
   { key: "chats", label: "所有對話紀錄", unit: "段", group: "資料" },
+  { key: "exams", label: "模擬考紀錄與錯題本", unit: "筆", group: "資料" },
 ];
 
 /** 位元組 → 「12.4 MB」。 */
@@ -552,6 +553,7 @@ function ClearData() {
         sel.grammar && `${r.grammar} 筆文法`,
         sel.lyrics && `${r.lyrics} 首歌詞`,
         sel.chats && `${r.chats} 段對話`,
+        sel.exams && `${r.exams} 份模擬考、${r.mistakes} 筆錯題`,
         sel.audio && `${r.audio_files} 個音檔`,
         sel.reco && "推薦",
       ].filter(Boolean);
@@ -721,6 +723,28 @@ function LyricsModelRow() {
   );
 }
 
+/** JLPT 模擬考出題與總評用的模型：預設照使用順序主力模型。 */
+function ExamModelRow() {
+  const s = useSettings();
+  const chain = s.chain.filter((m) => m.model.trim());
+  if (!chain.length) return null;
+  const pref = examPrefer();
+  const opts = [
+    { value: "chain", label: "照使用順序（主力模型優先）" },
+    { value: "fast", label: `速度型優先${s.examModel === "fast" ? `：${pref ? pref.model : "使用順序裡沒有，照順序"}` : ""}` },
+    ...chain.map((m) => ({ value: `${m.provider}|${m.model}`, label: `${providerName(m.provider)}・${m.model}${FAST_MODEL.test(m.model) ? "（速度型）" : ""}` })),
+  ];
+  const v = opts.some((o) => o.value === s.examModel) ? s.examModel : "chain";
+  return (
+    <Row
+      label="模擬考模型"
+      info="JLPT 模擬考分科出題（語彙、文法、讀解、聽解）與ZAKO先生總評用的模型。預設使用主力模型以確保題目與干擾項品質；失敗時照使用順序備援。"
+    >
+      <Dropdown value={v} options={opts} onChange={(x) => saveSettings({ examModel: x })} label="模擬考模型" />
+    </Row>
+  );
+}
+
 /** AI 用量：各功能每次呼叫的輸出 token 上限，旁邊顯示這台電腦實際用過的平均值。 */
 function TokenLimitRows() {
   const s = useSettings();
@@ -756,6 +780,13 @@ function TokenLimitRows() {
             .filter(([, x]) => x?.timed)
             .map(([k, x]) => `${{ summary: "寓意", points: "重點", vocab: "單字", grammar: "文法" }[k]} ${sec(x!.totalMs ?? 0, x!.timed!)}・輸出 ${x!.calls ? fmt((x!.output + x!.thinking) / x!.calls) : "—"}`);
           if (each.length) parts.push(`各段平均：${each.join("、")}`);
+        }
+        if (f.id === "exam") {
+          const each = (["vocab", "grammar", "reading", "listening", "review"] as const)
+            .map((k) => [k, stats[`exam_${k}`]] as const)
+            .filter(([, x]) => x?.timed || x?.calls)
+            .map(([k, x]) => `${{ vocab: "語彙", grammar: "文法", reading: "讀解", listening: "聽解", review: "總評" }[k]} ${x!.timed ? sec(x!.totalMs ?? 0, x!.timed) : "—"}・輸出 ${x!.calls ? fmt((x!.output + x!.thinking) / x!.calls) : "—"}`);
+          if (each.length) parts.push(`各科平均：${each.join("、")}`);
         }
         const hint = low ? `最少 ${fmt(TOKEN_MIN)}，太低時內容會被截斷。` : parts.length ? parts.join("；") : undefined;
         return (
@@ -852,6 +883,7 @@ export function SettingsPage() {
         <ProviderSection pr={pr} />
         <ChainList keys={pr.ready} />
         <LyricsModelRow />
+        <ExamModelRow />
       </Card>
 
       <Card

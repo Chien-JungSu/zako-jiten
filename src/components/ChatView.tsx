@@ -113,6 +113,7 @@ export function Composer({
 export function ChatView({
   chatId,
   entryId = null,
+  refKey = null,
   context = null,
   getContext,
   title,
@@ -125,6 +126,7 @@ export function ChatView({
 }: {
   chatId: number | null;
   entryId?: number | null;
+  refKey?: string | null;
   context?: string | null;
   /** 每次送出前重新取得背景（詞條的詳細內容可能剛生成完） */
   getContext?: () => Promise<string | null>;
@@ -201,11 +203,21 @@ export function ChatView({
       title: t,
       context: ctx,
       entry_id: chat?.entry_id ?? entryId,
+      ref_key: chat?.ref_key ?? refKey,
       messages: msgs,
     });
     if (idRef.current !== id) {
       idRef.current = id;
-      setChat({ id, title: t, context: ctx, entry_id: chat?.entry_id ?? entryId, messages: msgs, created_at: Date.now(), updated_at: Date.now() });
+      setChat({
+        id,
+        title: t,
+        context: ctx,
+        entry_id: chat?.entry_id ?? entryId,
+        ref_key: chat?.ref_key ?? refKey,
+        messages: msgs,
+        created_at: Date.now(),
+        updated_at: Date.now(),
+      });
     }
     onSaved?.(id);
   };

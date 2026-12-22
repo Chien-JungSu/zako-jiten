@@ -78,6 +78,34 @@ pub async fn version(base: &str) -> Option<String> {
     resp.json::<String>().await.ok()
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SpeakerStyle {
+    pub id: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Speaker {
+    pub name: String,
+    pub styles: Vec<SpeakerStyle>,
+}
+
+/// 查詢本機 VOICEVOX ENGINE 可用的角色與 style 清單（聽解多角色配音用）。
+pub async fn speakers(base: &str) -> Vec<Speaker> {
+    let Ok(resp) = reqwest::Client::new()
+        .get(format!("{base}/speakers"))
+        .timeout(std::time::Duration::from_secs(2))
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    resp.json::<Vec<Speaker>>().await.unwrap_or_default()
+}
+
 /// 請引擎（OpenJTalk）推定一個詞的重音核位置，給 AI 沒提供重音的詞（多半是外來語或作品名）用。
 /// 只在引擎把整個讀音當成一個重音句時採用；VOICEVOX 的平板型以「重音在最後一拍」表示，換成 0。
 pub async fn estimate_accent(base: &str, speaker: u32, kana: &str) -> Option<u32> {
