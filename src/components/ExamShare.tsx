@@ -7,7 +7,7 @@ import type { ExamRecord } from "../lib/api";
 import { formatExamLabel } from "../lib/examBlueprint";
 import type { ExamReview, ExamScore } from "../lib/examTypes";
 import { Icon } from "./Icons";
-import { SOCIAL, ShareTheme } from "./Share";
+import { copyImage, SOCIAL, ShareTheme } from "./Share";
 
 const APP_URL = "https://github.com/Chien-JungSu/zako-jiten";
 const currentTheme = (): ShareTheme => (document.documentElement.dataset.theme === "dark" ? "dark" : "light");
@@ -221,8 +221,7 @@ export function ExamShareDialog({
   const copy = async (then?: string) => {
     if (!png) return false;
     try {
-      const blob = new Blob([dataUrlBytes(png) as BlobPart], { type: "image/png" });
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      await copyImage(dataUrlBytes(png));
       setStatus({ kind: "ok", text: then ?? "圖片已複製，可以直接貼到聊天或貼文裡（Ctrl+V）。" });
       return true;
     } catch (e: any) {

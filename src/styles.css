@@ -100,6 +100,7 @@ input:focus, textarea:focus { border-color: var(--accent); }
 
 /* 版面 */
 .app { display: flex; height: 100vh; overflow: hidden; }
+html[data-os="linux"][data-maximized="false"] .app { border: 1px solid var(--line); }
 .sidebar {
   width: 176px; flex-shrink: 0; background: var(--panel); border-right: 1px solid var(--line);
   padding: 0 12px 18px; display: flex; flex-direction: column; gap: 4px;

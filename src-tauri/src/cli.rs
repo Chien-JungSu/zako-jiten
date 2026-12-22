@@ -43,7 +43,7 @@ pub fn display_name(p: Provider) -> &'static str {
     }
 }
 
-/// 找 CLI 執行檔：先找 PATH，再找常見安裝位置（從開始選單開 App 時 PATH 可能不含 npm 全域路徑）。
+/// 找 CLI 執行檔：先找 PATH，再找常見安裝位置（從開始選單或桌面啟動 App 時 PATH 可能不含 npm 全域路徑）。
 pub fn find(p: Provider) -> Option<PathBuf> {
     let name = exe_name(p);
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
@@ -54,26 +54,96 @@ pub fn find(p: Provider) -> Option<PathBuf> {
         dirs.push(h.join(".npm-global").join("bin"));
         dirs.push(h.join(".bun").join("bin"));
     }
-    if let Some(a) = std::env::var_os("APPDATA") {
-        dirs.push(PathBuf::from(a).join("npm"));
+    #[cfg(unix)]
+    {
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/bin"));
+        if let Some(h) = &home {
+            dirs.push(h.join(".cargo").join("bin"));
+            dirs.push(h.join(".local").join("share").join("pnpm"));
+            dirs.push(h.join(".volta").join("bin"));
+            dirs.push(h.join(".fnm").join("current").join("bin"));
+            dirs.push(h.join(".asdf").join("shims"));
+            dirs.push(h.join(".mise").join("shims"));
+            dirs.push(h.join(".agy").join("bin"));
+            dirs.push(h.join(".local").join("share").join("agy").join("bin"));
+            dirs.extend(nvm_node_bins(h));
+        }
     }
-    if let Some(a) = std::env::var_os("LOCALAPPDATA") {
-        dirs.push(PathBuf::from(&a).join("Programs").join(name));
-        dirs.push(PathBuf::from(&a).join("pnpm"));
-        // Antigravity CLI 的官方安裝位置
-        dirs.push(PathBuf::from(&a).join("agy").join("bin"));
+    #[cfg(windows)]
+    {
+        if let Some(a) = std::env::var_os("APPDATA") {
+            dirs.push(PathBuf::from(a).join("npm"));
+        }
+        if let Some(a) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(&a).join("Programs").join(name));
+            dirs.push(PathBuf::from(&a).join("pnpm"));
+            // Antigravity CLI 的官方安裝位置
+            dirs.push(PathBuf::from(&a).join("agy").join("bin"));
+        }
     }
     // Windows 上 npm 目錄裡無副檔名的檔案是 sh 腳本，不能直接執行
     let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
     for d in dirs {
         for e in exts {
             let c = d.join(format!("{name}{e}"));
-            if c.is_file() {
+            if is_executable(&c) {
                 return Some(c);
             }
         }
     }
     None
+}
+
+fn is_executable(p: &Path) -> bool {
+    if !p.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        p.metadata().map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+#[cfg(unix)]
+fn parse_semver_key(name: &str) -> Vec<u64> {
+    let trimmed = name.trim_start_matches(['v', 'V']);
+    trimmed
+        .split('.')
+        .map(|part| {
+            part.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u64>()
+                .unwrap_or(0)
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn nvm_node_bins(home: &Path) -> Vec<PathBuf> {
+    let root = home.join(".nvm").join("versions").join("node");
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut versions: Vec<(Vec<u64>, String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let bin = e.path().join("bin");
+            if !bin.is_dir() {
+                return None;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            Some((parse_semver_key(&name), name, bin))
+        })
+        .collect();
+    versions.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    versions.into_iter().map(|(_, _, bin)| bin).collect()
 }
 
 fn command(exe: &Path, work: &Path) -> Command {
@@ -121,34 +191,47 @@ pub async fn status(work: &Path) -> Vec<CliStatus> {
     out
 }
 
-/// 各 CLI 官方的 Windows PowerShell 安裝指令（寫死在這裡，前端不能傳任意指令）。
+/// 各 CLI 官方的安裝指令（寫死在這裡，前端不能傳任意指令）。
 /// 來源：Claude Code、Codex、Antigravity 官方安裝說明；Gemini CLI 官方用 npm（需要 Node.js）。
 pub fn install_command(p: Provider) -> Option<&'static str> {
-    Some(match p {
-        // 只用套件管理員（winget／npm），不在程式裡放「下載腳本再執行」的指令：
-        // 那種寫法會讓瀏覽器與防毒把安裝檔判成危險（使用者 2026-12-12 下載被擋）。
-        Provider::ClaudeCli => "winget install --id Anthropic.ClaudeCode -e",
-        Provider::CodexCli => "npm.cmd install -g @openai/codex",
-        Provider::GeminiCli => "npm.cmd install -g @google/gemini-cli",
-        // Antigravity 沒有官方的 winget／npm 套件：只提供安裝說明頁
-        _ => return None,
-    })
+    #[cfg(windows)]
+    {
+        Some(match p {
+            // 只用套件管理員（winget／npm），不在程式裡放「下載腳本再執行」的指令：
+            // 那種寫法會讓瀏覽器與防毒把安裝檔判成危險（使用者 2026-12-12 下載被擋）。
+            Provider::ClaudeCli => "winget install --id Anthropic.ClaudeCode -e",
+            Provider::CodexCli => "npm.cmd install -g @openai/codex",
+            Provider::GeminiCli => "npm.cmd install -g @google/gemini-cli",
+            // Antigravity 沒有官方的 winget／npm 套件：只提供安裝說明頁
+            _ => return None,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        match p {
+            Provider::CodexCli => Some("npm install -g @openai/codex"),
+            Provider::GeminiCli => Some("npm install -g @google/gemini-cli"),
+            // Claude Code 與 Antigravity CLI 在非 Windows 不放置下載腳本再執行的指令：只提供安裝說明頁
+            Provider::ClaudeCli | Provider::AgyCli => None,
+            _ => None,
+        }
+    }
 }
 
 /// 開一個看得到的 PowerShell 視窗執行安裝指令；裝完留著視窗，讓使用者接著登入。
 pub fn open_installer(p: Provider) -> Result<(), String> {
     let cmd = install_command(p).ok_or("這個供應商沒有安裝指令")?;
-    let script = format!(
-        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
-         Write-Host '正在安裝 {name}：{cmd}' -ForegroundColor Cyan; \
-         {cmd}; \
-         Write-Host ''; \
-         Write-Host '安裝結束。請在這個視窗輸入「{exe}」完成第一次登入，再回到 ZAKO辞典按「重新偵測」。' -ForegroundColor Green",
-        name = display_name(p),
-        exe = exe_name(p),
-    );
     #[cfg(windows)]
     {
+        let script = format!(
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
+             Write-Host '正在安裝 {name}：{cmd}' -ForegroundColor Cyan; \
+             {cmd}; \
+             Write-Host ''; \
+             Write-Host '安裝結束。請在這個視窗輸入「{exe}」完成第一次登入，再回到 ZAKO辞典按「重新偵測」。' -ForegroundColor Green",
+            name = display_name(p),
+            exe = exe_name(p),
+        );
         // 一般的 -Command（不用 -EncodedCommand、不改執行原則），指令內容使用者看得到
         const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
         use std::os::windows::process::CommandExt;
@@ -161,8 +244,7 @@ pub fn open_installer(p: Provider) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        let _ = script;
-        Err(format!("快速安裝只支援 Windows。請在終端機執行：{cmd}"))
+        Err(format!("請在終端機執行：{cmd}"))
     }
 }
 
@@ -579,11 +661,44 @@ mod tests {
 
     #[test]
     fn every_cli_has_install_command() {
-        for p in [Provider::ClaudeCli, Provider::CodexCli, Provider::GeminiCli] {
+        #[cfg(windows)]
+        let expected = [Provider::ClaudeCli, Provider::CodexCli, Provider::GeminiCli];
+        #[cfg(not(windows))]
+        let expected = [Provider::CodexCli, Provider::GeminiCli];
+        for p in expected {
             let c = install_command(p).unwrap();
             assert!(!c.contains('\'') && !c.contains('"') && !c.contains("iex") && !c.contains("irm "));
+            assert!(!c.contains("curl") && !c.contains("wget") && !c.contains('|'));
         }
+        #[cfg(not(windows))]
+        assert!(install_command(Provider::ClaudeCli).is_none());
         assert!(install_command(Provider::AgyCli).is_none() && install_command(Provider::Openai).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nvm_bins_sorted_newest_first_and_checks_exec_bit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("cli-unix-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for v in ["v18.20.4", "v22.14.0", "v20.11.1", "v9.9.9"] {
+            std::fs::create_dir_all(dir.join(".nvm/versions/node").join(v).join("bin")).unwrap();
+        }
+        let bins: Vec<String> = nvm_node_bins(&dir)
+            .into_iter()
+            .map(|p| p.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(bins, vec!["v22.14.0", "v20.11.1", "v18.20.4", "v9.9.9"]);
+
+        let f = dir.join("dummy");
+        std::fs::write(&f, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable(&f));
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable(&f));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! VOICEVOX ENGINE 的自動安裝與啟動。
 //! - 開 App 時：若 50021 已有引擎在跑就直接用；否則找已安裝的 VOICEVOX 或本 App 下載過的引擎並啟動。
-//! - 都沒有時：從官方 GitHub Releases 下載 Windows CPU 版的 .vvpp（zip 格式）並解壓到 App 資料夾。
+//! - 都沒有時：從官方 GitHub Releases 下載對應平台的 CPU 版 .vvpp（或 Linux 分段 .vvppp，zip 格式）並解壓到 App 資料夾。
 //! - 引擎是本 App 啟動的子程序，關 App 時一起關。
-//! - 官方沒有 Windows ARM64 版；ARM 電腦用 Windows 內建的 x64 模擬執行。
+//! - 官方沒有 Windows ARM64 版；ARM 電腦用 Windows 內建的 x64 模擬執行。Linux x64 與 ARM64 皆有官方原生版。
 
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -14,6 +14,7 @@ use tokio::io::AsyncWriteExt;
 
 pub const HOST: &str = "127.0.0.1";
 pub const PORT: u16 = 50021;
+const DEFAULT_BIN: &str = if cfg!(windows) { "run.exe" } else { "run" };
 
 #[derive(Default)]
 pub struct EngineState {
@@ -64,12 +65,22 @@ pub fn find_installed(app: &AppHandle) -> Option<PathBuf> {
         if let Some(cmd) = manifest_command(&d) {
             candidates.push(d.join(cmd));
         }
-        candidates.push(d.join("run.exe"));
+        candidates.push(d.join(DEFAULT_BIN));
     }
+    #[cfg(windows)]
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         let base = Path::new(&local).join("Programs").join("VOICEVOX");
-        candidates.push(base.join("vv-engine").join("run.exe"));
-        candidates.push(base.join("run.exe"));
+        candidates.push(base.join("vv-engine").join(DEFAULT_BIN));
+        candidates.push(base.join(DEFAULT_BIN));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            candidates.push(home.join(".local/share/voicevox/vv-engine").join(DEFAULT_BIN));
+            candidates.push(home.join(".voicevox/vv-engine").join(DEFAULT_BIN));
+        }
+        candidates.push(PathBuf::from("/opt/voicevox/vv-engine").join(DEFAULT_BIN));
+        candidates.push(PathBuf::from("/usr/lib/voicevox/vv-engine").join(DEFAULT_BIN));
     }
     candidates.into_iter().find(|p| p.is_file())
 }
@@ -79,7 +90,7 @@ fn manifest_command(dir: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(dir.join("engine_manifest.json")).ok()?;
     let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let cmd = v.get("command")?.as_str()?.trim();
-    // command 可能是 "run.exe" 或含參數
+    // command 可能是 "run.exe" 或 "run" 或含參數
     cmd.split_whitespace().next().map(str::to_string)
 }
 
@@ -92,7 +103,7 @@ pub async fn status(app: &AppHandle) -> Status {
             .unwrap_or(false);
         return Status::Running { version: v, managed };
     }
-    if !cfg!(windows) {
+    if !cfg!(any(windows, target_os = "linux")) {
         return Status::Unsupported;
     }
     match find_installed(app) {
@@ -121,6 +132,19 @@ pub fn start(app: &AppHandle, exe: &Path) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // 父程序結束時通知引擎一併結束，避免留下孤兒行程
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
     }
     let child = cmd.spawn().map_err(|e| format!("無法啟動 VOICEVOX 引擎：{e}"))?;
     *guard = Some(child);
@@ -152,8 +176,57 @@ fn emit(app: &AppHandle, phase: &str, done: u64, total: u64) {
     let _ = app.emit("voicevox-progress", Progress { phase: phase.into(), done, total });
 }
 
-/// 找出最新版 Windows CPU 引擎的 .vvpp 下載網址。
-async fn latest_asset() -> Result<(String, String, u64), String> {
+fn split_vvppp_prefix(name: &str) -> &str {
+    let stem = name.strip_suffix(".vvppp").unwrap_or(name);
+    match stem.rsplit_once('.') {
+        Some((prefix, num)) if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) => prefix,
+        _ => stem,
+    }
+}
+
+/// 從 GitHub Releases `assets` 選出對應平台的 CPU 引擎下載檔（網址, 大小），分段檔依檔名遞增排序。
+pub fn pick_assets(assets: &[serde_json::Value], os: &str, arch: &str) -> Result<Vec<(String, u64)>, String> {
+    let (needle, label) = match (os, arch) {
+        ("windows", _) => ("windows-cpu", "Windows"),
+        ("linux", "x86_64") => ("linux-cpu-x64", "Linux x64"),
+        ("linux", "aarch64") => ("linux-cpu-arm64", "Linux ARM64"),
+        _ => return Err(format!("目前不支援在此平台（{os}/{arch}）自動下載 VOICEVOX 引擎")),
+    };
+    let mut single = None;
+    let mut parts: Vec<(String, String, u64)> = Vec::new();
+    for a in assets {
+        let Some(name) = a["name"].as_str() else { continue };
+        if !name.contains(needle) || name.ends_with(".txt") {
+            continue;
+        }
+        let url = a["browser_download_url"].as_str().unwrap_or("").to_string();
+        let size = a["size"].as_u64().unwrap_or(0);
+        if name.ends_with(".vvpp") {
+            if single.is_none() {
+                single = Some((url, size));
+            }
+        } else if os == "linux" && name.ends_with(".vvppp") {
+            parts.push((name.to_string(), url, size));
+        }
+    }
+    if let Some(s) = single {
+        return Ok(vec![s]);
+    }
+    if !parts.is_empty() {
+        parts.sort_by(|a, b| a.0.cmp(&b.0));
+        let prefix = split_vvppp_prefix(&parts[0].0).to_string();
+        let matched = parts
+            .into_iter()
+            .filter(|(name, _, _)| split_vvppp_prefix(name) == prefix)
+            .map(|(_, url, size)| (url, size))
+            .collect();
+        return Ok(matched);
+    }
+    Err(format!("找不到 {label} 版 VOICEVOX 引擎的下載檔"))
+}
+
+/// 找出最新版對應平台 CPU 引擎的 .vvpp（或分段 .vvppp）下載網址清單。
+async fn latest_assets() -> Result<(String, Vec<(String, u64)>), String> {
     let c = reqwest::Client::builder().user_agent("zako-jiten").build().map_err(|e| e.to_string())?;
     let v: serde_json::Value = c
         .get("https://api.github.com/repos/VOICEVOX/voicevox_engine/releases/latest")
@@ -166,17 +239,9 @@ async fn latest_asset() -> Result<(String, String, u64), String> {
         .await
         .map_err(|e| e.to_string())?;
     let tag = v["tag_name"].as_str().unwrap_or("").to_string();
-    for a in v["assets"].as_array().into_iter().flatten() {
-        let name = a["name"].as_str().unwrap_or("");
-        if name.contains("windows-cpu") && name.ends_with(".vvpp") {
-            return Ok((
-                tag,
-                a["browser_download_url"].as_str().unwrap_or("").to_string(),
-                a["size"].as_u64().unwrap_or(0),
-            ));
-        }
-    }
-    Err("找不到 Windows 版 VOICEVOX 引擎的下載檔".into())
+    let assets = v["assets"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let picked = pick_assets(assets, std::env::consts::OS, std::env::consts::ARCH)?;
+    Ok((tag, picked))
 }
 
 /// 安裝前給使用者看的空間資訊。
@@ -200,8 +265,11 @@ pub struct InstallInfo {
 const FALLBACK_SIZE: u64 = 1_990_000_000;
 
 pub async fn install_info(app: &AppHandle) -> InstallInfo {
-    let (download, version, estimated) = match latest_asset().await {
-        Ok((tag, _, size)) if size > 0 => (size, Some(tag), false),
+    let (download, version, estimated) = match latest_assets().await {
+        Ok((tag, parts)) => {
+            let sum: u64 = parts.iter().map(|(_, sz)| *sz).sum();
+            if sum > 0 { (sum, Some(tag), false) } else { (FALLBACK_SIZE, None, true) }
+        }
         _ => (FALLBACK_SIZE, None, true),
     };
     // .vvpp 主要是已壓縮的模型檔，解壓後大約多一成
@@ -264,33 +332,46 @@ pub async fn install(app: &AppHandle) -> Result<PathBuf, String> {
     tokio::fs::create_dir_all(&parent).await.map_err(|e| e.to_string())?;
 
     emit(app, "查詢最新版本", 0, 0);
-    let (_tag, url, size) = latest_asset().await?;
+    let (_tag, parts) = latest_assets().await?;
     let tmp = parent.join("voicevox-engine.vvpp.part");
     let c = reqwest::Client::builder().user_agent("zako-jiten").build().map_err(|e| e.to_string())?;
-    let resp = c
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("下載失敗：{e}"))?
-        .error_for_status()
-        .map_err(|e| format!("下載失敗：{e}"))?;
-    let total = resp.content_length().unwrap_or(size);
+    let mut total: u64 = parts.iter().map(|(_, sz)| *sz).sum();
     let mut file = tokio::fs::File::create(&tmp).await.map_err(|e| e.to_string())?;
     let mut done: u64 = 0;
     let mut last_emit = 0u64;
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("下載中斷：{e}"))?;
-        file.write_all(&chunk).await.map_err(|e| format!("寫入失敗（磁碟空間不足？）：{e}"))?;
-        done += chunk.len() as u64;
-        if done - last_emit > 4 * 1024 * 1024 {
-            emit(app, "下載中", done, total);
-            last_emit = done;
+    for (idx, (url, part_size)) in parts.iter().enumerate() {
+        if url.is_empty() {
+            return Err(format!("VOICEVOX 下載網址無效（第 {} 片）", idx + 1));
+        }
+        let resp = c
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| format!("下載失敗：{e}"))?
+            .error_for_status()
+            .map_err(|e| format!("下載失敗：{e}"))?;
+        if total == 0 {
+            total = resp.content_length().unwrap_or(*part_size);
+        } else if *part_size == 0 {
+            if let Some(cl) = resp.content_length() {
+                total += cl;
+            }
+        }
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| format!("下載中斷：{e}"))?;
+            file.write_all(&chunk).await.map_err(|e| format!("寫入失敗（磁碟空間不足？）：{e}"))?;
+            done += chunk.len() as u64;
+            if done - last_emit > 4 * 1024 * 1024 {
+                emit(app, "下載中", done, total);
+                last_emit = done;
+            }
         }
     }
     file.flush().await.map_err(|e| e.to_string())?;
     drop(file);
-    emit(app, "下載中", total, total);
+    let final_total = total.max(done);
+    emit(app, "下載中", final_total, final_total);
 
     // 解壓到暫存資料夾，成功後再換成正式資料夾
     let staging = parent.join("voicevox-engine.staging");
@@ -305,22 +386,74 @@ pub async fn install(app: &AppHandle) -> Result<PathBuf, String> {
     // 有些封裝會多包一層資料夾
     let root = find_manifest_root(&staging).unwrap_or(staging.clone());
     std::fs::rename(&root, &dir).map_err(|e| format!("安裝失敗：{e}"))?;
+    #[cfg(unix)]
+    ensure_exe_permissions(&dir);
     let _ = std::fs::remove_dir_all(&staging);
-    emit(app, "完成", total, total);
+    emit(app, "完成", final_total, final_total);
     find_installed(app).ok_or_else(|| "安裝完成但找不到引擎執行檔".into())
 }
 
+#[cfg(unix)]
+fn ensure_exe_permissions(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(cmd) = manifest_command(dir) {
+        let p = dir.join(cmd);
+        if p.is_file() {
+            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    let default_bin = dir.join(DEFAULT_BIN);
+    if default_bin.is_file() {
+        let _ = std::fs::set_permissions(&default_bin, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
 fn find_manifest_root(dir: &Path) -> Option<PathBuf> {
-    if dir.join("engine_manifest.json").is_file() || dir.join("run.exe").is_file() {
+    if dir.join("engine_manifest.json").is_file() || dir.join(DEFAULT_BIN).is_file() {
         return Some(dir.to_path_buf());
     }
     for e in std::fs::read_dir(dir).ok()?.flatten() {
         let p = e.path();
-        if p.is_dir() && (p.join("engine_manifest.json").is_file() || p.join("run.exe").is_file()) {
+        if p.is_dir() && (p.join("engine_manifest.json").is_file() || p.join(DEFAULT_BIN).is_file()) {
             return Some(p);
         }
     }
     None
+}
+
+#[cfg(unix)]
+fn is_safe_symlink_target(dest: &Path, rel: &Path, target: &str) -> bool {
+    use std::path::Component;
+    if target.is_empty() || target.contains('\0') {
+        return false;
+    }
+    let tp = Path::new(target);
+    if tp.is_absolute() {
+        return false;
+    }
+    let mut has_normal = false;
+    for c in tp.components() {
+        match c {
+            Component::Normal(_) => has_normal = true,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    if !has_normal {
+        return false;
+    }
+    // 確保建立位置的上層資料夾不含符號連結，避免透過先前解壓的 symlink 跳脫 dest
+    let parent = rel.parent().unwrap_or_else(|| Path::new(""));
+    let mut cur = dest.to_path_buf();
+    for c in parent.components() {
+        if let Component::Normal(seg) = c {
+            cur.push(seg);
+            if cur.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+                return false;
+            }
+        }
+    }
+    dest.join(parent).join(tp).starts_with(dest)
 }
 
 fn extract(archive: &Path, dest: &Path, on_progress: impl Fn(u64, u64)) -> Result<(), String> {
@@ -333,7 +466,32 @@ fn extract(archive: &Path, dest: &Path, on_progress: impl Fn(u64, u64)) -> Resul
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
         // 防止路徑跳出目標資料夾
         let Some(rel) = entry.enclosed_name() else { continue };
-        let out = dest.join(rel);
+        let out = dest.join(&rel);
+        #[cfg(unix)]
+        if entry.unix_mode().is_some_and(|m| (m & 0o170000) == 0o120000) {
+            use std::io::Read;
+            if entry.size() > 4096 {
+                continue;
+            }
+            let mut target = String::new();
+            if (&mut entry).take(4097).read_to_string(&mut target).is_err() || target.len() > 4096 {
+                continue;
+            }
+            if !is_safe_symlink_target(dest, &rel, &target) {
+                continue;
+            }
+            if let Some(p) = out.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            if out.symlink_metadata().is_ok() {
+                let _ = std::fs::remove_file(&out);
+            }
+            std::os::unix::fs::symlink(&target, &out).map_err(|e| format!("解壓符號連結失敗：{e}"))?;
+            if i % 20 == 0 {
+                on_progress(i as u64, n);
+            }
+            continue;
+        }
         if entry.is_dir() {
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             continue;
@@ -341,8 +499,17 @@ fn extract(archive: &Path, dest: &Path, on_progress: impl Fn(u64, u64)) -> Resul
         if let Some(p) = out.parent() {
             std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
+        if out.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+            let _ = std::fs::remove_file(&out);
+        }
         let mut w = std::fs::File::create(&out).map_err(|e| format!("解壓失敗（磁碟空間不足？）：{e}"))?;
         std::io::copy(&mut entry, &mut w).map_err(|e| format!("解壓失敗：{e}"))?;
+        drop(w);
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode((mode & 0o777) | 0o600));
+        }
         if i % 20 == 0 {
             on_progress(i as u64, n);
         }
@@ -387,6 +554,7 @@ pub async fn ensure(app: &AppHandle, auto_download: bool) -> Result<Status, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::io::Write;
 
     #[test]
@@ -414,6 +582,116 @@ mod tests {
         let root = find_manifest_root(&dest).unwrap();
         assert_eq!(manifest_command(&root).as_deref(), Some("run.exe"));
         assert!(root.join("run.exe").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn picks_windows_single_vvpp_and_ignores_txt() {
+        let assets = vec![
+            json!({"name":"voicevox_engine-windows-cpu-0.26.2.vvpp.txt","browser_download_url":"https://x/win.txt","size":123}),
+            json!({"name":"voicevox_engine-linux-cpu-x64-0.26.2.001.vvppp","browser_download_url":"https://x/lx1","size":1000}),
+            json!({"name":"voicevox_engine-windows-cpu-0.26.2.vvpp","browser_download_url":"https://x/win.vvpp","size":1_990_000_000u64}),
+        ];
+        let picked = pick_assets(&assets, "windows", "x86_64").unwrap();
+        assert_eq!(picked, vec![("https://x/win.vvpp".to_string(), 1_990_000_000)]);
+        assert!(pick_assets(&assets, "macos", "aarch64").is_err());
+    }
+
+    #[test]
+    fn picks_linux_split_vvppp_sorted_and_total_size() {
+        let assets = vec![
+            json!({"name":"voicevox_engine-linux-cpu-x64-0.26.2.002.vvppp","browser_download_url":"https://x/x64.002","size":400}),
+            json!({"name":"voicevox_engine-linux-cpu-x64-0.26.2.001.vvppp.txt","browser_download_url":"https://x/x64.txt","size":10}),
+            json!({"name":"voicevox_engine-linux-cpu-x64-0.26.2.001.vvppp","browser_download_url":"https://x/x64.001","size":1500}),
+            json!({"name":"voicevox_engine-linux-cpu-arm64-0.26.2.002.vvppp","browser_download_url":"https://x/arm.002","size":300}),
+            json!({"name":"voicevox_engine-linux-cpu-arm64-0.26.2.001.vvppp","browser_download_url":"https://x/arm.001","size":1400}),
+        ];
+        let x64 = pick_assets(&assets, "linux", "x86_64").unwrap();
+        assert_eq!(x64, vec![("https://x/x64.001".to_string(), 1500), ("https://x/x64.002".to_string(), 400)]);
+        assert_eq!(x64.iter().map(|(_, s)| *s).sum::<u64>(), 1900);
+
+        let arm = pick_assets(&assets, "linux", "aarch64").unwrap();
+        assert_eq!(arm, vec![("https://x/arm.001".to_string(), 1400), ("https://x/arm.002".to_string(), 300)]);
+        assert_eq!(arm.iter().map(|(_, s)| *s).sum::<u64>(), 1700);
+    }
+
+    #[test]
+    fn picks_linux_single_vvpp_preferred_and_keeps_same_prefix() {
+        let with_single = vec![
+            json!({"name":"voicevox_engine-linux-cpu-x64-0.26.2.001.vvppp","browser_download_url":"https://x/p1","size":10}),
+            json!({"name":"voicevox_engine-linux-cpu-x64-0.26.2.vvpp","browser_download_url":"https://x/single","size":20}),
+        ];
+        assert_eq!(pick_assets(&with_single, "linux", "x86_64").unwrap(), vec![("https://x/single".to_string(), 20)]);
+
+        let mixed_prefix = vec![
+            json!({"name":"voicevox_engine-linux-cpu-x64-0.26.1.001.vvppp","browser_download_url":"https://x/old1","size":10}),
+            json!({"name":"voicevox_engine-linux-cpu-x64-0.26.1.002.vvppp","browser_download_url":"https://x/old2","size":15}),
+            json!({"name":"voicevox_engine-linux-cpu-x64-0.26.2.001.vvppp","browser_download_url":"https://x/new1","size":20}),
+        ];
+        assert_eq!(
+            pick_assets(&mixed_prefix, "linux", "x86_64").unwrap(),
+            vec![("https://x/old1".to_string(), 10), ("https://x/old2".to_string(), 15)]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extracts_unix_modes_and_blocks_malicious_symlinks() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("vvpp-unix-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("linux.vvpp");
+        {
+            let f = std::fs::File::create(&archive).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let exec_opt = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+            let ro_opt = zip::write::SimpleFileOptions::default().unix_permissions(0o400);
+            let sym_opt = zip::write::SimpleFileOptions::default();
+
+            z.add_directory("engine/realdir/", exec_opt).unwrap();
+            z.start_file("engine/engine_manifest.json", ro_opt).unwrap();
+            z.write_all(br#"{"command":"run","port":50021}"#).unwrap();
+            z.start_file("engine/run", exec_opt).unwrap();
+            z.write_all(b"#!/bin/sh\n").unwrap();
+            z.start_file("engine/libfoo.so.1", ro_opt).unwrap();
+            z.write_all(b"ELF").unwrap();
+            z.add_symlink("engine/libfoo.so", "libfoo.so.1", sym_opt).unwrap();
+            z.add_symlink("engine/abs_evil", "/etc/passwd", sym_opt).unwrap();
+            z.add_symlink("engine/dotdot_evil", "../evil.txt", sym_opt).unwrap();
+            z.add_symlink("engine/sub/deep_evil", "../../evil.txt", sym_opt).unwrap();
+            z.add_symlink("engine/dirlink", "realdir", sym_opt).unwrap();
+            z.add_symlink("engine/dirlink/nested", "target", sym_opt).unwrap();
+            z.finish().unwrap();
+        }
+        let dest = dir.join("out");
+        extract(&archive, &dest, |_, _| {}).unwrap();
+        let root = find_manifest_root(&dest).unwrap();
+
+        let run_mode = std::fs::metadata(root.join("run")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(run_mode, 0o755);
+        let ro_mode = std::fs::metadata(root.join("engine_manifest.json")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(ro_mode, 0o600);
+
+        let safe_link = root.join("libfoo.so");
+        assert!(safe_link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_link(&safe_link).unwrap(), PathBuf::from("libfoo.so.1"));
+
+        assert!(!root.join("abs_evil").exists() && root.join("abs_evil").symlink_metadata().is_err());
+        assert!(!root.join("dotdot_evil").exists() && root.join("dotdot_evil").symlink_metadata().is_err());
+        assert!(!root.join("sub/deep_evil").exists() && root.join("sub/deep_evil").symlink_metadata().is_err());
+        assert!(root.join("realdir/nested").symlink_metadata().is_err());
+        assert!(!is_safe_symlink_target(&dest, Path::new("engine/dirlink/nested"), "target"));
+        assert!(!is_safe_symlink_target(&dest, Path::new("engine/link"), ""));
+        assert!(!is_safe_symlink_target(&dest, Path::new("engine/link"), "a\0b"));
+        assert!(!is_safe_symlink_target(&dest, Path::new("engine/link"), "."));
+
+        std::fs::set_permissions(root.join("run"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        ensure_exe_permissions(&root);
+        let fixed_mode = std::fs::metadata(root.join("run")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(fixed_mode, 0o755);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

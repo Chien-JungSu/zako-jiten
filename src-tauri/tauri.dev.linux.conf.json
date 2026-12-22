@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "zako-jiten-dev",
+  "bundle": {
+    "linux": {
+      "deb": {
+        "desktopTemplate": "linux/zako-jiten-dev.desktop.hbs"
+      },
+      "rpm": {
+        "desktopTemplate": "linux/zako-jiten-dev.desktop.hbs"
+      }
+    }
+  }
+}

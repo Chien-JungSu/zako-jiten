@@ -16,6 +16,8 @@ export const PROVIDERS: {
   note?: string;
   /** 快速安裝會執行的官方指令（只用來顯示給使用者確認，實際指令在後端 cli.rs） */
   install?: string;
+  /** Linux 可在終端機複製執行的跨平台套件管理員指令 */
+  installLinux?: string;
   installNote?: string;
 }[] = [
   { id: "anthropic", name: "Claude", vendor: "Anthropic", keyUrl: "https://console.anthropic.com/settings/keys" },
@@ -23,7 +25,7 @@ export const PROVIDERS: {
   { id: "gemini", name: "Gemini", vendor: "Google", keyUrl: "https://aistudio.google.com/apikey" },
   { id: "deepseek", name: "DeepSeek", vendor: "深度求索", keyUrl: "https://platform.deepseek.com/api_keys" },
   { id: "claude-cli", name: "Claude Code", keyUrl: "https://code.claude.com/docs/en/setup", cli: true, exe: "claude", install: "winget install --id Anthropic.ClaudeCode -e", installNote: "用 Windows 內建的 winget 安裝。" },
-  { id: "codex-cli", name: "Codex CLI", keyUrl: "https://developers.openai.com/codex/cli", cli: true, exe: "codex", install: "npm install -g @openai/codex", installNote: "需要先安裝 Node.js（nodejs.org）。" },
+  { id: "codex-cli", name: "Codex CLI", keyUrl: "https://developers.openai.com/codex/cli", cli: true, exe: "codex", install: "npm install -g @openai/codex", installLinux: "npm install -g @openai/codex", installNote: "需要先安裝 Node.js（nodejs.org）。" },
   {
     id: "gemini-cli",
     name: "Gemini CLI",
@@ -31,6 +33,7 @@ export const PROVIDERS: {
     cli: true,
     exe: "gemini",
     install: "npm install -g @google/gemini-cli",
+    installLinux: "npm install -g @google/gemini-cli",
     installNote: "需要先安裝 Node.js（nodejs.org）。",
     note: "Google 個人帳號登入自 2026-06-18 起已停止服務，需改用付費 API key 或企業方案登入。",
   },
@@ -553,8 +556,10 @@ export const api = {
   deleteKey: (provider: Provider) => invoke<void>("api_key_delete", { provider }),
   listModels: (provider: Provider) => invoke<string[]>("ai_list_models", { provider }),
   cliStatus: () => invoke<CliStatus[]>("ai_cli_status"),
-  /** 開 PowerShell 執行該 CLI 的官方安裝指令（指令寫死在後端） */
+  /** 開 PowerShell 執行該 CLI 的官方安裝指令（指令寫死在後端；非 Windows 回傳終端機指令提示） */
   cliInstall: (provider: Provider) => invoke<void>("ai_cli_install", { provider }),
+  /** 原生剪貼簿複製 PNG 圖片（Linux 走 GTK Clipboard，其他平台回傳 unsupported） */
+  shareImageCopy: (bytes: Uint8Array) => invoke<void>("share_image_copy", bytes),
 
   find: (query: string) => invoke<Entry | null>("entry_find", { query }).then(withDictAccent),
   get: (id: number) => invoke<Entry | null>("entry_get", { id }).then(withDictAccent),

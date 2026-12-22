@@ -2,6 +2,7 @@ import { Confetti } from "./Confetti";
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { playClip, preloadClip } from "../lib/tts";
 import { api, InstallInfo, isCli, providerName } from "../lib/api";
+import { isLinux, osDisplayName, systemJaTtsName, systemTtsName, useOs } from "../lib/platform";
 import { saveSettings, useSettings } from "../lib/settings";
 import { dismissInstalled, ensureEngine, progressText, refreshEngine, useEngine } from "../lib/engine";
 import { ChainList, ProviderSection, Row, TavilyRow, ThemeRow, Toggle, useProviderReady, ZakoJaRow } from "./Settings";
@@ -28,14 +29,21 @@ const STEPS: { id: StepId; label: string }[] = [
 ];
 
 // 略過時的提示：沒設定會影響哪些功能
-const WARN: Partial<Record<StepId, string>> = {
+const BASE_WARN: Partial<Record<StepId, string>> = {
   ai: "還沒有可用的 AI（沒有 API key，也沒找到本機 CLI）。查辭典、依紀錄推薦和問ZAKO先生都需要 AI，略過的話這些功能無法使用。",
   chain: "使用順序裡還沒有可用的模型。查辭典、依紀錄推薦和問ZAKO先生會顯示「尚未設定模型」而無法使用。",
   search: "關掉網路搜尋後，AI 不會先上網查證。作品名稱、網路流行用法這類較新的內容可能過時或不正確，作品的中文名稱也會標成「未經查證」。",
-  voice: "不安裝 VOICEVOX 時，朗讀會改用 Windows 內建的日文語音，發音與重音比較不自然；沒有內建日文語音的電腦可能無法朗讀。",
 };
 
 export function Onboarding({ onClose }: { onClose: () => void }) {
+  const os = useOs();
+  const linux = isLinux(os);
+  const WARN: Partial<Record<StepId, string>> = {
+    ...BASE_WARN,
+    voice: linux
+      ? `不安裝 VOICEVOX 時，朗讀會改用${systemTtsName(os)}，但多數 Linux 環境沒有內建日文語音，可能無法朗讀；建議安裝 VOICEVOX。`
+      : "不安裝 VOICEVOX 時，朗讀會改用 Windows 內建的日文語音，發音與重音比較不自然；沒有內建日文語音的電腦可能無法朗讀。",
+  };
   const s = useSettings();
   const pr = useProviderReady();
   const engine = useEngine();
@@ -117,7 +125,14 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   } else if (id === "theme") {
     body = (
       <>
-        <StepHead title="選擇外觀" desc="預設跟著 Windows 的深淺色設定，也可以固定成亮色或暗色。只換顏色，不改版面。" />
+        <StepHead
+          title="選擇外觀"
+          desc={
+            linux
+              ? `預設跟著${osDisplayName(os)}的深淺色設定，也可以固定成亮色或暗色。只換顏色，不改版面。`
+              : "預設跟著 Windows 的深淺色設定，也可以固定成亮色或暗色。只換顏色，不改版面。"
+          }
+        />
         <ThemeRow />
       </>
     );
@@ -165,16 +180,27 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
       <>
         <StepHead
           title="朗讀"
-          desc="用 VOICEVOX（ずんだもん）朗讀日文，發音比 Windows 內建語音自然。引擎在背景下載，可以一邊繼續後面的設定，裝好會通知你；之後開 App 會自動啟動、關 App 一起關。"
+          desc={
+            linux
+              ? "用 VOICEVOX（ずんだもん）朗讀日文（多數 Linux 環境無內建日文語音，建議安裝）。引擎在背景下載，可以一邊繼續後面的設定，裝好會通知你；之後開 App 會自動啟動、關 App 一起關。"
+              : "用 VOICEVOX（ずんだもん）朗讀日文，發音比 Windows 內建語音自然。引擎在背景下載，可以一邊繼續後面的設定，裝好會通知你；之後開 App 會自動啟動、關 App 一起關。"
+          }
         />
         {st === "running" || st === "installed" ? (
           <p className="ob-ok"><Icon name="check" size={16} /> 已找到 VOICEVOX，不用另外安裝。</p>
         ) : busy || s.voicevoxConsent === "accepted" ? (
           <p className="ob-ok">
-            <Icon name="check" size={16} /> 正在背景安裝：{busy ? progressText(engine) : "準備中…"}。可以直接按「下一步」繼續設定，裝好會通知你；完成前會用 Windows 內建語音。
+            <Icon name="check" size={16} /> 正在背景安裝：{busy ? progressText(engine) : "準備中…"}。可以直接按「下一步」繼續設定，裝好會通知你；
+            {linux
+              ? `完成前會暫時改用${systemTtsName(os)}（多數 Linux 無內建日文語音）。`
+              : "完成前會用 Windows 內建語音。"}
           </p>
         ) : st === "unsupported" ? (
-          <p className="ob-note">這台電腦不支援 VOICEVOX，朗讀會使用 Windows 內建語音。</p>
+          <p className="ob-note">
+            {linux
+              ? `這台電腦不支援 VOICEVOX，朗讀會使用${systemJaTtsName(os)}。`
+              : "這台電腦不支援 VOICEVOX，朗讀會使用 Windows 內建語音。"}
+          </p>
         ) : (
           <>
             <VoicevoxSpace info={vvInfo} />

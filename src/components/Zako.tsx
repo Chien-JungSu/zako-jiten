@@ -1,4 +1,5 @@
-const IDLE_VIDEO = "/zako/idle.mp4";
+const IDLE_WEBM = "/zako/idle.webm";
+const IDLE_MP4 = "/zako/idle.mp4";
 const IDLE_POSTER = "/zako/idle.jpg";
 
 /**
@@ -11,7 +12,10 @@ export function Zako({ size = 40, still = false }: { size?: number; still?: bool
       {still ? (
         <img src={IDLE_POSTER} alt="" draggable={false} />
       ) : (
-        <video src={IDLE_VIDEO} poster={IDLE_POSTER} autoPlay loop muted playsInline disablePictureInPicture />
+        <video poster={IDLE_POSTER} autoPlay loop muted playsInline disablePictureInPicture>
+          <source src={IDLE_WEBM} type="video/webm" />
+          <source src={IDLE_MP4} type="video/mp4" />
+        </video>
       )}
     </span>
   );

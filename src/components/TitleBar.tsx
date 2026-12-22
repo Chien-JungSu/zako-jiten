@@ -12,10 +12,21 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 export function TitleBar({ devBuild }: { devBuild: boolean }) {
   const [maximized, setMaximized] = useState(true);
   useEffect(() => {
+    document.documentElement.dataset.maximized = String(maximized);
+  }, [maximized]);
+  useEffect(() => {
     const win = getCurrentWindow();
     let off: (() => void) | undefined;
     let alive = true;
-    const sync = () => win.isMaximized().then((m) => alive && setMaximized(m)).catch(() => {});
+    const sync = () =>
+      win
+        .isMaximized()
+        .then((m) => {
+          if (!alive) return;
+          document.documentElement.dataset.maximized = String(m);
+          setMaximized(m);
+        })
+        .catch(() => {});
     sync();
     win.onResized(sync).then((u) => (alive ? (off = u) : u())).catch(() => {});
     return () => {

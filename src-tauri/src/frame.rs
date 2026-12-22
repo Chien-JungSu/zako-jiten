@@ -17,7 +17,9 @@ pub const FALLBACK: std::time::Duration = std::time::Duration::from_secs(4);
 const BG_LIGHT: (u8, u8, u8) = (0xf4, 0xf3, 0xf8);
 const BG_DARK: (u8, u8, u8) = (0x17, 0x19, 0x25);
 /// 視窗邊框線：亮色比 --line 稍深一點，才看得出視窗邊界；暗色用 --line。
+#[cfg(windows)]
 const BORDER_LIGHT: (u8, u8, u8) = (0xd2, 0xd0, 0xde);
+#[cfg(windows)]
 const BORDER_DARK: (u8, u8, u8) = (0x34, 0x37, 0x4f);
 
 /// 設定裡的外觀（"system" | "light" | "dark"）＋系統深淺色 → 是否用暗色。
@@ -33,6 +35,23 @@ pub fn resolve_dark(pref: Option<&str>, system_dark: bool) -> bool {
 pub fn theme_pref(settings_json: Option<&str>) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(settings_json?).ok()?;
     v.get("theme")?.as_str().map(str::to_string)
+}
+
+/// 平台專屬的 WebView 初始化設定（Linux WebKitGTK 允許語音自動播放，對應 Windows 的啟動參數）。
+pub fn configure_webview(window: &WebviewWindow) {
+    #[cfg(target_os = "linux")]
+    {
+        if let Err(err) = window.with_webview(|pw| {
+            use webkit2gtk::{SettingsExt, WebViewExt};
+            if let Some(settings) = pw.inner().settings() {
+                settings.set_media_playback_requires_user_gesture(false);
+            }
+        }) {
+            crate::debuglog::log(&format!("configure_webview error {err}"));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
 }
 
 /// 套用底色、DWM 圓角與邊框顏色。

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, InstallInfo } from "../lib/api";
+import { isLinux, systemTtsName, useOs } from "../lib/platform";
 import { saveSettings } from "../lib/settings";
 import { ensureEngine } from "../lib/engine";
 
@@ -40,6 +41,8 @@ export function VoicevoxSpace({ info }: { info: InstallInfo | null }) {
 export const spaceShort = (info: InstallInfo | null) => info?.free_bytes != null && info.free_bytes < info.peak_bytes;
 
 export function VoicevoxDialog({ firstRun, onClose }: { firstRun: boolean; onClose: () => void }) {
+  const os = useOs();
+  const linux = isLinux(os);
   const [info, setInfo] = useState<InstallInfo | null>(null);
   useEffect(() => {
     api.voicevoxInstallInfo().then(setInfo).catch(() => setInfo(null));
@@ -50,7 +53,9 @@ export function VoicevoxDialog({ firstRun, onClose }: { firstRun: boolean; onClo
       <div className="modal">
         <h2 id="vv-title">要安裝 VOICEVOX 語音朗讀嗎？</h2>
         <p>
-          安裝後用 VOICEVOX（ずんだもん）朗讀日文，發音比 Windows 內建語音自然。不安裝也能用，朗讀會改用 Windows 內建語音。
+          {linux
+            ? `安裝後用 VOICEVOX（ずんだもん）朗讀日文。多數 Linux 環境無內建日文語音，建議安裝；不安裝也能查辭典，朗讀會改用${systemTtsName(os)}。`
+            : "安裝後用 VOICEVOX（ずんだもん）朗讀日文，發音比 Windows 內建語音自然。不安裝也能用，朗讀會改用 Windows 內建語音。"}
         </p>
         <VoicevoxSpace info={info} />
         <div className="modal-btns">

@@ -241,7 +241,7 @@
 - 診斷資訊（`diagnostics()`）：App 版本、系統與架構（`sys_info`）、使用順序裡的供應商類型、搜尋與 VOICEVOX 開關；不含 API key、對話內容或查詢紀錄。可「複製診斷資訊」。
 - 除錯記錄：可開啟資料夾，或「複製除錯記錄」（最近 200 行，`debug_log_tail` 遮罩 key／token、email、使用者資料夾名稱）。App 不會自動上傳任何東西。
 
-## 11.0.3 匯出資料（設定頁）
+## 11.0.6 匯出資料（設定頁）
 - 放在「資料」卡片最上方，與下方「清除快取／清除資料」共用 `data_sizes`（新增 `settings` 欄位）但各自獨立勾選；清除資料後會自動重算匯出區的筆數與大小。
 - 支援四種格式（`src/lib/export.ts`，純函式、可用 `npm run check:export` 驗證）：
   - **完整備份（JSON）**：單檔 `ZAKO辞典-備份-YYYY-MM-DD.json`，含 `schemaVersion: 1`、`app`、`appVersion`、`exportedAt`、`includes` 與所選類別完整欄位（含 `aliases`、`in_history`、`favorite`、`settings` 等，供日後匯入還原）；移除暫態的 `dict_accent`；歌詞一律保留逐句翻譯與整理；`settings` 不含系統認證管理員裡的 API key。
