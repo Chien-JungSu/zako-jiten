@@ -282,10 +282,157 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  linux:
+    name: Linux ${{ matrix.arch }}
+    needs: check
+    # 與 windows job 相同觸發條件：私人 repo 一般 push 不建置安裝檔以節省分鐘數
+    if: >-
+      ${{ !github.event.repository.private
+      || github.ref_type == 'tag'
+      || github.event_name == 'workflow_dispatch'
+      || contains(github.event.head_commit.message, '[build]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 釘住 ubuntu-22.04 以鎖定 glibc 2.35 基準（不要用 ubuntu-latest / 24.04）
+          - arch: x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            elf_machine: Advanced Micro Devices X86-64
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            elf_machine: AArch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      # 公開 repo 是 SHA-256 格式的 git repo，actions/checkout 取不到，改用 git 指令自己取（兩種格式都適用）
+      - name: 取出程式碼
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" clone --quiet --no-checkout --depth 1 "https://github.com/$GITHUB_REPOSITORY" .
+          git -c http.extraheader="$auth" fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git checkout --quiet FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: 安裝 Linux 建置與打包相依套件
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
+            libssl-dev libdbus-1-dev patchelf rpm xdg-utils file binutils libfuse2 \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+            gstreamer1.0-libav gstreamer1.0-tools
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
+      - run: npm ci
+      - run: cargo test --lib --target ${{ matrix.target }}
+        working-directory: src-tauri
+      - name: 建置 Linux 套件（.deb / .rpm / .AppImage）
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          # 私人 repo 建的是開發版（需加 tauri.dev.linux.conf.json 覆蓋 ASCII 套件名，見 RELEASING.md）
+          if [ "${{ github.event.repository.private }}" = "true" ]; then
+            npx tauri build --target ${{ matrix.target }} --config src-tauri/tauri.dev.conf.json --config src-tauri/tauri.dev.linux.conf.json
+          else
+            npx tauri build --target ${{ matrix.target }}
+          fi
+      - name: 確認執行檔架構
+        shell: bash
+        run: |
+          if [ "${{ github.event.repository.private }}" = "true" ]; then
+            exe="src-tauri/target/${{ matrix.target }}/release/zako-jiten-dev"
+          else
+            exe="src-tauri/target/${{ matrix.target }}/release/zako-jiten"
+          fi
+          readelf -h "$exe" | tee /tmp/readelf.txt
+          grep -q "Machine:.*${{ matrix.elf_machine }}" /tmp/readelf.txt
+      - name: 確認版本號與 tag 一致
+        if: github.ref_type == 'tag'
+        run: node scripts/check-version.mjs "${{ github.ref_name }}"
+      - name: 整理 Linux 產物
+        shell: bash
+        env:
+          # App 內更新的簽章私鑰（只放在公開 repo 的 Actions Secrets，見 RELEASING.md）
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ver="$(node -p "require('./package.json').version")"
+          sha="${GITHUB_SHA:0:7}"
+          arch="${{ matrix.arch }}"
+          private="${{ github.event.repository.private }}"
+          is_tag="${{ github.ref_type }}"
+          if [ "$private" = "true" ]; then
+            base="zako-jiten (dev)-${ver}-${sha}-linux-${arch}"
+            artifact="zako-jiten (dev)-linux-${arch}"
+          elif [ "$is_tag" = "tag" ]; then
+            base="zako-jiten-${ver}-linux-${arch}"
+            artifact="$base"
+          else
+            base="zako-jiten-${ver}-${sha}-linux-${arch}"
+            artifact="zako-jiten-snapshot-linux-${arch}"
+          fi
+          bundle_dir="src-tauri/target/${{ matrix.target }}/release/bundle"
+          deb="$(find "$bundle_dir/deb" -maxdepth 1 -name '*.deb' | head -n 1)"
+          rpm="$(find "$bundle_dir/rpm" -maxdepth 1 -name '*.rpm' | head -n 1)"
+          appimage="$(find "$bundle_dir/appimage" -maxdepth 1 -name '*.AppImage' | head -n 1)"
+          test -n "$deb" && test -n "$rpm" && test -n "$appimage"
+          mkdir -p out pkg
+          cp "$deb" "pkg/${base}.deb"
+          cp "$rpm" "pkg/${base}.rpm"
+          cp "$appimage" "pkg/${base}.AppImage"
+          chmod +x "pkg/${base}.AppImage"
+          (cd pkg && sha256sum *.deb *.rpm *.AppImage > SHA256SUMS.txt)
+          cp "pkg/${base}.deb" "pkg/${base}.rpm" "pkg/${base}.AppImage" out/
+          # 公開 repo 的 tag：對 AppImage 簽章產生 .AppImage.sig，給 App 內更新下載（latest.json 指向它）
+          if [ "$private" != "true" ] && [ "$is_tag" = "tag" ]; then
+            if [ ! -s src-tauri/updater.pub ]; then
+              echo "src-tauri/updater.pub 是空的：App 內更新需要公鑰，見 RELEASING.md" >&2
+              exit 1
+            fi
+            if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+              echo "公開版 tag 需要 Actions Secret TAURI_SIGNING_PRIVATE_KEY 才能產生 App 內更新的簽章，設定方式見 RELEASING.md" >&2
+              exit 1
+            fi
+            npx tauri signer sign --app-version "$ver" "out/${base}.AppImage"
+          fi
+          echo "=== .deb 資訊 ==="
+          dpkg-deb -I "pkg/${base}.deb"
+          echo "=== .rpm 資訊 ==="
+          rpm -qip "pkg/${base}.rpm" || true
+          cat pkg/SHA256SUMS.txt
+          ls -lh out/
+          echo "ARTIFACT=$artifact" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: pkg/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+
   release:
     name: 發布草稿
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -304,9 +451,11 @@ jobs:
           git -c http.extraheader="$auth" fetch --quiet --depth 1 origin "$GITHUB_REF"
           git checkout --quiet FETCH_HEAD
       - name: 產生 latest.json（App 內更新）與 SHA256SUMS.txt
+        env:
+          REQUIRE_LINUX: "1"
         run: |
           (cd src && node scripts/make-latest-json.mjs "$GITHUB_REF_NAME" ../dist)
-          cd dist && sha256sum *.zip *-setup.exe | tee SHA256SUMS.txt
+          cd dist && sha256sum *.zip *-setup.exe *.deb *.rpm *.AppImage | tee SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           draft: true
@@ -316,5 +465,8 @@ jobs:
           files: |
             dist/*.zip
             dist/*-setup.exe
+            dist/*.deb
+            dist/*.rpm
+            dist/*.AppImage
             dist/latest.json
             dist/SHA256SUMS.txt

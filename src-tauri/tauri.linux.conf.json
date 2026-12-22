@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "zako-jiten",
+  "bundle": {
+    "targets": [
+      "deb",
+      "rpm",
+      "appimage"
+    ],
+    "category": "Education",
+    "linux": {
+      "deb": {
+        "recommends": [
+          "fonts-noto-cjk"
+        ],
+        "desktopTemplate": "linux/zako-jiten.desktop.hbs"
+      },
+      "rpm": {
+        "desktopTemplate": "linux/zako-jiten.desktop.hbs"
+      },
+      "appimage": {
+        "bundleMediaFramework": true
+      }
+    }
+  }
+}

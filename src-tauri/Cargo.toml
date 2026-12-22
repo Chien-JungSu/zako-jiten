@@ -51,6 +51,15 @@ keyring = { version = "3", features = ["apple-native"] }
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "3"
+gtk = "0.19"
+gdk = "0.19"
+gdk-pixbuf = "0.22"
+gio = "0.22"
+glib = "0.22"
+libc = "0.2"
+
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

@@ -40,6 +40,13 @@ fn disabled_reason(app: &AppHandle) -> Option<String> {
     if app.config().identifier != RELEASE_ID {
         return Some("開發版不檢查更新，請用 CI 建置的新版安裝檔。".into());
     }
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPIMAGE").is_none_or(|v| v.is_empty()) {
+        return Some(
+            "目前以系統套件（.deb／.rpm）安裝，不支援 App 內自動更新，請到 GitHub Releases 下載新版更新（AppImage 版支援 App 內一鍵更新）。"
+                .into(),
+        );
+    }
     if PUBKEY.trim().is_empty() {
         return Some("這個版本沒有設定更新簽章金鑰，無法在 App 內更新，請到 GitHub 下載新版。".into());
     }

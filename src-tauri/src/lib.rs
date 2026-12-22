@@ -296,6 +296,49 @@ fn share_image_save(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> 
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// 分享圖片直接寫進系統剪貼簿（Linux WebKitGTK 不保證支援 ClipboardItem image/png）。
+#[tauri::command]
+async fn share_image_copy(window: tauri::WebviewWindow, request: tauri::ipc::Request<'_>) -> R<()> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("圖片資料格式不對".into());
+    };
+    if !bytes.starts_with(b"\x89PNG") {
+        return Err("圖片資料格式不對".into());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let bytes = bytes.to_vec();
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+        window
+            .with_webview(move |_pw| {
+                let run = || -> Result<(), String> {
+                    use gdk_pixbuf::prelude::PixbufLoaderExt;
+                    let loader = gdk_pixbuf::PixbufLoader::with_mime_type("image/png")
+                        .map_err(|x| format!("無法建立圖片解碼器：{x}"))?;
+                    loader.write(&bytes).map_err(|x| format!("無法讀取 PNG 圖片：{x}"))?;
+                    loader.close().map_err(|x| format!("PNG 圖片解碼失敗：{x}"))?;
+                    let pixbuf = loader.pixbuf().ok_or_else(|| "PNG 圖片解碼失敗".to_string())?;
+                    let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+                    clipboard.set_image(&pixbuf);
+                    clipboard.store();
+                    Ok(())
+                };
+                let _ = tx.send(run());
+            })
+            .map_err(|x| x.to_string())?;
+        match tokio::time::timeout(std::time::Duration::from_secs(10), rx).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => Err("複製圖片失敗（視窗沒有回應）".into()),
+            Err(_) => Err("複製圖片逾時".into()),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        Err("unsupported".into())
+    }
+}
+
 /// 「下載」資料夾（找不到改「圖片」「文件」）裡不重複的檔名：同名加 (2)、(3)…
 fn download_path(app: &tauri::AppHandle, name: &str, ext: &str) -> R<std::path::PathBuf> {
     let dir = app
@@ -559,17 +602,106 @@ struct SysInfo {
     os_version: String,
 }
 
-#[tauri::command]
-fn sys_info() -> SysInfo {
-    let mut os_version = String::new();
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if let Ok(o) = std::process::Command::new("cmd").args(["/c", "ver"]).creation_flags(CREATE_NO_WINDOW).output() {
-            os_version = String::from_utf8_lossy(&o.stdout).trim().to_string();
+#[cfg(any(target_os = "linux", test))]
+fn unquote_os_release(raw: &str) -> String {
+    let s = raw.trim();
+    if let Some(inner) = s.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                } else {
+                    out.push('\\');
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    } else if let Some(inner) = s.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
+        inner.to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_os_release(content: &str) -> String {
+    let mut pretty = None;
+    let mut name = None;
+    let mut version_id = None;
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let val = unquote_os_release(v);
+        if val.is_empty() {
+            continue;
+        }
+        match k.trim() {
+            "PRETTY_NAME" => pretty = Some(val),
+            "NAME" => name = Some(val),
+            "VERSION_ID" => version_id = Some(val),
+            _ => {}
         }
     }
+    if let Some(p) = pretty {
+        return p;
+    }
+    match (name, version_id) {
+        (Some(n), Some(v)) => format!("{n} {v}"),
+        (Some(n), None) => n,
+        (None, Some(v)) => v,
+        (None, None) => String::new(),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn format_linux_os_version(os_release: Option<&str>, session_type: Option<&str>, desktop: Option<&str>) -> String {
+    let base = os_release.map(parse_os_release).unwrap_or_default();
+    let meta: Vec<&str> = [session_type, desktop]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if meta.is_empty() {
+        base
+    } else if base.is_empty() {
+        meta.join(" / ")
+    } else {
+        format!("{base} ({})", meta.join(" / "))
+    }
+}
+
+#[tauri::command]
+fn sys_info() -> SysInfo {
+    #[cfg(windows)]
+    let os_version = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/c", "ver"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default()
+    };
+    #[cfg(target_os = "linux")]
+    let os_version = {
+        let content = std::fs::read_to_string("/etc/os-release").ok();
+        let session = std::env::var("XDG_SESSION_TYPE").ok();
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+        format_linux_os_version(content.as_deref(), session.as_deref(), desktop.as_deref())
+    };
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let os_version = String::new();
     SysInfo { os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into(), os_version }
 }
 
@@ -581,11 +713,19 @@ fn debug_log_tail(lines: Option<usize>) -> String {
 
 /// 用檔案總管打開除錯記錄（debug.log）所在的資料夾。
 #[tauri::command]
-fn debug_log_open() -> R<String> {
+fn debug_log_open(app: tauri::AppHandle) -> R<String> {
     let dir = debuglog::dir().ok_or("沒有記錄資料夾")?;
     #[cfg(windows)]
     {
+        let _ = app;
         let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_path(dir.to_string_lossy().as_ref(), None::<&str>)
+            .map_err(|x| format!("無法開啟記錄資料夾：{x}"))?;
     }
     Ok(dir.display().to_string())
 }
@@ -724,6 +864,7 @@ pub fn run() {
             app.manage(updater::Pending::default());
             // 自訂標題列：視窗先隱藏，照設定的外觀設好底色與外框，等前端畫好第一個畫面（window_show）才顯示
             if let Some(w) = app.get_webview_window("main") {
+                frame::configure_webview(&w);
                 let pref = store_theme(app.state::<AppState>().inner());
                 let system_dark = matches!(w.theme(), Ok(tauri::Theme::Dark));
                 frame::apply(&w, frame::resolve_dark(pref.as_deref(), system_dark));
@@ -755,6 +896,7 @@ pub fn run() {
             chat_rename,
             chat_pin,
             share_image_save,
+            share_image_copy,
             search_key_set,
             search_key_status,
             search_key_delete,
@@ -822,5 +964,29 @@ mod share_tests {
         assert_eq!(share_file_stem("ZAKO辞典-〜て/も:いい?"), "ZAKO辞典-〜て も いい");
         assert_eq!(share_file_stem("..."), "ZAKO辞典");
         assert_eq!(share_file_stem(&"長".repeat(100)).chars().count(), 60);
+    }
+
+    #[test]
+    fn os_release_parsing() {
+        let ubuntu = "# comment\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nPRETTY_NAME=\"Ubuntu 24.04.5 LTS\"\n";
+        assert_eq!(parse_os_release(ubuntu), "Ubuntu 24.04.5 LTS");
+
+        let fallback = "NAME='Fedora Linux'\nVERSION_ID=41\n";
+        assert_eq!(parse_os_release(fallback), "Fedora Linux 41");
+
+        let escaped = "PRETTY_NAME=\"Custom \\\"OS\\\" \\\\ 1\"";
+        assert_eq!(parse_os_release(escaped), "Custom \"OS\" \\ 1");
+
+        assert_eq!(parse_os_release("\n# empty\nPRETTY_NAME=\"\"\nNAME=\"Arch Linux\"\n"), "Arch Linux");
+        assert_eq!(parse_os_release(""), "");
+
+        assert_eq!(
+            format_linux_os_version(Some(ubuntu), Some("wayland"), Some("GNOME")),
+            "Ubuntu 24.04.5 LTS (wayland / GNOME)"
+        );
+        assert_eq!(format_linux_os_version(Some(ubuntu), Some("x11"), Some("")), "Ubuntu 24.04.5 LTS (x11)");
+        assert_eq!(format_linux_os_version(Some(ubuntu), None, Some("KDE")), "Ubuntu 24.04.5 LTS (KDE)");
+        assert_eq!(format_linux_os_version(Some(ubuntu), None, None), "Ubuntu 24.04.5 LTS");
+        assert_eq!(format_linux_os_version(None, Some("wayland"), Some("GNOME")), "wayland / GNOME");
     }
 }

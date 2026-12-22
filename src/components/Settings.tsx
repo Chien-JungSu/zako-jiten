@@ -4,6 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { diagnostics, issueUrl } from "../lib/feedback";
 import { useDevBuild } from "../lib/channel";
 import { api, CliStatus, ClearOptions, DataSizes, isCli, notifyDataChanged, Provider, providerName, PROVIDERS, resetUsageStats, usageStats } from "../lib/api";
+import { isLinux, keyringName, osDisplayName, systemJaTtsName, systemTtsName, useOs } from "../lib/platform";
 import { DEFAULT_TOKEN_LIMITS, FAST_MODEL, getSettings, lyricsPrefer, saveSettings, TOKEN_FEATURES, TOKEN_MAX, TOKEN_MIN, useSettings } from "../lib/settings";
 import { voicevoxAvailable, speak } from "../lib/tts";
 import { ensureEngine, progressText, refreshEngine, useEngine } from "../lib/engine";
@@ -59,12 +60,13 @@ export function Link({ href, children }: { href: string; children: ReactNode }) 
   return <button className="link-btn" onClick={() => openUrl(href)}>{children}</button>;
 }
 
-/** API key 欄位：狀態標籤＋輸入＋儲存／移除。key 存在 Windows 認證管理員。 */
-function KeyInput({ has, placeholder, onSave, onDelete }: {
+/** API key 欄位：狀態標籤＋輸入＋儲存／移除。key 存在 Windows 認證管理員或 Linux 系統鑰匙圈（Secret Service）。 */
+function KeyInput({ has, placeholder, onSave, onDelete, onError }: {
   has: boolean;
   placeholder: string;
   onSave: (k: string) => Promise<void>;
   onDelete: () => Promise<void>;
+  onError?: (msg: string | null) => void;
 }) {
   const [val, setVal] = useState("");
   return (
@@ -74,19 +76,41 @@ function KeyInput({ has, placeholder, onSave, onDelete }: {
         type="password"
         placeholder={has ? "輸入新的 key 可取代" : placeholder}
         value={val}
-        onChange={(e) => setVal(e.target.value)}
+        onChange={(e) => {
+          setVal(e.target.value);
+          onError?.(null);
+        }}
       />
       <button
         className="btn"
         disabled={!val.trim()}
         onClick={async () => {
-          await onSave(val.trim());
-          setVal("");
+          onError?.(null);
+          try {
+            await onSave(val.trim());
+            setVal("");
+          } catch (e: any) {
+            onError?.(String(e?.message ?? e));
+          }
         }}
       >
         儲存
       </button>
-      {has && <button className="btn ghost" onClick={onDelete}>移除</button>}
+      {has && (
+        <button
+          className="btn ghost"
+          onClick={async () => {
+            onError?.(null);
+            try {
+              await onDelete();
+            } catch (e: any) {
+              onError?.(String(e?.message ?? e));
+            }
+          }}
+        >
+          移除
+        </button>
+      )}
     </>
   );
 }
@@ -101,16 +125,21 @@ export function ProviderPanel({ id, keyUrl, hasKey, onKeyChanged, cli }: {
   /** 本機 CLI 的偵測結果（API 供應商為 undefined） */
   cli?: CliStatus;
 }) {
+  const os = useOs();
+  const linux = isLinux(os);
   const meta = PROVIDERS.find((p) => p.id === id);
+  const installCmd = linux ? meta?.installLinux : meta?.install;
   const s = useSettings();
   const [models, setModels] = useState<string[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
+  const [keyErr, setKeyErr] = useState<string | null>(null);
   const picked = s.models[id] ?? "";
   const [confirmInstall, setConfirmInstall] = useState(false);
   const [installMsg, setInstallMsg] = useState<string | null>(null);
   useEffect(() => {
     setConfirmInstall(false);
     setInstallMsg(null);
+    setKeyErr(null);
   }, [id]);
 
   const loadModels = async () => {
@@ -161,7 +190,7 @@ export function ProviderPanel({ id, keyUrl, hasKey, onKeyChanged, cli }: {
             <>
               <span className="cli-missing">找不到 {meta.exe}</span>
               <Link href={keyUrl}>安裝說明</Link>
-              {meta.install && !confirmInstall && (
+              {installCmd && !confirmInstall && (
                 <button className="btn ghost install-btn" onClick={() => { setConfirmInstall(true); setInstallMsg(null); }}>
                   <Icon name="download" size={15} /> 快速安裝
                 </button>
@@ -171,19 +200,32 @@ export function ProviderPanel({ id, keyUrl, hasKey, onKeyChanged, cli }: {
           <button className="btn ghost" onClick={onKeyChanged}>重新偵測</button>
         </Row>
       ) : null}
-      {meta?.cli && confirmInstall && !cli?.path && (
+      {meta?.cli && confirmInstall && installCmd && !cli?.path && (
         <div className="install-confirm" role="alertdialog" aria-label={`安裝 ${meta.name}`}>
           <div className="ic-title">要安裝 {meta.name} 嗎？</div>
-          <p>會開啟 PowerShell 視窗執行官方安裝指令：</p>
-          <code className="ic-cmd">{meta.install}</code>
+          <p>{linux ? "請在終端機執行官方安裝指令：" : "會開啟 PowerShell 視窗執行官方安裝指令："}</p>
+          <code className="ic-cmd">{installCmd}</code>
           <p className="muted small">
-            {meta.installNote ?? ""}安裝完成後，在同一個視窗輸入「{meta.exe}」登入，再回來按「重新偵測」。
+            {meta.installNote ?? ""}
+            {linux
+              ? `安裝完成後，在同一個終端機輸入「${meta.exe}」登入，再回來按「重新偵測」。`
+              : `安裝完成後，在同一個視窗輸入「${meta.exe}」登入，再回來按「重新偵測」。`}
           </p>
           <div className="ic-btns">
             <button className="btn" onClick={() => setConfirmInstall(false)}>取消</button>
             <button
               className="btn primary"
               onClick={async () => {
+                if (linux) {
+                  try {
+                    await navigator.clipboard.writeText(installCmd);
+                    setConfirmInstall(false);
+                    setInstallMsg("已複製安裝指令。請貼到終端機執行，完成並登入後再按「重新偵測」。");
+                  } catch {
+                    setInstallMsg("無法複製，請手動選取上方指令執行。");
+                  }
+                  return;
+                }
                 setConfirmInstall(false);
                 try {
                   await api.cliInstall(id);
@@ -193,17 +235,22 @@ export function ProviderPanel({ id, keyUrl, hasKey, onKeyChanged, cli }: {
                 }
               }}
             >
-              開啟 PowerShell 安裝
+              {linux ? "複製安裝指令" : "開啟 PowerShell 安裝"}
             </button>
           </div>
         </div>
       )}
       {meta?.cli && installMsg && !cli?.path && <p className="set-hint install-msg">{installMsg}</p>}
       {!meta?.cli && (
-      <Row label="API key" info="存在 Windows 認證管理員，不會寫進設定檔。">
+      <Row
+        label="API key"
+        info={linux ? `存在${keyringName(os)}，不會寫進設定檔。` : "存在 Windows 認證管理員，不會寫進設定檔。"}
+        hint={keyErr ? <span className="error-text">{keyErr}</span> : undefined}
+      >
         <KeyInput
           has={hasKey}
           placeholder="貼上 API key"
+          onError={setKeyErr}
           onSave={async (k) => {
             await api.setKey(id, k);
             onKeyChanged();
@@ -286,15 +333,21 @@ export function ChainList({ keys }: { keys: Record<string, boolean> }) {
 
 export function TavilyRow() {
   const [has, setHas] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
   const refresh = () => api.searchKeyStatus().then(setHas).catch(() => setHas(false));
   useEffect(() => {
     refresh();
   }, []);
   return (
-    <Row label="Tavily key" info="選填。DuckDuckGo 查不到或被擋時改用 Tavily，再不行才用維基百科。Tavily 免費註冊，每月 1,000 次、不需信用卡。">
+    <Row
+      label="Tavily key"
+      info="選填。DuckDuckGo 查不到或被擋時改用 Tavily，再不行才用維基百科。Tavily 免費註冊，每月 1,000 次、不需信用卡。"
+      hint={err ? <span className="error-text">{err}</span> : undefined}
+    >
       <KeyInput
         has={has}
         placeholder="貼上 Tavily API key"
+        onError={setErr}
         onSave={async (k) => {
           await api.setSearchKey(k);
           refresh();
@@ -312,6 +365,8 @@ export function TavilyRow() {
 // ---------- 朗讀 ----------
 
 function EngineRow() {
+  const os = useOs();
+  const linux = isLinux(os);
   const v = useEngine();
   const [owned, setOwned] = useState(false);
   const [dialog, setDialog] = useState(false);
@@ -339,7 +394,11 @@ function EngineRow() {
     <>
       <Row
         label="VOICEVOX"
-        info="用 VOICEVOX（ずんだもん）朗讀；沒安裝或還沒就緒時用 Windows 內建日文語音。Windows ARM 電腦沒有官方原生版，會以 x64 模擬執行，速度較慢。"
+        info={
+          linux
+            ? `用 VOICEVOX（ずんだもん）朗讀；沒安裝或還沒就緒時改用${systemJaTtsName(os)}，建議安裝 VOICEVOX。`
+            : "用 VOICEVOX（ずんだもん）朗讀；沒安裝或還沒就緒時用 Windows 內建日文語音。Windows ARM 電腦沒有官方原生版，會以 x64 模擬執行，速度較慢。"
+        }
         hint={(v.error && !v.busy && <span className="error-text">{v.error}</span>) || msg}
       >
         <span className={`badge${running ? " ok" : ""}`}>{running ? "就緒" : v.busy ? "處理中" : "未就緒"}</span>
@@ -356,7 +415,11 @@ function EngineRow() {
       </Row>
       {confirm && (
         <div className="confirm-bar">
-          <span>確定解除安裝 VOICEVOX？會關閉引擎並刪除下載的引擎檔案，之後朗讀改用 Windows 內建語音。</span>
+          <span>
+            {linux
+              ? `確定解除安裝 VOICEVOX？會關閉引擎並刪除下載的引擎檔案，之後朗讀改用${systemTtsName(os)}（多數 Linux 無內建日文語音）。`
+              : "確定解除安裝 VOICEVOX？會關閉引擎並刪除下載的引擎檔案，之後朗讀改用 Windows 內建語音。"}
+          </span>
           <div className="data-btns">
             <button
               className="btn danger"
@@ -802,9 +865,17 @@ export function ZakoJaRow() {
 }
 
 export function ThemeRow() {
+  const os = useOs();
   const s = useSettings();
   return (
-    <Row label="配色" info="只換顏色，不改版面。「跟隨系統」會隨 Windows 的深淺色設定即時切換。">
+    <Row
+      label="配色"
+      info={
+        isLinux(os)
+          ? `只換顏色，不改版面。「跟隨系統」會隨${osDisplayName(os)}的深淺色設定即時切換。`
+          : "只換顏色，不改版面。「跟隨系統」會隨 Windows 的深淺色設定即時切換。"
+      }
+    >
       <div className="seg" role="radiogroup" aria-label="配色">
         {THEME_OPTIONS.map((o) => (
           <button
@@ -826,13 +897,20 @@ export function ThemeRow() {
 export const openOnboarding = () => window.dispatchEvent(new Event("open-onboarding"));
 
 export function SettingsPage() {
+  const os = useOs();
   const s = useSettings();
   const pr = useProviderReady();
   const [vv, setVv] = useState<string | null>(null);
   const checkVv = async () => {
     setVv("檢查中…");
     const ok = await voicevoxAvailable(true);
-    setVv(ok ? "已連上 VOICEVOX。" : "連不到 VOICEVOX，將改用 Windows 內建日文語音。");
+    setVv(
+      ok
+        ? "已連上 VOICEVOX。"
+        : isLinux(os)
+          ? `連不到 VOICEVOX，將改用${systemJaTtsName(os)}；建議安裝 VOICEVOX。`
+          : "連不到 VOICEVOX，將改用 Windows 內建日文語音。",
+    );
   };
 
   return (

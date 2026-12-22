@@ -1,4 +1,4 @@
-//! API key 存在作業系統的安全儲存（Windows：認證管理員），不寫進設定檔。
+//! API key 存在作業系統的安全儲存（Windows：認證管理員；Linux：Secret Service），不寫進設定檔。
 
 use std::sync::OnceLock;
 
@@ -16,27 +16,37 @@ pub fn init(identifier: &str) {
     let _ = SERVICE.set(service_for(identifier));
 }
 
+pub(crate) fn format_err(e: keyring::Error) -> String {
+    #[cfg(target_os = "linux")]
+    if matches!(e, keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_)) {
+        return format!(
+            "無法存取系統鑰匙圈（Secret Service）：請確認已安裝並解鎖 GNOME Keyring 或 KWallet，或改用本機 AI CLI。（原始訊息：{e}）"
+        );
+    }
+    e.to_string()
+}
+
 fn entry(provider: &str) -> Result<keyring::Entry, String> {
     let service = SERVICE.get().copied().unwrap_or("zako-jiten");
-    keyring::Entry::new(service, &format!("api-key-{provider}")).map_err(|e| e.to_string())
+    keyring::Entry::new(service, &format!("api-key-{provider}")).map_err(format_err)
 }
 
 pub fn set(provider: &str, key: &str) -> Result<(), String> {
-    entry(provider)?.set_password(key.trim()).map_err(|e| e.to_string())
+    entry(provider)?.set_password(key.trim()).map_err(format_err)
 }
 
 pub fn get(provider: &str) -> Result<Option<String>, String> {
     match entry(provider)?.get_password() {
         Ok(k) => Ok(Some(k)),
         Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(format_err(e)),
     }
 }
 
 pub fn delete(provider: &str) -> Result<(), String> {
     match entry(provider)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(format_err(e)),
     }
 }
 
@@ -46,5 +56,32 @@ mod tests {
     fn dev_and_release_use_separate_services() {
         assert_eq!(super::service_for(super::DEV_ID), "jp-smart-dictionary");
         assert_eq!(super::service_for(super::RELEASE_ID), "zako-jiten");
+    }
+
+    #[test]
+    fn format_err_handles_keyring_errors() {
+        let raw = std::io::Error::other("org.freedesktop.DBus.Error.ServiceUnknown");
+        let msg = super::format_err(keyring::Error::NoStorageAccess(Box::new(raw)));
+        #[cfg(target_os = "linux")]
+        {
+            assert!(msg.contains("無法存取系統鑰匙圈（Secret Service）"));
+            assert!(msg.contains("GNOME Keyring 或 KWallet"));
+            assert!(msg.contains("ServiceUnknown"));
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert!(msg.contains("ServiceUnknown"));
+
+        let pf = std::io::Error::other("collection locked");
+        let pf_msg = super::format_err(keyring::Error::PlatformFailure(Box::new(pf)));
+        #[cfg(target_os = "linux")]
+        {
+            assert!(pf_msg.contains("無法存取系統鑰匙圈（Secret Service）"));
+            assert!(pf_msg.contains("collection locked"));
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert!(pf_msg.contains("collection locked"));
+
+        let other = super::format_err(keyring::Error::TooLong("key".into(), 10));
+        assert!(!other.contains("Secret Service"));
     }
 }

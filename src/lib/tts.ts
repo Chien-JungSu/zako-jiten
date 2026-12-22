@@ -183,17 +183,37 @@ export async function preload(kana: string, accent: number | null = null) {
 }
 
 let audio: HTMLAudioElement | null = null;
+let cancelActiveSpeech: (() => void) | null = null;
+
+function hasSpeechSynthesis(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    window.speechSynthesis != null &&
+    typeof SpeechSynthesisUtterance !== "undefined"
+  );
+}
+
+function cancelSpeech() {
+  cancelActiveSpeech?.();
+  cancelActiveSpeech = null;
+  if (!hasSpeechSynthesis()) return;
+  try {
+    window.speechSynthesis.cancel();
+  } catch {
+    /* WebKitGTK may not support speechSynthesis */
+  }
+}
 
 /**
  * 用已知的假名讀音朗讀（不讓引擎猜漢字讀音）。
- * VOICEVOX 沒開時改用 Windows 內建日文語音，不會無聲。
+ * VOICEVOX 沒開時改用系統內建日文語音，不支援 speechSynthesis 時安全略過。
  */
 export async function speak(kana: string, accent: number | null = null) {
   if (WAVE.test(kana)) accent = null; // 多了「なになに」，原本的重音位置不準
   kana = speechKana(kana);
   if (!kana) return;
   audio?.pause();
-  speechSynthesis.cancel();
+  cancelSpeech();
   if (await voicevoxAvailable()) {
     try {
       const b64 = await synth(kana, accent);
@@ -204,11 +224,16 @@ export async function speak(kana: string, accent: number | null = null) {
       engineOk = { at: Date.now(), ok: false };
     }
   }
-  const u = new SpeechSynthesisUtterance(kana);
-  u.lang = "ja-JP";
-  const ja = speechSynthesis.getVoices().find((v) => v.lang.startsWith("ja"));
-  if (ja) u.voice = ja;
-  speechSynthesis.speak(u);
+  if (!hasSpeechSynthesis()) return;
+  try {
+    const u = new SpeechSynthesisUtterance(kana);
+    u.lang = "ja-JP";
+    const ja = window.speechSynthesis.getVoices().find((v) => v.lang.startsWith("ja"));
+    if (ja) u.voice = ja;
+    window.speechSynthesis.speak(u);
+  } catch {
+    /* ignore */
+  }
 }
 
 /**
@@ -248,7 +273,7 @@ export function preloadClip(name: Clip, timeout = 3000): Promise<boolean> {
 export async function playClip(name: Clip): Promise<boolean> {
   try {
     audio?.pause();
-    speechSynthesis.cancel();
+    cancelSpeech();
     const a = clipAudio(name);
     a.currentTime = 0;
     audio = a;
@@ -264,13 +289,13 @@ let playSeq = 0;
 export function stopSpeaking() {
   playSeq++;
   audio?.pause();
-  speechSynthesis.cancel();
+  cancelSpeech();
 }
 
 export async function speakAll(parts: string[], onDone?: () => void): Promise<void> {
   const my = ++playSeq;
   audio?.pause();
-  speechSynthesis.cancel();
+  cancelSpeech();
   const list = parts.map((p) => speechKana(p)).filter(Boolean);
   try {
     if (list.length && (await voicevoxAvailable())) {
@@ -296,20 +321,43 @@ export async function speakAll(parts: string[], onDone?: () => void): Promise<vo
     engineOk = { at: Date.now(), ok: false };
     if (my !== playSeq) return;
   }
-  // 內建語音：整串排進佇列
+  // 內建語音：整串排進佇列；無 speechSynthesis 或無可用語音時立即結束，並加逾時避免卡住
   await new Promise<void>((res) => {
-    const ja = speechSynthesis.getVoices().find((v) => v.lang.startsWith("ja"));
-    if (!list.length) return res();
-    list.forEach((k, i) => {
-      const u = new SpeechSynthesisUtterance(k);
-      u.lang = "ja-JP";
-      if (ja) u.voice = ja;
-      if (i === list.length - 1) {
-        u.onend = () => res();
-        u.onerror = () => res();
-      }
-      speechSynthesis.speak(u);
-    });
+    if (!list.length || !hasSpeechSynthesis()) return res();
+    let voices: SpeechSynthesisVoice[];
+    try {
+      voices = window.speechSynthesis.getVoices();
+    } catch {
+      return res();
+    }
+    if (!voices.length) return res();
+    const ja = voices.find((v) => v.lang.startsWith("ja"));
+    const totalChars = list.reduce((n, k) => n + k.length, 0);
+    const timeoutMs = Math.min(180_000, Math.max(8_000, totalChars * 250 + 5_000));
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (cancelActiveSpeech === finish) cancelActiveSpeech = null;
+      res();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    cancelActiveSpeech = finish;
+    try {
+      list.forEach((k, i) => {
+        const u = new SpeechSynthesisUtterance(k);
+        u.lang = "ja-JP";
+        if (ja) u.voice = ja;
+        if (i === list.length - 1) {
+          u.onend = finish;
+          u.onerror = finish;
+        }
+        window.speechSynthesis.speak(u);
+      });
+    } catch {
+      finish();
+    }
   });
   if (my === playSeq) onDone?.();
 }

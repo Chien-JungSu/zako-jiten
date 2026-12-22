@@ -4,6 +4,12 @@
 
 ## [未發布]
 
+### 新增
+- **Linux 桌面版支援（x64 與 ARM64）**：新增 `.deb`（Ubuntu 22.04+／Debian 12+）、`.rpm`（Fedora 39+）與免安裝 `.AppImage` 三種套件格式；AppImage 支援 App 內簽章自動更新，`.deb`／`.rpm` 則顯示改由手動下載新版更新的提示。
+- Linux 版支援 VOICEVOX 引擎（官方 x64／ARM64 原生版）自動下載與管理，並支援多片分割的 `.vvppp` 下載檔。
+- Linux 版支援歌詞 PDF 匯出（含非英文系統語系的「列印到檔案」）、分享圖片直接複製到系統剪貼簿、VP9 WebM 待機動畫備援，以及本機 AI CLI（Codex／Gemini CLI）的跨平台安裝指令複製。
+- Linux 版遇到無法存取系統鑰匙圈（Secret Service，例如未安裝或未解鎖 GNOME Keyring／KWallet）時會顯示中文排查提示；浮動無邊框視窗也會加上細邊框方便辨識範圍。
+
 ## [0.1.4] - 2026-12-16
 
 ### 改進

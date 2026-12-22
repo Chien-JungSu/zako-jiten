@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, Entry, Grammar } from "../lib/api";
+import { isLinux, systemTtsName, useOs } from "../lib/platform";
 import {
   Core,
   GrammarCore,
@@ -409,6 +410,7 @@ export function GrammarCard({ entry, ...a }: { entry: Entry<Core> } & ResultActi
 }
 
 export function ResultView({ entry, ...a }: { entry: Entry<Core> } & Omit<ResultActions, "onAsk">) {
+  const os = useOs();
   const [chatOpen, setChatOpen] = useState(false);
   // 「問ZAKO先生」入口帶的詢問範例：打開浮動視窗並填進輸入框（不自動送出）
   const [prefill, setPrefill] = useState<{ text: string; n: number } | null>(null);
@@ -433,7 +435,11 @@ export function ResultView({ entry, ...a }: { entry: Entry<Core> } & Omit<Result
         <SentenceCard entry={entry} {...actions} />
       )}
       <ZakoFab entry={entry} open={chatOpen} setOpen={setChatOpen} prefill={prefill} />
-      <p className="voice-credit">發音：VOICEVOX:ずんだもん（未啟動 VOICEVOX 時改用 Windows 內建語音）</p>
+      <p className="voice-credit">
+        {isLinux(os)
+          ? `發音：VOICEVOX:ずんだもん（未啟動 VOICEVOX 時改用${systemTtsName(os)}，建議啟動 VOICEVOX）`
+          : "發音：VOICEVOX:ずんだもん（未啟動 VOICEVOX 時改用 Windows 內建語音）"}
+      </p>
     </div>
   );
 }

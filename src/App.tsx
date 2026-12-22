@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import "./styles.css";
 import { api, Entry, Grammar, onDataChanged } from "./lib/api";
+import { initPlatform, isLinux, systemTtsName, useOs } from "./lib/platform";
 import { Core } from "./lib/lookup";
 import { loadSettings, onSettings, TOKEN_FEATURES } from "./lib/settings";
 import { applyTheme } from "./lib/theme";
@@ -24,6 +25,10 @@ type Tab = "dict" | "assistant" | "words" | "grammar" | "lyrics" | "history" | "
 
 export default function App() {
   const devBuild = useDevBuild();
+  const os = useOs();
+  useEffect(() => {
+    initPlatform();
+  }, []);
   const [tab, setTab] = useState<Tab>("dict");
   const [entry, setEntry] = useState<Entry<Core> | null>(null);
   const [resetSignal, setResetSignal] = useState(0);
@@ -254,7 +259,9 @@ export default function App() {
             {engine.total > 0 && engine.phase !== "啟動中" && (
               <span className="bar"><i style={{ width: `${Math.min(100, (engine.done / engine.total) * 100)}%` }} /></span>
             )}
-            <span className="muted small">完成前會先用 Windows 內建語音朗讀</span>
+            <span className="muted small">
+              {isLinux(os) ? `完成前會先用${systemTtsName(os)}朗讀（多數 Linux 無內建日文語音）` : "完成前會先用 Windows 內建語音朗讀"}
+            </span>
           </div>
         )}
         {engine.justInstalled && !onboarding && (

@@ -4,6 +4,7 @@ import { toPng } from "html-to-image";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, Entry } from "../lib/api";
+import { isLinux } from "../lib/platform";
 import { Core, GrammarCore, knownTerms, parseDetail, SentenceCore, WordCore } from "../lib/lookup";
 import { fitSize } from "../lib/kana";
 import { furigana, romaji } from "../lib/furigana";
@@ -211,8 +212,28 @@ function dataUrlBytes(url: string): Uint8Array {
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function copyImage(bytes: Uint8Array) {
-  const blob = new Blob([bytes as BlobPart], { type: "image/png" });
-  await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+  const webCopy = async () => {
+    const blob = new Blob([bytes as BlobPart], { type: "image/png" });
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+  };
+  if (isLinux()) {
+    try {
+      await api.shareImageCopy(bytes);
+      return;
+    } catch {
+      await webCopy();
+      return;
+    }
+  }
+  try {
+    await webCopy();
+  } catch (e) {
+    try {
+      await api.shareImageCopy(bytes);
+    } catch {
+      throw e;
+    }
+  }
 }
 
 type Status = { kind: "ok" | "err"; text: string; path?: string } | null;

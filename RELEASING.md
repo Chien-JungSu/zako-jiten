@@ -54,10 +54,14 @@ ZAKO辞典 在私人 repo 開發，正式版從公開 repo `Chien-JungSu/zako-ji
 
 4. CI 會：
    - 檢查 tag 和三個檔案的版本號一致（`scripts/check-version.mjs`），不一致就失敗。
-   - 在 x64 與 ARM64 機器上原生建置，確認執行檔架構。
-   - 建立 **草稿** Release，附上 `zako-jiten-0.4.0-x64.zip`、`zako-jiten-0.4.0-arm64.zip`、App 內更新用的 `zako-jiten-0.4.0-<架構>-setup.exe`（已簽章）與 `latest.json`，以及 `SHA256SUMS.txt`；草稿的說明自動帶入 CHANGELOG 該版段落與下載說明（`release-notes.md`）。
-5. 下載兩個 zip，各在對應的電腦上安裝、開啟、查一個詞、朗讀一次。
-6. 確認 Release 說明（已自動帶入 CHANGELOG），按「發佈」。發佈後已安裝的正式版會在下次開啟（或設定 › 更新 › 檢查更新）時看到新版本；草稿與預先發行版不會被 App 當成更新。
+   - Windows：在 x64（`windows-latest`）與 ARM64（`windows-11-arm`）原生建置，確認執行檔 PE 架構。
+   - Linux：在 `ubuntu-22.04`（x64）與 `ubuntu-22.04-arm`（ARM64）原生建置（釘住 Ubuntu 22.04 以鎖定 glibc 2.35 基準，不可改用 `ubuntu-latest`／`24.04`），用 `readelf -h` 確認 ELF 架構，並以 `dpkg-deb -I`／`rpm -qip` 印出套件中繼資料。
+   - 建立 **草稿** Release，附上：
+     - Windows：`zako-jiten-0.4.0-x64.zip`、`zako-jiten-0.4.0-arm64.zip`、App 內更新用的 `zako-jiten-0.4.0-<架構>-setup.exe`（已簽章）。
+     - Linux：`zako-jiten-0.4.0-linux-<架構>.deb`、`.rpm`、`.AppImage`（`.AppImage` 另以 `tauri signer sign` 簽章供 App 內更新使用，`.sig` 內容寫入 `latest.json`）。
+     - 共用：`latest.json`（由 `scripts/make-latest-json.mjs` 產生，CI 設 `REQUIRE_LINUX=1`）與 `SHA256SUMS.txt`；草稿說明自動帶入 CHANGELOG 該版段落與下載說明（`release-notes.md`）。
+5. 下載各平台產物（Windows zip、Linux `.deb`／`.rpm`／`.AppImage`），在對應電腦上安裝、開啟、查一個詞、朗讀一次（Linux AppImage 若在 Ubuntu 24.04+ 請確認 `libfuse2t64` 或 `APPIMAGE_EXTRACT_AND_RUN=1` 提示）。
+6. 確認 Release 說明（已自動帶入 CHANGELOG），按「發佈」。發佈後已安裝的正式版（Windows 與 Linux AppImage）會在下次開啟（或設定 › 更新 › 檢查更新）時看到新版本；草稿與預先發行版不會被 App 當成更新。
 
 tag 一旦公開就不刪、不移動。發現問題就發下一個修訂版（0.4.1）。
 
@@ -65,25 +69,35 @@ tag 一旦公開就不刪、不移動。發現問題就發下一個修訂版（0
 
 | 來源 | CI 下載的檔名（Actions artifact） | Release 附件 |
 |---|---|---|
-| 私人 repo（開發版） | `zako-jiten (dev)-arm64.zip`，內含 `zako-jiten (dev)-<版本>-<commit>-arm64-setup.exe` | 私人 repo 打 tag 時的草稿也加 `(dev)` |
-| 公開 repo 的版本 tag | `zako-jiten-<版本>-arm64.zip` | `zako-jiten-<版本>-arm64.zip`，內含 `zako-jiten-<版本>-arm64-setup.exe` 與 `SHA256SUMS.txt` |
-| 公開 repo 的一般 commit | `zako-jiten-snapshot-arm64.zip`，內含 `zako-jiten-<版本>-<commit>-arm64-setup.exe` | 不發佈 |
+| 私人 repo（Windows 開發版） | `zako-jiten (dev)-arm64.zip`，內含 `zako-jiten (dev)-<版本>-<commit>-arm64-setup.exe` | 私人 repo 打 tag 時的草稿也加 `(dev)` |
+| 公開 repo 的版本 tag（Windows） | `zako-jiten-<版本>-arm64.zip` | `zako-jiten-<版本>-arm64.zip`（內含 setup.exe 與 `SHA256SUMS.txt`）＋未壓縮 `zako-jiten-<版本>-arm64-setup.exe` |
+| 公開 repo 的一般 commit（Windows） | `zako-jiten-snapshot-arm64.zip`，內含 `zako-jiten-<版本>-<commit>-arm64-setup.exe` | 不發佈 |
+| 私人 repo（Linux 開發版） | `zako-jiten (dev)-linux-arm64.zip`，內含 `zako-jiten (dev)-<版本>-<commit>-linux-arm64.{deb,rpm,AppImage}` 與 `SHA256SUMS.txt` | 私人 repo 打 tag 時的草稿也加 `(dev)` |
+| 公開 repo 的版本 tag（Linux） | `zako-jiten-<版本>-linux-arm64.zip` | `zako-jiten-<版本>-linux-arm64.{deb,rpm,AppImage}` |
+| 公開 repo 的一般 commit（Linux） | `zako-jiten-snapshot-linux-arm64.zip` | 不發佈 |
 
 x64 相同，把 `arm64` 換成 `x64`。CI 依 repo 是否為私人（`github.event.repository.private`）自動選擇，不需要另外設定。
 
 ### 開發版與正式版可以同時安裝
 
-私人 repo 建置時加上 `--config src-tauri/tauri.dev.conf.json`，安裝後的 App 和正式版完全分開，方便兩版同時開著比對：
+私人 repo 建置時：
+- Windows 加上 `--config src-tauri/tauri.dev.conf.json`。
+- Linux 會自動合併 `src-tauri/tauri.linux.conf.json`；正式版 `productName` 設為 ASCII `zako-jiten`（避免 `dpkg-deb` 拒絕非 ASCII 套件名，並讓 `.desktop` 檔名為 `zako-jiten.desktop` 對齊 Wayland `app_id`，顯示名稱則由 `src-tauri/linux/zako-jiten.desktop.hbs` 維持 `Name=ZAKO辞典`，視窗標題由 `tauri.conf.json` 維持 `ZAKO辞典`）。私人 repo 的 Linux 開發版須同時傳入兩個設定：`--config src-tauri/tauri.dev.conf.json --config src-tauri/tauri.dev.linux.conf.json`（保留 `tauri.dev.conf.json` 的 Windows 設定不動，再由 `tauri.dev.linux.conf.json` 設 `productName: "zako-jiten-dev"` 與 `Name=ZAKO辞典 (dev)` 樣板）。
+
+安裝後的 App 和正式版完全分開，方便兩版同時開著比對：
 
 | | 正式版 | 開發版 |
 |---|---|---|
-| App 名稱（開始功能表、視窗標題、安裝資料夾） | ZAKO辞典 | ZAKO辞典 (dev)，側欄有橘色 DEV 標示 |
-| 執行檔 | `zako-jiten.exe` | `zako-jiten-dev.exe` |
-| identifier（設定、資料庫、WebView2 資料、debug.log 的資料夾） | `tw.su.zakojiten` | `tw.su.jpsmartdict`（沿用舊的，開發中的資料不用搬） |
-| 認證管理員的 API key | `zako-jiten` | `jp-smart-dictionary`（沿用，之前填的 key 還在） |
+| App 名稱（視窗標題、選單顯示名稱） | ZAKO辞典 | ZAKO辞典 (dev)，側欄有橘色 DEV 標示 |
+| 套件名（Linux `.deb`／`.rpm`）與 `.desktop` 檔名 | `zako-jiten`／`zako-jiten.desktop` | `zako-jiten-dev`／`zako-jiten-dev.desktop` |
+| 執行檔 | Windows `zako-jiten.exe`／Linux `zako-jiten` | Windows `zako-jiten-dev.exe`／Linux `zako-jiten-dev` |
+| identifier（設定、資料庫、快取、debug.log 的資料夾） | `tw.su.zakojiten` | `tw.su.jpsmartdict`（沿用舊的，開發中的資料不用搬） |
+| 認證管理員／系統鑰匙圈服務名 | `zako-jiten` | `jp-smart-dictionary`（沿用，之前填的 key 還在） |
 | 回報問題 | 公開 repo 的 Issues | 私人 repo 的 Issues |
 
-兩版各自的設定、紀錄與 key 互不影響（解除安裝時也只刪自己的）；只有 VOICEVOX 引擎（約 2 GB）共用：其中一版下載過，另一版就直接用，不重複下載（解除安裝只會刪自己下載的那份）。兩版同時開著時共用同一個 50021 埠上的引擎。本機用開發版設定執行：`npm run tauri dev -- --config src-tauri/tauri.dev.conf.json`。
+兩版各自的設定、紀錄與 key 互不影響（Windows 解除安裝時也只刪自己的）；只有 VOICEVOX 引擎（約 2 GB）共用：其中一版下載過，另一版就直接用，不重複下載（解除安裝只會刪自己下載的那份）。兩版同時開著時共用同一個 50021 埠上的引擎。本機用開發版設定執行：
+- Windows：`npm run tauri dev -- --config src-tauri/tauri.dev.conf.json`
+- Linux：`npm run tauri dev -- --config src-tauri/tauri.dev.conf.json --config src-tauri/tauri.dev.linux.conf.json`
 
 ## 6. 私人 repo 與公開 repo
 
@@ -106,10 +120,11 @@ x64 相同，把 `arm64` 換成 `x64`。CI 依 repo 是否為私人（`github.ev
 
 ## 7. App 內更新（Tauri updater）
 
-正式版開啟時（一天最多一次）與「設定 › 更新 › 檢查更新」會讀
+正式版（Windows 安裝版與 Linux AppImage）開啟時（一天最多一次）與「設定 › 更新 › 檢查更新」會讀
 `https://github.com/Chien-JungSu/zako-jiten/releases/latest/download/latest.json`，
-有新版就能一鍵下載、驗證簽章、以安靜模式安裝並自動重開（資料保留）。開發版不檢查更新。
+有新版就能一鍵下載、驗證簽章、以安靜模式安裝並自動重開（資料保留）。開發版與 Linux `.deb`／`.rpm` 不執行 App 內自動更新（`.deb`／`.rpm` 請下載新版套件覆蓋安裝）。
 
+- `latest.json` 會寫入 `windows-x86_64`、`windows-aarch64`，以及 Linux AppImage 的 `linux-x86_64`、`linux-x86_64-appimage`、`linux-aarch64`、`linux-aarch64-appimage`；CI 的 `release` job 會設 `REQUIRE_LINUX=1`，缺少任一架構的 AppImage 或 `.sig` 就會直接失敗。
 - 簽章用的是 Tauri 的 minisign 金鑰，只用來確認更新檔沒被竄改，**不是** Windows 程式碼簽章，不會消除 SmartScreen 警告。
 - 公鑰放在 `src-tauri/updater.pub`（會進 repo、編進 App）；私鑰只放在公開 repo 的 Actions Secrets。
 - 簽章綁定版本號（`--app-version`），App 設定 `requireSignedVersion`，避免被拿舊版安裝檔「降版」。
