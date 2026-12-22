@@ -1,10 +1,22 @@
 import { ComboInput, Dropdown } from "./Dropdown";
 import { ReactNode, useEffect, useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { diagnostics, issueUrl } from "../lib/feedback";
 import { useDevBuild } from "../lib/channel";
 import { api, CliStatus, ClearOptions, DataSizes, isCli, notifyDataChanged, Provider, providerName, PROVIDERS, resetUsageStats, usageStats } from "../lib/api";
 import { DEFAULT_TOKEN_LIMITS, examPrefer, FAST_MODEL, getSettings, lyricsPrefer, saveSettings, TOKEN_FEATURES, TOKEN_MAX, TOKEN_MIN, useSettings } from "../lib/settings";
+import {
+  buildExportPackage,
+  categorySupported,
+  detailsApplicable,
+  EXPORT_CATEGORIES,
+  EXPORT_FORMATS,
+  ExportCategory,
+  ExportPrefs,
+  loadExportPrefs,
+  loadSavedExportPrefs,
+  saveExportPrefs,
+} from "../lib/export";
 import { voicevoxAvailable, speak } from "../lib/tts";
 import { ensureEngine, progressText, refreshEngine, useEngine } from "../lib/engine";
 import { Icon, IconName } from "./Icons";
@@ -45,10 +57,10 @@ export function Row({ label, info, hint, children }: { label: string; info?: Rea
   );
 }
 
-export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+export function Toggle({ checked, onChange, label, disabled = false }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
   return (
-    <label className="toggle">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className={`toggle${disabled ? " disabled" : ""}`}>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
       <span className="toggle-track"><span className="toggle-knob" /></span>
       <span>{label}</span>
     </label>
@@ -526,16 +538,198 @@ export function formatBytes(n: number): string {
   return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
 }
 
-function ClearData() {
+type ExportStatus = { kind: "ok"; text: string; path: string } | { kind: "err"; text: string } | null;
+
+function ExportData({ sizes }: { sizes: DataSizes | null }) {
+  const [prefs, setPrefs] = useState<ExportPrefs>(() => loadExportPrefs(null));
+  const [initialized, setInitialized] = useState(() => loadSavedExportPrefs() !== null);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<ExportStatus>(null);
+
+  useEffect(() => {
+    if (!initialized && sizes) {
+      setPrefs(loadExportPrefs(sizes));
+      setInitialized(true);
+    }
+  }, [initialized, sizes]);
+
+  const updatePrefs = (next: ExportPrefs) => {
+    setStatus(null);
+    setPrefs(next);
+    saveExportPrefs(next);
+  };
+
+  const toggleCat = (key: ExportCategory) => {
+    if (!categorySupported(prefs.format, key)) return;
+    updatePrefs({ ...prefs, selection: { ...prefs.selection, [key]: !prefs.selection[key] } });
+  };
+
+  const activeCategories = EXPORT_CATEGORIES.filter((c) => categorySupported(prefs.format, c.key) && prefs.selection[c.key]);
+  const activeSelection = EXPORT_CATEGORIES.reduce(
+    (acc, c) => {
+      acc[c.key] = categorySupported(prefs.format, c.key) && prefs.selection[c.key];
+      return acc;
+    },
+    {} as Record<ExportCategory, boolean>,
+  );
+  const selectedWithData = sizes
+    ? activeCategories.filter((c) => (sizes[c.key]?.count ?? 0) > 0 || (sizes[c.key]?.bytes ?? 0) > 0)
+    : activeCategories;
+  const canDetails = detailsApplicable(activeSelection);
+  const estimatedBytes = sizes
+    ? selectedWithData.reduce((n, c) => n + (sizes[c.key]?.bytes ?? 0), 0) +
+      (canDetails && prefs.includeDetails ? sizes.details?.bytes ?? 0 : 0)
+    : 0;
+  const canExport = selectedWithData.length > 0;
+
+  const run = async () => {
+    setBusy(true);
+    setStatus(null);
+    try {
+      const appVersion = await getVersion().catch(() => "0.0.0");
+      const snapshot = await api.exportSnapshot({
+        favorites: activeSelection.favorites,
+        history: activeSelection.history,
+        grammar: activeSelection.grammar,
+        lyrics: activeSelection.lyrics,
+        chats: activeSelection.chats,
+        settings: activeSelection.settings,
+        include_details: prefs.includeDetails,
+      });
+      const pkg = buildExportPackage(
+        snapshot,
+        { format: prefs.format, selection: activeSelection, includeDetails: prefs.includeDetails },
+        { appVersion },
+      );
+      const saved = await api.exportSave(pkg);
+      const detail = saved.file_count > 1 ? `${saved.file_count} 個檔案・${formatBytes(saved.bytes)}` : formatBytes(saved.bytes);
+      setStatus({
+        kind: "ok",
+        text: `已存到「下載」：${saved.filename}（${detail}）`,
+        path: saved.path,
+      });
+    } catch (e: any) {
+      setStatus({ kind: "err", text: `匯出失敗：${e?.message ?? e}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="export-block">
+      <Row label="匯出格式" info="選擇備份或匯出格式；切換格式時會保留原本勾選的類別。單一檔案直接存進「下載」，多個檔案會自動打包成 .zip。">
+        <div className="seg" role="radiogroup" aria-label="匯出格式">
+          {EXPORT_FORMATS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              role="radio"
+              aria-checked={prefs.format === f.id}
+              className={`seg-btn${prefs.format === f.id ? " on" : ""}`}
+              title={f.info}
+              onClick={() => updatePrefs({ ...prefs, format: f.id })}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </Row>
+      <Row label="匯出資料" info="勾選要匯出的資料類別；不支援目前格式的項目會暫時停用並保留原本的勾選狀態。此處與下方清除資料各自獨立勾選。">
+        <div className="pick-list" role="group" aria-label="匯出資料">
+          {EXPORT_CATEGORIES.map((c) => {
+            const supported = categorySupported(prefs.format, c.key);
+            const on = supported && prefs.selection[c.key];
+            const z = sizes?.[c.key];
+            return (
+              <button
+                key={c.key}
+                type="button"
+                role="checkbox"
+                aria-checked={on}
+                disabled={!supported}
+                className={"pick-item" + (on ? " on" : "") + (!supported ? " disabled" : "")}
+                onClick={() => toggleCat(c.key)}
+              >
+                <span className="pick-box" aria-hidden>
+                  {on && <Icon name="check" size={13} />}
+                </span>
+                <span className="pick-label">{c.label}</span>
+                <span className="pick-meta">
+                  {!supported ? (
+                    <span className="pick-reason">{c.unsupportedReason ?? "不支援此格式"}</span>
+                  ) : z ? (
+                    c.key === "settings" ? (
+                      z.bytes > 0 ? (
+                        <>
+                          <span className="pick-count">已設定</span>
+                          <span className="pick-size">{formatBytes(z.bytes)}</span>
+                        </>
+                      ) : (
+                        <span className="pick-size empty">沒有資料</span>
+                      )
+                    ) : (
+                      <>
+                        {z.count > 0 && <span className="pick-count">{z.count} {c.unit}</span>}
+                        <span className={"pick-size" + (z.bytes > 0 ? "" : " empty")}>{z.bytes > 0 ? formatBytes(z.bytes) : "沒有資料"}</span>
+                      </>
+                    )
+                  ) : (
+                    <span className="pick-count">計算中…</span>
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </Row>
+      <Row
+        label="詳細內容"
+        info="包含詞條的說明、例句、形態變化、漢字拆解、延伸詞彙、常見搭配與小提醒等。歌詞一律保留逐句翻譯與整理。"
+        hint={
+          canDetails
+            ? sizes?.details.bytes
+              ? `預估增加約 ${formatBytes(sizes.details.bytes)}（不含歌詞）`
+              : undefined
+            : "勾選「生字本」或「查詢紀錄」時可調整。"
+        }
+      >
+        <Toggle
+          checked={prefs.includeDetails}
+          disabled={!canDetails}
+          onChange={(v) => updatePrefs({ ...prefs, includeDetails: v })}
+          label="包含詞條的 AI 詳細內容（例句、形態變化、小提醒等）"
+        />
+      </Row>
+      <div className="data-row export-foot">
+        {status?.kind === "ok" ? (
+          <span className="data-msg">
+            {status.text}
+            <button className="link-btn" onClick={() => revealItemInDir(status.path).catch(() => {})}>打開資料夾</button>
+          </span>
+        ) : status?.kind === "err" ? (
+          <span className="error-text small">{status.text}</span>
+        ) : (
+          <span className="data-total">
+            {selectedWithData.length > 0 ? (
+              <>已選 <b>{selectedWithData.length}</b> 類{sizes && <>，預估約 <b>{formatBytes(estimatedBytes)}</b></>}</>
+            ) : (
+              "請至少勾選一項有資料的類別"
+            )}
+          </span>
+        )}
+        <button className="btn primary" disabled={busy || !canExport} onClick={run}>
+          <Icon name="download" size={15} /> {busy ? "匯出中…" : "匯出所選"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ClearData({ sizes, onReload }: { sizes: DataSizes | null; onReload: () => void }) {
   const [sel, setSel] = useState<ClearOptions>({});
-  const [sizes, setSizes] = useState<DataSizes | null>(null);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const loadSizes = () => api.dataSizes().then(setSizes).catch(() => setSizes(null));
-  useEffect(() => {
-    loadSizes();
-  }, []);
   const picked = CLEAR_ITEMS.filter((i) => sel[i.key]);
   const sum = (items: typeof CLEAR_ITEMS) => items.reduce((n, i) => n + (sizes?.[i.key]?.bytes ?? 0), 0);
   const toggle = (k: keyof ClearOptions) => {
@@ -565,7 +759,7 @@ function ClearData() {
     } finally {
       setBusy(false);
       setAsking(false);
-      loadSizes();
+      onReload();
     }
   };
   return (
@@ -639,6 +833,20 @@ function ClearData() {
           </button>
         )}
       </div>
+    </>
+  );
+}
+
+function DataSection() {
+  const [sizes, setSizes] = useState<DataSizes | null>(null);
+  const loadSizes = () => api.dataSizes().then(setSizes).catch(() => setSizes(null));
+  useEffect(() => {
+    loadSizes();
+  }, []);
+  return (
+    <>
+      <ExportData sizes={sizes} />
+      <ClearData sizes={sizes} onReload={loadSizes} />
     </>
   );
 }
@@ -942,7 +1150,7 @@ export function SettingsPage() {
       </Card>
 
       <Card icon="book" title="資料">
-        <ClearData />
+        <DataSection />
       </Card>
 
       <Card icon="download" title="更新">

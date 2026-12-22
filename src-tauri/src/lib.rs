@@ -2,6 +2,7 @@ mod ai;
 mod accent;
 mod debuglog;
 mod errmsg;
+mod export;
 mod frame;
 mod cleanup;
 mod cli;
@@ -226,6 +227,36 @@ fn data_sizes(app: tauri::AppHandle, state: State<AppState>) -> R<store::DataSiz
     Ok(s)
 }
 
+fn attach_dict_accents(entries: &mut [store::ExportEntry]) {
+    for entry in entries {
+        if entry.kind != "word" {
+            continue;
+        }
+        let hw = entry.core.get("headword").and_then(|v| v.as_str()).unwrap_or("");
+        let rd = entry.core.get("reading").and_then(|v| v.as_str()).unwrap_or("");
+        let pos = entry.core.get("pos").and_then(|v| v.as_str()).unwrap_or("");
+        if !hw.is_empty() && !rd.is_empty() {
+            entry.dict_accent = accent::lookup(hw, rd, pos);
+        }
+    }
+}
+
+/// 設定頁「資料」：依選項讀取完整匯出快照（單字補上重音辭典結果供外部格式使用）。
+#[tauri::command]
+fn data_export_snapshot(state: State<AppState>, options: store::ExportSnapshotOptions) -> R<store::ExportSnapshot> {
+    let mut snap = state.store.lock().unwrap().export_snapshot(&options).map_err(e)?;
+    attach_dict_accents(&mut snap.favorites);
+    attach_dict_accents(&mut snap.history);
+    Ok(snap)
+}
+
+/// 設定頁「資料」：把前端組好的匯出檔案存進「下載」（單檔直存、多檔自動包成 .zip）。
+#[tauri::command]
+fn data_export_save(app: tauri::AppHandle, request: export::ExportSaveRequest) -> R<export::ExportSaved> {
+    let dir = download_dir(&app)?;
+    export::save_to_dir(&dir, request)
+}
+
 /// 資料夾內所有檔案的總大小與檔案數。
 fn dir_size(dir: &std::path::Path) -> (u64, u64) {
     std::fs::read_dir(dir)
@@ -296,22 +327,19 @@ fn share_image_save(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> 
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// 「下載」資料夾（找不到改「圖片」「文件」）裡不重複的檔名：同名加 (2)、(3)…
-fn download_path(app: &tauri::AppHandle, name: &str, ext: &str) -> R<std::path::PathBuf> {
-    let dir = app
-        .path()
+/// 「下載」資料夾（找不到改「圖片」「文件」）。
+fn download_dir(app: &tauri::AppHandle) -> R<std::path::PathBuf> {
+    app.path()
         .download_dir()
         .or_else(|_| app.path().picture_dir())
         .or_else(|_| app.path().document_dir())
-        .map_err(|_| "找不到「下載」資料夾".to_string())?;
-    std::fs::create_dir_all(&dir).map_err(e)?;
-    let mut path = dir.join(format!("{name}.{ext}"));
-    let mut n = 2;
-    while path.exists() {
-        path = dir.join(format!("{name} ({n}).{ext}"));
-        n += 1;
-    }
-    Ok(path)
+        .map_err(|_| "找不到「下載」資料夾".to_string())
+}
+
+/// 「下載」資料夾（找不到改「圖片」「文件」）裡不重複的檔名：同名加 (2)、(3)…
+fn download_path(app: &tauri::AppHandle, name: &str, ext: &str) -> R<std::path::PathBuf> {
+    let dir = download_dir(app)?;
+    export::unique_path_in_dir(&dir, name, ext)
 }
 
 /// 歌詞匯出 PDF：前端先切到列印版面，這裡把目前畫面印成 PDF 存到「下載」。
@@ -839,6 +867,8 @@ pub fn run() {
             ai_cancel,
             data_clear,
             data_sizes,
+            data_export_snapshot,
+            data_export_save,
             chat_list,
             chat_get,
             chat_for_entry,
