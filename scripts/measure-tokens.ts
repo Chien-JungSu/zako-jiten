@@ -77,4 +77,15 @@ rows.lyrics_total = {
   in: rows.lyrics_id.in + ly.in_total + rows.lyrics_notes.in,
   out: rows.lyrics_id.out + ly.out_total + rows.lyrics_notes.out,
 };
+// JLPT 模擬考（full 共 38 題：語彙 12、文法 10、讀解 8（約 5 篇文章）、聽解 8；加上 1 次總評）
+rows.exam_vocab = { in: t(P.EXAM_VOCAB_SYSTEM) + 260, out: t(S.examVocabOne) * 12 };
+rows.exam_grammar = { in: t(P.EXAM_GRAMMAR_SYSTEM) + 240, out: t(S.examReadingPassage) + t(S.examGrammarOne) * 10 };
+rows.exam_reading = { in: t(P.EXAM_READING_SYSTEM) + 240, out: t(S.examReadingPassage) * 5 + t(S.examReadingOne) * 8 };
+rows.exam_listening = { in: t(P.EXAM_LISTENING_SYSTEM) + 240, out: t(S.examListeningOne) * 8 };
+rows.exam_review = { in: t(P.EXAM_REVIEW_SYSTEM) + 380, out: t(S.examReview) };
+rows.exam_full_total = {
+  calls: 5,
+  in: rows.exam_vocab.in + rows.exam_grammar.in + rows.exam_reading.in + rows.exam_listening.in + rows.exam_review.in,
+  out: rows.exam_vocab.out + rows.exam_grammar.out + rows.exam_reading.out + rows.exam_listening.out + rows.exam_review.out,
+};
 console.log(JSON.stringify(rows, null, 1));

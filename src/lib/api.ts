@@ -99,11 +99,79 @@ export interface Chat {
   title: string;
   context: string | null;
   entry_id: number | null;
+  /** 通用關聯鍵（例如模擬考題目 "exam:<id>:q:<qid>"） */
+  ref_key?: string | null;
   messages: ChatMessage[];
   /** 釘選的對話排在清單最上方 */
   pinned?: boolean;
   created_at: number;
   updated_at: number;
+}
+
+export interface TtsSpeakerStyle {
+  id: number;
+  name: string;
+}
+
+export interface TtsSpeaker {
+  name: string;
+  styles: TtsSpeakerStyle[];
+}
+
+export interface ExamRecord {
+  id: number;
+  seq: number;
+  level: string;
+  mode: string;
+  practice: boolean;
+  instant_check: boolean;
+  status: "in_progress" | "completed" | string;
+  title: string;
+  config: any;
+  data: any;
+  answers: Record<string, any>;
+  elapsed_sec: number;
+  score: any | null;
+  review: any | null;
+  created_at: number;
+  updated_at: number;
+  completed_at: number | null;
+}
+
+export interface ExamSummary {
+  id: number;
+  seq: number;
+  level: string;
+  mode: string;
+  practice: boolean;
+  instant_check: boolean;
+  status: string;
+  title: string;
+  elapsed_sec: number;
+  score: any | null;
+  created_at: number;
+  updated_at: number;
+  completed_at: number | null;
+}
+
+export interface ExamMistake {
+  id: number;
+  qkey: string;
+  exam_id: number | null;
+  exam_seq: number;
+  qno: number;
+  level: string;
+  section: string;
+  qtype: string;
+  question: any;
+  user_choice: number | null;
+  correct_choice: number;
+  mastered: boolean;
+  wrong_count: number;
+  created_at: number;
+  updated_at: number;
+  exam_exists?: boolean;
+  exam_title?: string | null;
 }
 
 export interface ClearOptions {
@@ -115,6 +183,7 @@ export interface ClearOptions {
   grammar?: boolean;
   lyrics?: boolean;
   chats?: boolean;
+  exams?: boolean;
 }
 
 export interface DataSize {
@@ -132,6 +201,8 @@ export interface Cleared {
   grammar: number;
   lyrics: number;
   chats: number;
+  exams: number;
+  mistakes: number;
   audio_files: number;
 }
 
@@ -465,11 +536,56 @@ export const api = {
   chatList: () => invoke<Chat[]>("chat_list"),
   chatGet: (id: number) => invoke<Chat | null>("chat_get", { id }),
   chatForEntry: (entryId: number) => invoke<Chat | null>("chat_for_entry", { entryId }),
+  chatForRef: (refKey: string) => invoke<Chat | null>("chat_for_ref", { refKey }),
   chatSave: (chat: Partial<Chat> & { title: string }) => invoke<number>("chat_save", { chat }),
   chatDelete: (id: number) => invoke<void>("chat_delete", { id }),
   chatAll: () => invoke<Chat[]>("chat_all"),
   chatPin: (id: number, pinned: boolean) => invoke<void>("chat_pin", { id, pinned }),
   chatRename: (id: number, title: string) => invoke<void>("chat_rename", { id, title }),
+
+  jlptSample: (level: string, count: number, seed: number, exclude: string[] = []) =>
+    invoke<[string, string][]>("jlpt_sample", { level, count, seed, exclude }),
+  jlptLevels: (words: string[]) => invoke<Record<string, string>>("jlpt_levels", { words }),
+
+  examSave: (exam: Partial<ExamRecord> & { level: string; mode: string; title: string }) =>
+    invoke<number>("exam_save", {
+      exam: {
+        id: 0,
+        seq: 0,
+        practice: false,
+        instant_check: false,
+        status: "in_progress",
+        config: {},
+        data: {},
+        answers: {},
+        elapsed_sec: 0,
+        score: null,
+        review: null,
+        created_at: 0,
+        updated_at: 0,
+        completed_at: null,
+        ...exam,
+      },
+    }),
+  examGet: (id: number) => invoke<ExamRecord | null>("exam_get", { id }),
+  examList: (limit = 100) => invoke<ExamSummary[]>("exam_list", { limit }),
+  examRename: (id: number, title: string) => invoke<void>("exam_rename", { id, title }),
+  examDelete: (id: number) => invoke<void>("exam_delete", { id }),
+  examMistakeUpsert: (
+    mistake: Omit<ExamMistake, "id" | "mastered" | "wrong_count" | "created_at" | "updated_at" | "exam_exists" | "exam_title">,
+  ) =>
+    invoke<number>("exam_mistake_upsert", {
+      mistake: { id: 0, mastered: false, wrong_count: 1, created_at: 0, updated_at: 0, ...mistake },
+    }),
+  examMistakeList: (level?: string | null, section?: string | null, includeMastered = true) =>
+    invoke<ExamMistake[]>("exam_mistake_list", {
+      level: level ?? null,
+      section: section ?? null,
+      includeMastered,
+    }),
+  examMistakeSetMastered: (id: number, mastered: boolean) => invoke<void>("exam_mistake_set_mastered", { id, mastered }),
+  examMistakeDelete: (id: number) => invoke<void>("exam_mistake_delete", { id }),
+  examPdfSave: (name: string) => invoke<string>("exam_pdf_save", { name }),
 
   voicevoxInstallInfo: () => invoke<InstallInfo>("voicevox_install_info"),
   voicevoxUninstall: () => invoke<void>("voicevox_uninstall"),
@@ -479,6 +595,7 @@ export const api = {
 
   ttsVersion: (base: string) => invoke<string | null>("tts_version", { base }),
   ttsAccent: (base: string, speaker: number, kana: string) => invoke<number | null>("tts_accent", { base, speaker, kana }),
+  ttsSpeakers: (base: string) => invoke<TtsSpeaker[]>("tts_speakers", { base }).catch(() => [] as TtsSpeaker[]),
   ttsSpeak: (base: string, speaker: number, kana: string, accent: number | null) =>
     invoke<string>("tts_speak", { base, speaker, kana, accent }),
 };

@@ -12,6 +12,7 @@ import { dismissInstalled, ensureEngine, progressText, refreshEngine, useEngine 
 import { Home, LookupRequest } from "./components/Home";
 import { GrammarPage, Library } from "./components/Library";
 import { Assistant } from "./components/Assistant";
+import { ExamPage } from "./components/ExamPage";
 import { VoicevoxDialog } from "./components/VoicevoxDialog";
 import { SettingsPage } from "./components/Settings";
 import { Icon, IconName } from "./components/Icons";
@@ -19,8 +20,9 @@ import { autoCheckUpdate, dismissUpdate, installUpdate, updatePercent, useUpdate
 import { Notice, NoticeAction, NoticeModal } from "./components/Notice";
 import { clearJobs, JobNotice, retryJob } from "./lib/jobs";
 import { clearNotes } from "./lib/lyricsNotes";
+import { clearExamJobs, ExamJobNotice, setActiveExamId, setExamTabVisible } from "./lib/examJobs";
 
-type Tab = "dict" | "assistant" | "words" | "grammar" | "lyrics" | "history" | "settings";
+type Tab = "dict" | "assistant" | "exam" | "words" | "grammar" | "lyrics" | "history" | "settings";
 
 export default function App() {
   const devBuild = useDevBuild();
@@ -29,12 +31,17 @@ export default function App() {
   const [resetSignal, setResetSignal] = useState(0);
   const [request, setRequest] = useState<LookupRequest | null>(null);
 
+  useEffect(() => {
+    setExamTabVisible(tab === "exam");
+  }, [tab]);
+
   // 清除快取或紀錄後，關掉目前開著的詞條（可能已被刪除或要重新生成），停掉背景生成
   useEffect(
     () =>
       onDataChanged(() => {
         clearJobs();
         clearNotes();
+        clearExamJobs();
         setEntry(null);
       }),
     [],
@@ -56,11 +63,11 @@ export default function App() {
   };
   const featureName = (label: string) => TOKEN_FEATURES.find((f) => f.id === label)?.label;
   useEffect(() => {
-    // 查詞核心、推薦、日文版（JSON）與聊天的截斷；詳細內容與歌詞由背景生成的通知處理（有「繼續生成」）
+    // 查詞核心、推薦、日文版（JSON）與聊天的截斷；詳細內容、歌詞與模擬考由各自的背景通知處理
     const onTrunc = (e: Event) => {
       const label = (e as CustomEvent<{ label: string }>).detail?.label ?? "";
-      // 歌詞整理（lyrics_summary…）各段自己顯示狀態與重試
-      if (label === "detail" || label.startsWith("lyrics")) return;
+      // 歌詞整理（lyrics_summary…）與模擬考（exam_vocab…）自己顯示狀態與重試
+      if (label === "detail" || label.startsWith("lyrics") || label.startsWith("exam")) return;
       const chat = label === "chat";
       push({
         id: `trunc:${label}:${Date.now()}`,
@@ -113,11 +120,46 @@ export default function App() {
           actions: [open, { label: "稍後再說" }],
         });
     };
+    const onExamJob = (e: Event) => {
+      const n = (e as CustomEvent<ExamJobNotice>).detail;
+      if (!n) return;
+      const goExam = { label: "前往模擬考", primary: true, run: () => { setActiveExamId(n.examId); setTab("exam"); } };
+      if (n.truncated) {
+        push({
+          id: `exam-trunc:${n.examId}:${n.sectionId ?? ""}:${Date.now()}`,
+          icon: "alert",
+          tone: "warn",
+          title: "模擬考出題達到輸出上限",
+          body: <p>「{n.title}」出題時達到輸出 token 上限。已產出的題目保留著，可以重試該科或到設定調高「JLPT 模擬考」上限。</p>,
+          actions: [{ label: "前往設定", run: () => setTab("settings") }, goExam, { label: "稍後再說" }],
+        });
+      } else if (n.ok) {
+        push({
+          id: `exam-done:${n.examId}:${Date.now()}`,
+          icon: "check",
+          tone: "ok",
+          title: "模擬考題目已全部準備好",
+          body: <p>「{n.title}」的各科題目都已經在背景生成完成了。</p>,
+          actions: [goExam, { label: "稍後再看" }],
+        });
+      } else {
+        push({
+          id: `exam-fail:${n.examId}:${Date.now()}`,
+          icon: "alert",
+          tone: "warn",
+          title: "模擬考部分科目出題失敗",
+          body: <p style={{ whiteSpace: "pre-line" }}>「{n.title}」有科目出題中斷：{n.error}</p>,
+          actions: [goExam, { label: "稍後再說" }],
+        });
+      }
+    };
     window.addEventListener("ai-truncated", onTrunc);
     window.addEventListener("bg-job", onJob);
+    window.addEventListener("exam-job", onExamJob);
     return () => {
       window.removeEventListener("ai-truncated", onTrunc);
       window.removeEventListener("bg-job", onJob);
+      window.removeEventListener("exam-job", onExamJob);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -209,9 +251,10 @@ export default function App() {
     setRequest((r) => ({ q: g.pattern, force: "grammar", hint: g.explain ? `收藏時的說明：${g.explain}` : undefined, n: (r?.n ?? 0) + 1 }));
   };
 
-  const nav: [Tab, string, IconName][] = [
+  const nav: [Tab, string, IconName, string?][] = [
     ["dict", "查辭典", "search"],
     ["assistant", "問ZAKO先生", "chat"],
+    ["exam", "模擬考", "exam", "Beta"],
     ["words", "生字本", "book"],
     ["grammar", "文法", "grammar"],
     ["lyrics", "歌詞", "music"],
@@ -223,14 +266,17 @@ export default function App() {
     <div className="app">
       <nav className="sidebar">
         <div className="brand" data-tauri-drag-region="deep"><img src="/zako/logo.png" alt="" draggable={false} /><span className="brand-name">ZAKO辞典{devBuild && <span className="dev-badge" title="開發版：設定與資料和正式版分開">DEV 開發版</span>}</span></div>
-        {nav.map(([id, label, icon]) => (
+        {nav.map(([id, label, icon, badge]) => (
           <button
             key={id}
             className={`nav-btn${tab === id ? " on" : ""}`}
             onClick={() => (id === "dict" ? goDict() : setTab(id))}
           >
             <span className="nav-icon"><Icon name={icon} size={19} /></span>
-            <span className="nav-label">{label}</span>
+            <span className="nav-label">
+              {label}
+              {badge && <span className="beta-badge">{badge}</span>}
+            </span>
           </button>
         ))}
       </nav>
@@ -241,6 +287,27 @@ export default function App() {
           <Home entry={entry} setEntry={setEntry} resetSignal={resetSignal} request={request} />
         </div>
         {tab === "assistant" && <Assistant goSettings={() => setTab("settings")} />}
+        {tab === "exam" && (
+          <ExamPage
+            onOpenEntry={openEntry}
+            onOpenGrammar={(pattern, explain) =>
+              openGrammar({
+                id: 0,
+                pattern,
+                explain: explain ?? "",
+                terms: [],
+                example_ja: "",
+                example_reading: "",
+                example_zh: "",
+                example_tokens: [],
+                jlpt: "",
+                entry_id: null,
+                created_at: 0,
+              })
+            }
+            goSettings={() => setTab("settings")}
+          />
+        )}
         {tab === "words" && <Library mode="words" onOpen={openEntry} />}
         {tab === "grammar" && <GrammarPage onOpenGrammar={openGrammar} />}
         {tab === "lyrics" && <Library mode="lyrics" onOpen={openEntry} />}

@@ -657,6 +657,11 @@ async fn tts_accent(base: String, speaker: u32, kana: String) -> Option<u32> {
 }
 
 #[tauri::command]
+async fn tts_speakers(base: String) -> Vec<tts::Speaker> {
+    tts::speakers(&base).await
+}
+
+#[tauri::command]
 async fn tts_speak(
     app: tauri::AppHandle,
     base: String,
@@ -666,6 +671,94 @@ async fn tts_speak(
 ) -> R<String> {
     let dir = app.path().app_cache_dir().map_err(e)?;
     tts::speak(&base, &dir, speaker, &kana, accent).await
+}
+
+// ---------- JLPT 模擬考 ----------
+
+#[tauri::command]
+fn jlpt_sample(level: String, count: usize, seed: u64, exclude: Vec<String>) -> Vec<(String, String)> {
+    jlpt::sample_words(&level, count, seed, &exclude)
+}
+
+#[tauri::command]
+fn jlpt_levels(words: Vec<String>) -> HashMap<String, String> {
+    jlpt::levels_map(&words)
+}
+
+#[tauri::command]
+fn chat_for_ref(state: State<AppState>, ref_key: String) -> R<Option<store::Chat>> {
+    state.store.lock().unwrap().chat_for_ref(&ref_key).map_err(e)
+}
+
+#[tauri::command]
+fn exam_save(state: State<AppState>, exam: store::Exam) -> R<i64> {
+    state.store.lock().unwrap().exam_save(&exam).map_err(e)
+}
+
+#[tauri::command]
+fn exam_get(state: State<AppState>, id: i64) -> R<Option<store::Exam>> {
+    state.store.lock().unwrap().exam_get(id).map_err(e)
+}
+
+#[tauri::command]
+fn exam_list(state: State<AppState>, limit: Option<i64>) -> R<Vec<store::ExamSummary>> {
+    state.store.lock().unwrap().exam_list(limit.unwrap_or(100)).map_err(e)
+}
+
+#[tauri::command]
+fn exam_rename(state: State<AppState>, id: i64, title: String) -> R<()> {
+    let t = title.trim();
+    if t.is_empty() {
+        return Err("名稱不能是空的".into());
+    }
+    let t: String = t.chars().take(80).collect();
+    state.store.lock().unwrap().exam_rename(id, &t).map_err(e)
+}
+
+#[tauri::command]
+fn exam_delete(state: State<AppState>, id: i64) -> R<()> {
+    state.store.lock().unwrap().exam_delete(id).map_err(e)
+}
+
+#[tauri::command]
+fn exam_mistake_upsert(state: State<AppState>, mistake: store::ExamMistake) -> R<i64> {
+    state.store.lock().unwrap().exam_mistake_upsert(&mistake).map_err(e)
+}
+
+#[tauri::command]
+fn exam_mistake_list(
+    state: State<AppState>,
+    level: Option<String>,
+    section: Option<String>,
+    include_mastered: Option<bool>,
+) -> R<Vec<store::ExamMistake>> {
+    state
+        .store
+        .lock()
+        .unwrap()
+        .exam_mistake_list(level.as_deref(), section.as_deref(), include_mastered.unwrap_or(true))
+        .map_err(e)
+}
+
+#[tauri::command]
+fn exam_mistake_set_mastered(state: State<AppState>, id: i64, mastered: bool) -> R<()> {
+    state.store.lock().unwrap().exam_mistake_set_mastered(id, mastered).map_err(e)
+}
+
+#[tauri::command]
+fn exam_mistake_delete(state: State<AppState>, id: i64) -> R<()> {
+    state.store.lock().unwrap().exam_mistake_delete(id).map_err(e)
+}
+
+/// 模擬考匯出 PDF：前端先切到 `.exam-print` 列印版面，這裡呼叫 WebView2 PrintToPdf 存到「下載」。
+#[tauri::command]
+async fn exam_pdf_save(app: tauri::AppHandle, webview: tauri::Webview, name: String) -> R<String> {
+    let path = download_path(&app, &share_file_stem(&name), "pdf")?;
+    pdf::print_to_pdf(&webview, path.clone()).await?;
+    if !path.exists() {
+        return Err("PDF 沒有存成功".into());
+    }
+    Ok(path.to_string_lossy().into_owned())
 }
 
 // ---------- VOICEVOX 引擎 ----------
@@ -749,6 +842,7 @@ pub fn run() {
             chat_list,
             chat_get,
             chat_for_entry,
+            chat_for_ref,
             chat_save,
             chat_delete,
             chat_all,
@@ -767,6 +861,18 @@ pub fn run() {
             word_local,
             entry_update_core,
             lyrics_pdf_save,
+            exam_pdf_save,
+            jlpt_sample,
+            jlpt_levels,
+            exam_save,
+            exam_get,
+            exam_list,
+            exam_rename,
+            exam_delete,
+            exam_mistake_upsert,
+            exam_mistake_list,
+            exam_mistake_set_mastered,
+            exam_mistake_delete,
             entry_find,
             entry_get,
             entry_save_core,
@@ -791,6 +897,7 @@ pub fn run() {
             tts_version,
             tts_speak,
             tts_accent,
+            tts_speakers,
             voicevox_status,
             voicevox_ensure,
             voicevox_install_info,
