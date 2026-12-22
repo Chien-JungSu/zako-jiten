@@ -540,10 +540,17 @@ async fn send(b: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
 }
 
 fn sse_error(v: &serde_json::Value) -> Option<String> {
-    v.pointer("/error/message")
-        .or_else(|| v.pointer("/response/error/message"))
-        .and_then(|m| m.as_str())
-        .map(str::to_string)
+    let err = v.pointer("/error").or_else(|| v.pointer("/response/error"))?;
+    let msg = err.pointer("/message").and_then(|m| m.as_str())?.to_string();
+    // 串流中途的伺服器端錯誤（例如 Gemini 的 503「high demand」）帶上狀態碼，錯誤說明才分得出是伺服器忙。
+    // 4xx 不加：那些字串會被拿來判斷要不要改走外接搜尋，維持原本的行為。
+    let code = err.pointer("/code").and_then(|c| c.as_u64().or_else(|| c.as_str().and_then(|s| s.parse().ok())));
+    let unavailable = err.pointer("/status").and_then(|s| s.as_str()).is_some_and(|s| s == "UNAVAILABLE" || s == "INTERNAL");
+    Some(match code {
+        Some(c) if c >= 500 => format!("HTTP {c}：{msg}"),
+        _ if unavailable => format!("HTTP 503：{msg}"),
+        _ => msg,
+    })
 }
 
 /// 逐一讀出 SSE 事件的 data JSON。
@@ -907,6 +914,20 @@ pub fn text_models(p: Provider, v: &serde_json::Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_errors_keep_server_status() {
+        let g = serde_json::json!({"error": {"code": 503, "message": "This model is currently experiencing high demand.", "status": "UNAVAILABLE"}});
+        assert_eq!(sse_error(&g).unwrap(), "HTTP 503：This model is currently experiencing high demand.");
+        let s = serde_json::json!({"error": {"message": "busy", "status": "UNAVAILABLE"}});
+        assert_eq!(sse_error(&s).unwrap(), "HTTP 503：busy");
+        // 4xx 維持原樣（不影響改走外接搜尋的判斷）
+        let b = serde_json::json!({"error": {"code": 400, "message": "bad"}});
+        assert_eq!(sse_error(&b).unwrap(), "bad");
+        let o = serde_json::json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}});
+        assert_eq!(sse_error(&o).unwrap(), "Overloaded");
+        assert!(sse_error(&serde_json::json!({"text": "hi"})).is_none());
+    }
 
     #[test]
     fn keeps_only_text_models() {

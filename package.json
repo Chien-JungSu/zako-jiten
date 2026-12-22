@@ -11,6 +11,7 @@
     "tauri": "tauri",
     "version:bump": "node scripts/bump-version.mjs",
     "version:check": "node scripts/check-version.mjs",
+    "check:json": "rolldown scripts/check-json.ts --file node_modules/.cache/check-json.mjs --platform node && node node_modules/.cache/check-json.mjs",
     "check:furigana": "rolldown scripts/check-furigana.ts --file node_modules/.cache/check-furigana.mjs --platform node && node node_modules/.cache/check-furigana.mjs",
     "check:export": "rolldown scripts/check-export.ts --file node_modules/.cache/check-export.mjs --platform node && node node_modules/.cache/check-export.mjs",
     "measure:lyrics": "node scripts/measure-lyrics.mjs",

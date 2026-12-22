@@ -21,6 +21,12 @@ import {
   resolveLines,
   streamLyrics,
   fixRomajiEntry,
+  UserYomi,
+  isKanaReading,
+  lineKey,
+  editedYomi,
+  mergeUserYomi,
+  saveUserYomi,
 } from "../lib/lyrics";
 import { retryJob, runJob, useJob } from "../lib/jobs";
 import { fitSize } from "../lib/kana";
@@ -28,7 +34,7 @@ import { furigana, Term } from "../lib/furigana";
 import { lineRomaji } from "../lib/lineRomaji";
 export { lineRomaji };
 import { lyricsVersion, NOTE_LABELS, NOTE_TYPES, NoteState, NoteType, refreshNotes, retryNote, sameVersion, startNotes, useLyricsNotes } from "../lib/lyricsNotes";
-import { clean, jlptOf, Prose, Paragraphs, SpeakBtn, zh, Ja, wordOf, GenFailure, Missing } from "./Detail";
+import { clean, jlptOf, Prose, Paragraphs, SpeakBtn, zh, Ja, wordOf, GenFailure, GenRetrying, Missing } from "./Detail";
 import { Ruby } from "./Ruby";
 import { TokenLine } from "./TokenLine";
 import { Icon } from "./Icons";
@@ -63,41 +69,80 @@ function useLyricsDetail(entry: Entry) {
   return { ...j, retry: () => retryJob(key) };
 }
 
+type YomiSrc = "ai" | "user";
+type YomiMap = Map<string, { r: string; src: YomiSrc }>;
+const kanaOnly = (r: string) => r.replace(/\s+/g, "");
+/** 平假名化（比對「改過的讀音」和本機讀音是不是一樣用） */
+const hira = (s: string) => s.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+
 /**
- * 本機詞的讀音，套用 AI 回報的特殊念法（yomi，t 是原文寫法）：整個詞對上就整個換；
- * 合併過的詞（視えない＝視＋え＋ない）逐個形態素對，對上的換掉、其他照本機讀音。
+ * 這一行要套用的特殊讀音（使用者 2026-12-20 要求標出歌唱讀音，例如 私→あたし）：
+ * AI 翻譯時回報的 yomi 先套，使用者改的蓋過去（整首歌的先套，只改這一行的最後套）。
  */
-function localReading(k: LocalTok, yomi: Map<string, string>): string {
-  const whole = yomi.get(k.t);
-  if (whole) return whole;
-  if (!k.m?.length || !k.m.some((p) => yomi.has(p.t))) return k.r;
-  const parts = k.m.map((p) => yomi.get(p.t) ?? p.r);
-  return parts.every((r) => r) ? parts.join("") : k.r;
+function yomiMap(raw: string, line: LyricsLine | undefined, user: UserYomi[] | undefined): YomiMap {
+  const m: YomiMap = new Map();
+  for (const y of line?.yomi ?? []) {
+    const r = kanaOnly(y.r);
+    // AI 給的寫法要真的在這行裡、念法只能是假名，否則不用
+    if (y.t && raw.includes(y.t) && isKanaReading(r)) m.set(y.t, { r, src: "ai" });
+  }
+  const key = lineKey(raw);
+  for (const u of user ?? []) if (!u.ln) m.set(u.t, { r: u.r, src: "user" });
+  for (const u of user ?? []) if (u.ln && u.ln === key) m.set(u.t, { r: u.r, src: "user" });
+  return m;
 }
 
-/** 一行的顯示用分詞：舊條目用 AI 切的詞；新條目用本機分詞（特殊念法由 AI 回報的 yomi 校正）。 */
-export function rowTokens(raw: string, line: LyricsLine | undefined, local: LocalTok[] | undefined): { tokens: SentenceToken[]; zh: (string | null)[] | null; ai: boolean } | null {
+/**
+ * 本機詞的讀音，套用特殊念法（t 是原文寫法）：整個詞對上就整個換；
+ * 合併過的詞（視えない＝視＋え＋ない）逐個形態素對，對上的換掉、其他照本機讀音。
+ * src：讀音和本機（辭典）不同時標出是 AI 還是使用者改的，畫面上振假名換顏色。
+ */
+function localReading(k: LocalTok, yomi: YomiMap): { r: string; src?: YomiSrc } {
+  const mark = (r: string, src: YomiSrc) => ({ r, src: hira(r) !== hira(k.r) ? src : undefined });
+  const whole = yomi.get(k.t);
+  if (whole) return mark(whole.r, whole.src);
+  if (!k.m?.length || !k.m.some((p) => yomi.has(p.t))) return { r: k.r };
+  const parts = k.m.map((p) => yomi.get(p.t)?.r ?? p.r);
+  if (!parts.every((r) => r)) return { r: k.r };
+  return mark(parts.join(""), k.m.some((p) => yomi.get(p.t)?.src === "user") ? "user" : "ai");
+}
+
+/**
+ * 一行的顯示用分詞：舊條目用 AI 切的詞；新條目用本機分詞（特殊念法由 AI 回報的 yomi 與使用者改的讀音校正）。
+ * 振假名、PDF、羅馬拼音都用這裡的讀音，所以改過的讀音到處一致。
+ */
+export function rowTokens(
+  raw: string,
+  line: LyricsLine | undefined,
+  local: LocalTok[] | undefined,
+  user?: UserYomi[],
+): { tokens: SentenceToken[]; zh: (string | null)[] | null; ai: boolean } | null {
+  const yomi = yomiMap(raw, line, user);
   if (line?.tokens.length) {
     // AI 切的詞串起來要等於原文，對不上就不用（避免顯示出和原文不同的歌詞）
     const joined = line.tokens.map((k) => k.t).join("");
     if (joined.replace(/\s/g, "") === raw.replace(/\s/g, ""))
       return {
-        tokens: line.tokens.map((k) =>
-          isInterjectionWord(k.t)
-            ? { text: k.t, reading: "", lemma: null, pos: "感嘆詞" }
-            : { text: k.t, reading: String(k.r ?? "").replace(/\s+/g, ""), lemma: k.l ? String(k.l) : null },
-        ),
+        tokens: line.tokens.map((k) => {
+          if (isInterjectionWord(k.t)) return { text: k.t, reading: "", lemma: null, pos: "感嘆詞" };
+          const r = String(k.r ?? "").replace(/\s+/g, "");
+          const u = yomi.get(k.t);
+          return u
+            ? { text: k.t, reading: u.r, lemma: k.l ? String(k.l) : null, yomi: hira(u.r) !== hira(r) ? u.src : undefined }
+            : { text: k.t, reading: r, lemma: k.l ? String(k.l) : null };
+        }),
         zh: line.tokens.map((k) => k.zh ?? null),
         ai: true,
       };
   }
   if (!local?.length) return null;
-  const yomi = new Map((line?.yomi ?? []).map((y) => [y.t, y.r.replace(/\s+/g, "")]));
   return {
     // 英文感嘆詞（Oh、Yeah、La la la）不給小卡、不標讀音（使用者 2026-12-15 規格）
-    tokens: local.map((k) =>
-      isInterjectionWord(k.t) ? { text: k.t, reading: "", lemma: null, pos: "感嘆詞" } : { text: k.t, reading: localReading(k, yomi), lemma: k.l, pos: k.p, form: k.f },
-    ),
+    tokens: local.map((k) => {
+      if (isInterjectionWord(k.t)) return { text: k.t, reading: "", lemma: null, pos: "感嘆詞" };
+      const { r, src } = localReading(k, yomi);
+      return { text: k.t, reading: r, lemma: k.l, pos: k.p, form: k.f, ...(src ? { yomi: src } : {}) };
+    }),
     zh: null,
     ai: false,
   };
@@ -154,6 +199,105 @@ function ZhLine({ text, mark }: { text: string; mark: string | null }) {
   );
 }
 
+/** AI 在這行回報的歌唱讀音（沒有就 null） */
+function yomiFromAi(raw: string, line: LyricsLine | undefined, t: string): string | null {
+  const y = yomiMap(raw, line, undefined).get(t);
+  return y ? y.r : null;
+}
+
+/**
+ * 改讀音（使用者 2026-12-20 要求）：點振假名或小卡的「改讀音」打開，改完存在這首歌裡。
+ * 預設整首歌的同一個詞都改（私→あたし 通常整首一致），也可以只改這一行。
+ */
+function YomiEditor({
+  raw,
+  token,
+  base,
+  aiReading,
+  user,
+  onSave,
+  onClose,
+}: {
+  raw: string;
+  token: SentenceToken;
+  base: string;
+  aiReading: string | null;
+  user: UserYomi[];
+  onSave: (list: UserYomi[]) => Promise<void>;
+  onClose: () => void;
+}) {
+  const t = token.text;
+  const ln = lineKey(raw);
+  const mine = user.find((u) => u.t === t && u.ln === ln) ?? user.find((u) => u.t === t && !u.ln);
+  const [val, setVal] = useState(token.reading);
+  const [all, setAll] = useState(mine ? !mine.ln : true);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    input.current?.focus();
+    input.current?.select();
+  }, []);
+  const run = async (list: UserYomi[]) => {
+    setBusy(true);
+    try {
+      await onSave(list);
+      onClose();
+    } catch (e: any) {
+      setErr(`沒有存起來：${String(e?.message ?? e)}`);
+      setBusy(false);
+    }
+  };
+  /** 拿掉改過的讀音：整首歌的與這一行的都拿掉（勾「整首歌」時）；只改這一行時只拿掉這一行的 */
+  const resetList = (): UserYomi[] => [{ type: "uyomi", t, r: "", ln }, ...(all ? [{ type: "uyomi" as const, t, r: "" }] : [])];
+  const save = () => {
+    const r = val.replace(/[\s　]+/g, "");
+    if (!r) return setErr("請輸入讀音。");
+    if (!isKanaReading(r)) return setErr("讀音只能用平假名或片假名（例如 あたし）。");
+    // 改回辭典讀音、AI 也沒標特殊讀音：等於還原，不必存
+    if (hira(r) === hira(base) && !aiReading) return run(resetList());
+    // 整首歌：存整首的，並拿掉這一行另外改的（不然這一行還是舊的）
+    run(all ? [{ type: "uyomi", t, r: "", ln }, { type: "uyomi", t, r }] : [{ type: "uyomi", t, r, ln }]);
+  };
+  return (
+    <div className="ly-yomi-edit" role="dialog" aria-label={`修改「${t}」的讀音`} onClick={(e) => e.stopPropagation()}>
+      <div className="ly-yomi-row">
+        <span className="jp ly-yomi-word">{t}</span>
+        <span className="muted small">的讀音</span>
+        <input
+          ref={input}
+          className="ly-yomi-input jp"
+          value={val}
+          disabled={busy}
+          aria-label="讀音（平假名或片假名）"
+          onChange={(e) => {
+            setVal(e.target.value);
+            setErr(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Enter") save();
+            if (e.key === "Escape") onClose();
+          }}
+        />
+        <button className="btn small primary" disabled={busy} onClick={save}>儲存</button>
+        {mine && <button className="btn small" disabled={busy} onClick={() => run(resetList())} title="拿掉你改的讀音，回到 AI 標的或辭典的讀音">還原</button>}
+        <button className="btn small" disabled={busy} onClick={onClose}>取消</button>
+      </div>
+      <div className="ly-yomi-row small">
+        <button type="button" role="checkbox" aria-checked={all} className={`ly-yomi-all${all ? " on" : ""}`} disabled={busy} onClick={() => setAll(!all)}>
+          <span className="pick-box" aria-hidden>{all && <Icon name="check" size={11} />}</span> 整首歌的「{t}」都這樣念
+        </button>
+        <span className="muted">
+          辭典讀音 <span className="jp">{base || "（無）"}</span>
+          {aiReading && <>・AI 標的 <span className="jp yomi-ai-text">{aiReading}</span></>}
+        </span>
+      </div>
+      {err && <div className="ja-fail small" role="alert"><Icon name="alert" size={13} /> {err}</div>}
+    </div>
+  );
+}
+
 /** 一句歌詞：日文（振假名、可點單字）在上、中文在下。逐詞對照（滑鼠停留標底色）按「對照」才產生。 */
 function LyricRow({
   raw,
@@ -164,10 +308,15 @@ function LyricRow({
   failed,
   onOpen,
   onAlign,
+  user,
+  onSaveYomi,
 }: {
   raw: string;
   line?: LyricsLine;
   local?: LocalTok[];
+  /** 使用者改的讀音（整首歌） */
+  user?: UserYomi[];
+  onSaveYomi?: (list: UserYomi[]) => Promise<void>;
   align?: LyricsAlign;
   pending: boolean;
   /** 翻譯中斷、這行還沒有譯文 */
@@ -178,7 +327,13 @@ function LyricRow({
   const [hover, setHover] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const row = useMemo(() => rowTokens(raw, line, local), [raw, line, local]);
+  const row = useMemo(() => rowTokens(raw, line, local, user), [raw, line, local, user]);
+  const [edit, setEdit] = useState<number | null>(null);
+  // 這個詞沒套特殊讀音時的讀音（本機辭典；舊條目是 AI 切詞時給的）
+  const baseReading = (i: number) => {
+    const k = row?.ai ? line?.tokens[i] : local?.[i];
+    return String(k?.r ?? "").replace(/\s+/g, "");
+  };
   // 每個詞的對應片段：舊條目在 tokens 裡；新條目在 align（依詞的文字順序對上）
   const zhOf: (string | null)[] | null = useMemo(() => {
     if (!row) return null;
@@ -199,9 +354,28 @@ function LyricRow({
   return (
     <div className="ly-row">
       {row ? (
-        <TokenLine tokens={row.tokens} onOpen={onOpen} className="ly-ja jp" hover={shown} onHover={setHover} />
+        <TokenLine
+          tokens={row.tokens}
+          onOpen={onOpen}
+          className="ly-ja jp"
+          hover={shown}
+          onHover={setHover}
+          onEditReading={onSaveYomi ? (i) => /[\p{Script=Han}々]/u.test(row.tokens[i]?.text ?? "") && setEdit(i) : undefined}
+        />
       ) : (
         <div className="ly-ja jp"><Ja text={raw} /></div>
+      )}
+      {row && edit != null && row.tokens[edit] && onSaveYomi && (
+        <YomiEditor
+          key={edit}
+          raw={raw}
+          token={row.tokens[edit]}
+          base={baseReading(edit)}
+          aiReading={yomiFromAi(raw, line, row.tokens[edit].text)}
+          user={user ?? []}
+          onSave={onSaveYomi}
+          onClose={() => setEdit(null)}
+        />
       )}
       {line?.zh ? (
         <div className="ly-zh-row">
@@ -234,7 +408,7 @@ function LyricRow({
       ) : (
         <div className="ly-zh muted small">（沒有翻譯）</div>
       )}
-      {err && <div className="error-text small">逐詞對照失敗：{err}</div>}
+      {err && <div className="ja-fail small" role="alert"><Icon name="alert" size={13} /> 逐詞對照沒有產生出來：{err}（再按一次「對照」重試）</div>}
     </div>
   );
 }
@@ -282,7 +456,7 @@ function Listen({ core }: { core: LyricsCore }) {
 }
 
 /** 文法收藏：例句存這一行歌詞。 */
-function GrammarList({ items, terms, done, entry, lines, local, onGrammar }: { items: any[]; terms: Term[]; done: boolean; entry: Entry; lines: Map<number, LyricsLine>; local: LocalTok[][] | null; onGrammar: (p: string) => void }) {
+function GrammarList({ items, terms, done, entry, lines, local, user, onGrammar }: { items: any[]; terms: Term[]; done: boolean; entry: Entry; lines: Map<number, LyricsLine>; local: LocalTok[][] | null; user: UserYomi[]; onGrammar: (p: string) => void }) {
   const c = entry.core as LyricsCore;
   const patterns = items.map((g) => clean(g.pattern));
   const key = patterns.join("\n");
@@ -295,7 +469,7 @@ function GrammarList({ items, terms, done, entry, lines, local, onGrammar }: { i
     const i = c.lines.findIndex((l) => l && l.replace(/\s/g, "") === clean(ja).replace(/\s/g, ""));
     if (i < 0) return undefined;
     const ln = lines.get(i);
-    const row = rowTokens(c.lines[i], ln, local?.[i]);
+    const row = rowTokens(c.lines[i], ln, local?.[i], user);
     return { zh: ln?.zh ?? "", tokens: row?.tokens ?? [] };
   };
   const toggle = async (g: any, i: number) => {
@@ -377,9 +551,9 @@ function loadPdfOpts(): PdfOpts {
  * 每組「日文＋中文」是一個不可拆開的區塊（break-inside: avoid），避免日文和翻譯被切到不同頁。
  * 選項：深淺色、振假名與羅馬拼音（只影響歌詞行）、中文翻譯、各段整理；沒勾的段落整段不印。
  */
-type PrintData = { core: LyricsCore; lines: Map<number, LyricsLine>; local: LocalTok[][] | null; sections: Sections; terms: Term[] };
+type PrintData = { core: LyricsCore; lines: Map<number, LyricsLine>; local: LocalTok[][] | null; sections: Sections; terms: Term[]; user: UserYomi[] };
 
-function LyricsPrint({ core: c, lines, local, sections, terms, opts, preview, measure }: PrintData & { opts: PdfOpts; preview?: boolean; measure?: boolean }) {
+function LyricsPrint({ core: c, lines, local, sections, terms, user, opts, preview, measure }: PrintData & { opts: PdfOpts; preview?: boolean; measure?: boolean }) {
   const titleRuby = c.title_reading ? furigana(c.title, c.title_reading.replace(/\s+/g, "")) : null;
   // 依空行分段；每段內每一行是一組
   const stanzas: number[][] = [[]];
@@ -406,11 +580,21 @@ function LyricsPrint({ core: c, lines, local, sections, terms, opts, preview, me
           <div key={si} className="lp-stanza">
             {s.map((i) => {
               const ln = lines.get(i);
-              const row = rowTokens(c.lines[i], ln, local?.[i]);
+              const row = rowTokens(c.lines[i], ln, local?.[i], user);
               return (
                 <div key={i} className="lp-pair">
                   <div className="lp-ja jp">
-                    {!opts.furigana ? c.lines[i] : row ? row.tokens.map((k, j) => <Ja key={j} text={k.text} reading={k.reading || undefined} />) : <Ja text={c.lines[i]} />}
+                    {!opts.furigana
+                      ? c.lines[i]
+                      : row
+                        ? row.tokens.map((k, j) =>
+                            k.yomi ? (
+                              <span key={j} className={`yomi-${k.yomi}`}><Ja text={k.text} reading={k.reading} forced /></span>
+                            ) : (
+                              <Ja key={j} text={k.text} reading={k.reading || undefined} />
+                            ),
+                          )
+                        : <Ja text={c.lines[i]} />}
                   </div>
                   {opts.romaji && row && lineRomaji(row.tokens) && <div className="lp-romaji">{lineRomaji(row.tokens)}</div>}
                   {opts.zh && ln?.zh && <div className="lp-zh">{zh(ln.zh)}</div>}
@@ -690,30 +874,40 @@ function PdfDialog({ entryId, data, notes, onExport, onClose }: { entryId: numbe
   );
 }
 
-/** 整理的一段：生成中、失敗（可單獨重試）、完成。逐行翻譯還沒完成時是骨架。 */
-function NoteBlock({ type, st, has, ready, blocked, onRetry, children }: { type: NoteType; st?: NoteState; has: boolean; ready: boolean; blocked?: boolean; onRetry: () => void; children?: ReactNode }) {
+/**
+ * 整理的一段：生成中、自動重試中（橘框寫上次失敗的原因與倒數）、失敗（紅框，可單獨重試）、完成。
+ * 逐行翻譯還沒完成時是骨架。和詳細內容、歌詞翻譯中斷用同一套提示（GenFailure／GenRetrying）。
+ */
+export function NoteBlock({ type, st, has, ready, blocked, onRetry, children }: { type: NoteType; st?: NoteState; has: boolean; ready: boolean; blocked?: boolean; onRetry: () => void; children?: ReactNode }) {
   const running = st?.status === "running";
+  const retrying = running && (st?.attempt ?? 1) > 1;
+  const tries = (st?.attempt ?? 1) - 1;
   return (
     <section className={`d-block ly-note-block ${running ? "streaming" : has ? "done" : "pending"}`} data-note={type}>
       <div className="d-label">
         {NOTE_LABELS[type]}
-        {running && (
+        {running && !retrying && (
           <span className="ly-note-state">
-            <span className="spin-dot" /> {st?.queued ? "排隊中…" : "生成中"}{!st?.queued ? (st?.attempt && st.attempt > 1 ? `（第 ${st.attempt} 次嘗試）` : "…") : ""}
+            <span className="spin-dot" /> {st?.queued ? "排隊中…" : "生成中…"}
           </span>
         )}
       </div>
+      {retrying && <GenRetrying attempt={st!.attempt!} max={st!.maxAttempts ?? 3} reason={st!.lastError} retryAt={st!.retryAt} queued={st!.queued} />}
       {st?.status === "error" ? (
-        <div className="ly-note-err" role="alert">
-          <Icon name="alert" size={18} />
-          <span><b>這段沒有產生出來</b>{"\n"}{st.error}</span>
-          <button className="btn small primary" onClick={onRetry}><Icon name="refresh" size={14} /> 重試這段</button>
-        </div>
-      ) : has && !running ? (
+        <GenFailure
+          compact
+          error={st.error ?? "未知的錯誤"}
+          retry={onRetry}
+          title={`「${NOTE_LABELS[type]}」沒有產生出來`}
+          note={tries > 0 ? `已自動重試 ${tries} 次仍然失敗。${has ? "下面先顯示上一次的內容。" : "可以稍後再按「重試這段」，其他段落不受影響。"}` : has ? "下面先顯示上一次的內容。" : "其他段落不受影響，可以單獨重試這段。"}
+          retryLabel="重試這段"
+        />
+      ) : null}
+      {has && !running ? (
         children
-      ) : blocked ? (
+      ) : st?.status === "error" ? null : blocked ? (
         <Missing text="逐行翻譯中斷，翻完才會整理這段" />
-      ) : (
+      ) : retrying ? null : (
         <div className={`skeleton${ready ? "" : " idle"}`} title={ready ? undefined : "翻譯完成後開始整理"} />
       )}
     </section>
@@ -814,11 +1008,28 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
     });
   };
   const [fav, setFav] = useState(entry.favorite);
-  // 說明文字裡的日文詞：重點單字與各行分詞的讀音
+  // 使用者改的讀音：存著的＋這次開 App 之後改的（已完成的翻譯工作保留的是舊內容）
+  const [uyVer, setUyVer] = useState(0);
+  const user = useMemo(
+    () => mergeUserYomi([...parsed.uyomi, ...editedYomi(entry.id)]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [d.text, entry.id, uyVer],
+  );
+  const saveYomi = async (list: UserYomi[]) => {
+    try {
+      for (const u of list) await saveUserYomi(entry.id, u);
+    } finally {
+      setUyVer((n) => n + 1);
+    }
+  };
+  // 說明文字裡的日文詞：重點單字與各行分詞的讀音（套用歌唱讀音與使用者改的讀音）
   const terms: Term[] = useMemo(() => {
     const out: Term[] = [];
-    lines.forEach((l) => l.tokens.forEach((k) => k.l && k.r && /\p{Script=Han}/u.test(k.t) && out.push({ ja: k.t, reading: k.r })));
-    local?.forEach((row) => row.forEach((k) => k.l && k.r && /\p{Script=Han}/u.test(k.t) && out.push({ ja: k.t, reading: k.r })));
+    c.lines.forEach((raw, i) => {
+      if (!raw) return;
+      const row = rowTokens(raw, lines.get(i), local?.[i] ?? undefined, user);
+      row?.tokens.forEach((k) => k.lemma && k.reading && /\p{Script=Han}/u.test(k.text) && out.push({ ja: k.text, reading: k.reading }));
+    });
     const v = sections.get("vocab");
     if (Array.isArray(v?.items)) v!.items.forEach((it: any) => it?.word && it?.reading && out.push({ ja: clean(it.word), reading: String(it.reading).replace(/\s+/g, "") }));
     [sections.get("summary"), sections.get("points"), sections.get("grammar")].forEach((s) => {
@@ -826,7 +1037,8 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
       if (Array.isArray(s?.items)) s!.items.forEach((it: any) => Array.isArray(it?.terms) && it.terms.forEach((t: any) => t?.ja && t?.reading && out.push(t)));
     });
     return out;
-  }, [sections, local]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sections, local, user, d.text]);
   const titleRuby = c.title_reading ? furigana(c.title, c.title_reading.replace(/\s+/g, "")) : null;
   const lookup = (w: string) => lookupCore(w, true).then(a.onOpen).catch(() => {});
   const grammar = (p: string) => lookupCore(p, "grammar").then(a.onOpen).catch(() => {});
@@ -889,7 +1101,7 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
       {pdfDlg && (
         <PdfDialog
           entryId={entry.id}
-          data={{ core: c, lines, local: local ?? null, sections, terms }}
+          data={{ core: c, lines, local: local ?? null, sections, terms, user }}
           notes={notes}
           onClose={() => setPdfDlg(false)}
           onExport={(o) => {
@@ -898,7 +1110,7 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
           }}
         />
       )}
-      {pdf.busy && createPortal(<LyricsPrint core={c} lines={lines} local={local ?? null} sections={sections} terms={terms} opts={pdf.busy} measure />, document.body)}
+      {pdf.busy && createPortal(<LyricsPrint core={c} lines={lines} local={local ?? null} sections={sections} terms={terms} user={user} opts={pdf.busy} measure />, document.body)}
       {c.title_zh && (
         <div className="meaning" style={{ fontSize: fitSize(c.title_zh, 26, 18, 8, 30) }}>
           {zh(c.title_zh)}
@@ -918,7 +1130,13 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
             <GenFailure error={d.error} retry={d.retry} />
           </>
         )}
-        <p className="hint">點單字看解釋；按譯文旁的「對照」後，滑鼠停在單字上，中文會標出對應的部分。</p>
+        <p className="hint">
+          點單字看解釋；點振假名可以改讀音（存在這首歌裡）；按譯文旁的「對照」後，滑鼠停在單字上，中文會標出對應的部分。
+          <span className="ly-legend">
+            <span><span className="yomi-ai-text">藍色振假名</span>＝AI 標的歌唱讀音</span>
+            <span><span className="yomi-user-text">綠色</span>＝你改過的</span>
+          </span>
+        </p>
         <div className="ly-lines">
           {c.lines.map((l, i) =>
             l ? (
@@ -932,6 +1150,8 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
                 failed={!d.streaming && !!d.error}
                 onOpen={a.onOpen}
                 onAlign={(t) => doAlign(i, t)}
+                user={user}
+                onSaveYomi={local !== undefined ? saveYomi : undefined}
               />
             ) : (
               <div key={i} className="ly-gap" aria-hidden />
@@ -974,7 +1194,7 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
         </div>
       </NoteBlock>
       <NoteBlock {...nb("grammar")}>
-        <GrammarList items={gItems} terms={terms} done={sections.has("grammar") && notes.get("grammar")?.status !== "running"} entry={entry} lines={lines} local={local ?? null} onGrammar={grammar} />
+        <GrammarList items={gItems} terms={terms} done={sections.has("grammar") && notes.get("grammar")?.status !== "running"} entry={entry} lines={lines} local={local ?? null} user={user} onGrammar={grammar} />
       </NoteBlock>
     </article>
   );

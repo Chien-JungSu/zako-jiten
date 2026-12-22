@@ -1,3 +1,4 @@
+import { parseJsonObject } from "./jsonfix";
 import { SEARCH_PLAN_SYSTEM } from "./prompts";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
@@ -520,11 +521,11 @@ export const providerName = (p: Provider) => PROVIDERS.find((x) => x.id === p)?.
 
 /** 從模型輸出取出 JSON（容忍 ```json 圍欄或前後雜訊）。 */
 export function parseJson<T>(text: string): T {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end < start) throw new Error("AI 回傳的格式不正確，請重試。");
-  return JSON.parse(text.slice(start, end + 1)) as T;
+  // 容錯解析（程式碼圍欄、前後說明文字、多餘逗號、字串裡直接換行）；真的不行丟 FormatError（可重試）
+  return parseJsonObject<T>(text);
 }
+
+export { FormatError, isFormatError } from "./jsonfix";
 
 // ---------- 資料清除通知 ----------
 

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, Entry, notifyHistoryChanged, onDataChanged, onHistoryChanged, parseJson, streamAI } from "../lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, Entry, FormatError, isFormatError, notifyHistoryChanged, onDataChanged, onHistoryChanged, parseJson, streamAI } from "../lib/api";
+import { GenFailure } from "./Detail";
 import { Core, GrammarCore, lookupCore, patternKey, SEARCH_MODES, SearchMode } from "../lib/lookup";
 import { Dropdown } from "./Dropdown";
 import { RECOMMEND_SYSTEM } from "../lib/prompts";
@@ -28,6 +29,7 @@ let checkedThisLaunch = false;
 function useRecommendations(history: Entry[], version: number) {
   const [reco, setReco] = useState<string[] | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const sig = `${today()}|${history.slice(0, 20).map((h) => `${h.id}${h.favorite ? "f" : ""}`).join(",")}`;
 
   const generate = useCallback(
@@ -46,29 +48,46 @@ function useRecommendations(history: Entry[], version: number) {
       }
       checkedThisLaunch = true;
       setLoading(true);
+      setError(null);
       try {
         const seen = history.map((h) => h.title);
         const favs = history.filter((h) => h.favorite).map((h) => h.title);
-        const text = await streamAI({
-          system: RECOMMEND_SYSTEM,
-          json: true,
-          maxTokens: tokenLimit("reco"),
-          label: "reco",
-          messages: [
-            {
-              role: "user",
-              content: `查詢紀錄（新到舊）：${seen.slice(0, 40).join("、")}\n生字本：${favs.join("、") || "（空）"}${
-                force ? `\n上次推薦過：${(reco ?? []).join("、")}，請換一批不同的。` : ""
-              }`,
-            },
-          ],
-        });
+        const ask = (extra = "") =>
+          streamAI({
+            system: RECOMMEND_SYSTEM,
+            json: true,
+            maxTokens: tokenLimit("reco"),
+            label: "reco",
+            messages: [
+              {
+                role: "user",
+                content: `查詢紀錄（新到舊）：${seen.slice(0, 40).join("、")}\n生字本：${favs.join("、") || "（空）"}${
+                  force ? `\n上次推薦過：${(reco ?? []).join("、")}，請換一批不同的。` : ""
+                }${extra}`,
+              },
+            ],
+          });
+        // 格式不對（不是 JSON、沒有 words 陣列）自動再問一次
+        const read = (t: string) => {
+          const v = parseJson<{ words?: unknown }>(t);
+          const list = Array.isArray(v.words) ? v.words.filter((w): w is string => typeof w === "string" && !!w.trim()).map((w) => w.trim()) : [];
+          if (!list.length) throw new FormatError("沒有 words 陣列");
+          return list;
+        };
+        let list: string[];
+        try {
+          list = read(await ask());
+        } catch (e) {
+          if (!isFormatError(e)) throw e;
+          list = read(await ask(`\n（上一次的回覆格式不正確。這次只輸出 {"words":["…"]} 這個 JSON 物件，不要其他文字。）`));
+        }
         const seenSet = new Set(seen);
-        const words = parseJson<{ words: string[] }>(text).words.filter((w) => !seenSet.has(w)).slice(0, 8);
+        const words = list.filter((w) => !seenSet.has(w)).slice(0, 8);
         setReco(words);
         await api.kvSet("reco", JSON.stringify({ sig, words }));
-      } catch {
-        /* 推薦失敗不影響查詢 */
+      } catch (e: any) {
+        // 推薦失敗不影響查詢，但要讓人知道為什麼沒有推薦、可以再試（舊的推薦照樣留著）
+        setError(String(e?.message ?? e));
       } finally {
         setLoading(false);
       }
@@ -81,7 +100,7 @@ function useRecommendations(history: Entry[], version: number) {
     generate(false);
   }, [generate]);
 
-  return { reco, loading, refresh: () => generate(true) };
+  return { reco, loading, error, refresh: () => generate(true) };
 }
 
 /** 從其他頁（例如文法頁）要求查一個詞或句型；n 每次遞增。 */
@@ -139,7 +158,7 @@ export function Home({
     api.list(false, 100).then(setHistory);
     setVersion((v) => v + 1);
   }, []);
-  const { reco, loading, refresh } = useRecommendations(history, version);
+  const { reco, loading, error: recoError, refresh } = useRecommendations(history, version);
 
   useEffect(refreshHistory, [refreshHistory]);
   useEffect(() => onDataChanged(refreshHistory), [refreshHistory]);
@@ -176,10 +195,12 @@ export function Home({
       refreshHistory();
     } catch (e: any) {
       setError(String(e?.message ?? e));
+      lastSearch.current = () => search(q, force, hint, m);
     } finally {
       setBusy(false);
     }
   };
+  const lastSearch = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!request) return;
@@ -247,7 +268,15 @@ export function Home({
           <button type="button" className="x" onClick={() => setBlockedHint(null)} title="關閉" aria-label="關閉"><Icon name="x" size={14} /></button>
         </div>
       )}
-      {error && <div className="error-box"><span>{error}</span></div>}
+      {error && (
+        <GenFailure
+          error={error}
+          retry={() => lastSearch.current?.()}
+          title="查詢失敗"
+          note="輸入的內容還在，可以直接再試一次，或換個說法、換個搜尋模式。"
+          retryLabel="再試一次"
+        />
+      )}
 
       {busy && !entry && (
         <div className="card loading-card">
@@ -290,8 +319,11 @@ export function Home({
                 </div>
               ) : loading ? (
                 <Dots />
-              ) : (
+              ) : recoError ? null : (
                 <p className="muted">暫時無法產生推薦，請確認 AI 設定。</p>
+              )}
+              {recoError && !loading && history.length > 0 && (
+                <GenFailure compact error={recoError} retry={refresh} title="推薦單字沒有產生出來" note={reco?.length ? "上面先顯示上一批推薦。查詢不受影響。" : "查詢不受影響，可以稍後再試。"} retryLabel="再試一次" />
               )}
             </section>
             <section className="panel">

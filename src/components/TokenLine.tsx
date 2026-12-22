@@ -40,10 +40,13 @@ function MiniWordCard({
   token,
   onClose,
   onOpen,
+  onEditReading,
 }: {
   token: SentenceToken;
   onClose: () => void;
   onOpen: (e: Entry<Core>) => void;
+  /** 歌詞：修改這個詞在這首歌裡的讀音 */
+  onEditReading?: () => void;
 }) {
   const [entry, setEntry] = useState<Entry<Core> | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -51,7 +54,7 @@ function MiniWordCard({
   const word = token.lemma || token.text;
   useEffect(() => {
     // 讀音只有在辭書形和原文相同時才能直接用（活用形的讀音不是辭書形的讀音）
-    wordLocal(word, word === token.text && token.reading ? token.reading : null).then((l) => {
+    wordLocal(word, word === token.text && token.reading && !token.yomi ? token.reading : null).then((l) => {
       if (l && (l.reading || l.pos)) setLocal(l);
     });
     lookupCore(token.lemma || token.text, true)
@@ -119,6 +122,16 @@ function MiniWordCard({
           <div className="mini-meaning">{zh(c.meaning)}</div>
           <button className="btn small" onClick={() => entry && onOpen(entry)}>查看完整解釋</button>
         </>
+      )}
+      {(token.yomi || onEditReading) && (
+        <div className="mini-yomi small">
+          {token.yomi && (
+            <span className={`yomi-${token.yomi}`}>
+              這首歌念「<span className="jp">{token.reading}</span>」{token.yomi === "ai" ? "（AI 標的歌唱讀音）" : "（你改的）"}
+            </span>
+          )}
+          {onEditReading && <button className="link-btn" onClick={onEditReading}>改讀音</button>}
+        </div>
       )}
     </div>
   );
@@ -222,6 +235,7 @@ export function TokenLine({
   style,
   hover,
   onHover,
+  onEditReading,
 }: {
   tokens: SentenceToken[];
   onOpen: (e: Entry<Core>) => void;
@@ -230,34 +244,55 @@ export function TokenLine({
   /** 歌詞卡：滑鼠停留的詞（標底色，譯文對應的部分也標） */
   hover?: number | null;
   onHover?: (i: number | null) => void;
+  /** 歌詞卡：點振假名（或小卡的「改讀音」）修改這個詞的讀音 */
+  onEditReading?: (i: number) => void;
 }) {
   const [active, setActive] = useState<number | null>(null);
   const hv = (i: number) =>
     onHover ? { onMouseEnter: () => onHover(i), onMouseLeave: () => onHover(null) } : {};
+  /** 點在振假名上：改讀音，不開小卡 */
+  const onRt = (e: React.MouseEvent, i: number) => {
+    if (!onEditReading || !(e.target as HTMLElement).closest("rt")) return false;
+    e.stopPropagation();
+    setActive(null);
+    onEditReading(i);
+    return true;
+  };
+  const yc = (t: SentenceToken) => (t.yomi ? ` yomi-${t.yomi}` : "");
+  const tip = (t: SentenceToken) =>
+    t.yomi === "user" ? "你改過的讀音（點振假名可以再改）" : t.yomi === "ai" ? "歌唱讀音（AI 標的，和辭典讀音不同；點振假名可以改）" : undefined;
   return (
     <div className={className} style={style} onClick={() => setActive(null)}>
       {tokens.map((t, i) => {
         const particle = particleOf(t);
         return t.lemma || particle ? (
-          <span key={i} className={`tok${particle ? " particle" : ""}${active === i ? " on" : ""}${hover === i ? " hl" : ""}`} {...hv(i)}>
+          <span key={i} className={`tok${particle ? " particle" : ""}${active === i ? " on" : ""}${hover === i ? " hl" : ""}${yc(t)}`} title={tip(t)} {...hv(i)}>
             <span
               className="tok-text"
               onClick={(e) => {
+                if (onRt(e, i)) return;
                 e.stopPropagation();
                 setActive(active === i ? null : i);
               }}
             >
-              <Ja text={t.text} reading={t.reading} />
+              <Ja text={t.text} reading={t.reading} forced={!!t.yomi} />
             </span>
             {active === i &&
               (particle ? (
                 <ParticleCard text={particle} onClose={() => setActive(null)} />
               ) : (
-                <MiniWordCard token={t} onClose={() => setActive(null)} onOpen={onOpen} />
+                <MiniWordCard
+                  token={t}
+                  onClose={() => setActive(null)}
+                  onOpen={onOpen}
+                  onEditReading={onEditReading && /[\p{Script=Han}々]/u.test(t.text) ? () => { setActive(null); onEditReading(i); } : undefined}
+                />
               ))}
           </span>
         ) : (
-          <span key={i} className={hover === i ? "hl" : undefined} {...hv(i)}><Ja text={t.text} reading={t.reading} /></span>
+          <span key={i} className={`${hover === i ? "hl" : ""}${yc(t)}`.trim() || undefined} title={tip(t)} onClick={(e) => onRt(e, i)} {...hv(i)}>
+            <Ja text={t.text} reading={t.reading} forced={!!t.yomi} />
+          </span>
         );
       })}
     </div>

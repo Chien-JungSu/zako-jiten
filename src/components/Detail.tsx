@@ -1,5 +1,6 @@
 import { ReactNode, useEffect, useState } from "react";
 import { api, Entry, TRUNCATED_MSG } from "../lib/api";
+import { isFormatError } from "../lib/jsonfix";
 import { annotate, fallbackRuby, furigana, romaji, Term } from "../lib/furigana";
 import { Core, SentenceCore, Section } from "../lib/lookup";
 import { TokenLine } from "./TokenLine";
@@ -10,14 +11,17 @@ import { Ruby, useReadingsVersion } from "./Ruby";
 import { dropRepeated, toTrad } from "../lib/zh";
 
 /** 日文片段：振假名由程式依讀音對齊，不吃 AI 手寫的標記。 */
-export function Ja({ text, reading }: { text: string; reading?: string }) {
+export function Ja({ text, reading, forced }: { text: string; reading?: string; forced?: boolean }) {
   useReadingsVersion();
   // 分詞裡的空白（英文歌詞「La la la」、「Ohh, I love you」的詞間空格）原樣保留，不被 clean() 去掉
   if (typeof text === "string" && text && !text.trim()) return <>{" "}</>;
   const t = clean(text);
   const parts = furigana(t, reading);
+  if (parts.some((p) => p.r)) return <Ruby parts={parts} />;
+  // 指定的讀音（歌詞的歌唱讀音、使用者改的）對不上逐字：整個詞標這個讀音，不退回辭典讀音
+  if (forced && reading && /[\p{Script=Han}々]/u.test(t)) return <Ruby parts={[{ t, r: reading }]} />;
   // 沒有讀音或讀音對不上（整段不標）時，改用辭典與訓讀逐詞補標
-  return <Ruby parts={parts.some((p) => p.r) ? parts : fallbackRuby(t)} />;
+  return <Ruby parts={fallbackRuby(t)} />;
 }
 
 /** 移除 AI 偶爾仍會混進來的 Markdown 或振假名記法。 */
@@ -58,20 +62,78 @@ export function SpeakBtn({
  * AI 生成中斷的提示（使用者 2026-12-16 要求更明顯）：紅色警示框、標題寫清楚還有多少沒完成，
  * 放在內容停下來的地方（第一個沒產生的段落前），不是卡片最底下。
  */
-export function GenFailure({ error, retry, missing }: { error: string; retry: () => void; missing?: string }) {
+export function GenFailure({
+  error,
+  retry,
+  missing,
+  title,
+  note,
+  retryLabel,
+  compact,
+}: {
+  error: string;
+  retry: () => void;
+  missing?: string;
+  /** 自訂標題（例如歌詞整理的「重點單字沒有產生出來」） */
+  title?: string;
+  /** 錯誤訊息下面的說明（預設：已產生的內容都保留著…） */
+  note?: string;
+  retryLabel?: string;
+  /** 段落裡用的小一號版本 */
+  compact?: boolean;
+}) {
   const cut = error === TRUNCATED_MSG;
+  const fmt = isFormatError(error);
   return (
-    <div className="gen-fail" role="alert">
-      <Icon name="alert" size={22} />
+    <div className={`gen-fail${compact ? " compact" : ""}`} role="alert">
+      <Icon name="alert" size={compact ? 18 : 22} />
       <div className="gen-fail-body">
-        <div className="gen-fail-title">{cut ? "內容達到輸出上限，被截斷了" : "生成中斷，內容還沒完成"}{missing ? `：${missing}` : ""}</div>
+        <div className="gen-fail-title">
+          {title ?? (cut ? "內容達到輸出上限，被截斷了" : fmt ? "AI 回傳的格式不正確，內容還沒完成" : "生成中斷，內容還沒完成")}
+          {missing ? `：${missing}` : ""}
+        </div>
         <div className="gen-fail-msg">
-          {cut ? "已產生的內容都保留著。可以接著寫下去，或到「設定 › AI 用量」調高上限。" : `${error}\n已產生的內容都保留著，重試只補還沒完成的部分。`}
+          {cut
+            ? "已產生的內容都保留著。可以接著寫下去，或到「設定 › AI 用量」調高上限。"
+            : `${error}\n${note ?? (fmt ? "這通常是模型偶爾沒照格式輸出，重試一次多半就好；一直發生可以在「設定 › AI 模型」換別的模型。已產生的內容都保留著。" : "已產生的內容都保留著，重試只補還沒完成的部分。")}`}
         </div>
       </div>
-      <button className="btn primary" onClick={retry}>
-        <Icon name="refresh" size={16} /> {cut ? "繼續生成" : "從中斷處重試"}
+      <button className={`btn primary${compact ? " small" : ""}`} onClick={retry}>
+        <Icon name="refresh" size={compact ? 14 : 16} /> {retryLabel ?? (cut ? "繼續生成" : "從中斷處重試")}
       </button>
+    </div>
+  );
+}
+
+/** 每秒重繪一次，用來顯示倒數（until 之前） */
+function useCountdown(until?: number): number {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!until || until <= Date.now()) return;
+    const t = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(t);
+  }, [until]);
+  return until ? Math.max(0, Math.ceil((until - now) / 1000)) : 0;
+}
+
+/**
+ * 自動重試中（使用者 2026-12-20 要求）：上一次失敗了、App 正在自動再試。
+ * 橘色框，寫清楚第幾次、上次為什麼失敗、幾秒後重送，不再只顯示一個轉圈和空白骨架。
+ */
+export function GenRetrying({ attempt, max, reason, retryAt, queued }: { attempt: number; max: number; reason?: string; retryAt?: number; queued?: boolean }) {
+  const left = useCountdown(retryAt);
+  const fmt = reason ? isFormatError(reason) : false;
+  return (
+    <div className="gen-retry" role="status">
+      <Icon name="refresh" size={18} />
+      <div className="gen-fail-body">
+        <div className="gen-fail-title">
+          第 {attempt - 1} 次{fmt ? "回傳的格式不正確" : "沒有成功"}，
+          {left > 0 ? `${left} 秒後自動重試（第 ${attempt} / ${max} 次）` : queued ? `排隊等待重試（第 ${attempt} / ${max} 次）` : `正在自動重試（第 ${attempt} / ${max} 次）`}
+          {left <= 0 && <span className="spin-dot" />}
+        </div>
+        {reason && <div className="gen-fail-msg">上次的原因：{reason}</div>}
+      </div>
     </div>
   );
 }

@@ -12,7 +12,7 @@ import {
 } from "./prompts";
 import { RubyPart } from "./kana";
 import { readingFits, Term } from "./furigana";
-import { parsePartialJson } from "./partialJson";
+import { FormatError, isFormatError, parseJsonLines } from "./jsonfix";
 import { toJaGlyphs, toTrad } from "./zh";
 import { fixJapaneseFields } from "./langfix";
 
@@ -53,6 +53,8 @@ export interface SentenceToken {
   pos?: string;
   /** 本機分詞的活用說明（寒かった →「過去」），小卡顯示「原形 寒い・過去」 */
   form?: string;
+  /** 歌詞：讀音和辭典不同（歌唱讀音），是 AI 標的還是使用者改的；振假名換顏色 */
+  yomi?: "ai" | "user";
 }
 
 export interface SentenceCore {
@@ -211,37 +213,40 @@ export function lookupCore(
             },
           ],
         });
-      let core = parseJson<Core>(await ask());
+      // 解析並檢查必要欄位；格式不對（不是 JSON、缺欄位）自動重問一次，再不行就丟 FormatError
+      const askCore = async (extra = ""): Promise<Core> => {
+        try {
+          return checkCore(parseJson<Core>(await ask(extra)));
+        } catch (e) {
+          if (!isFormatError(e)) throw e;
+          return checkCore(parseJson<Core>(await ask(`${extra}\n\n（上一次的回覆${String((e as Error).message).replace(/^AI 回傳的/, "")}。這次只輸出一個完整、合法的 JSON 物件，欄位名稱照規定，不要程式碼圍欄或任何其他文字。）`)));
+        }
+      };
+      let core = await askCore();
       if (forceGrammar && core.kind !== "grammar") {
-        core = parseJson<Core>(await ask(`\n\n（這是文法句型，請一定輸出 kind = "grammar" 的 JSON。）`));
+        core = await askCore(`\n\n（這是文法句型，請一定輸出 kind = "grammar" 的 JSON。）`);
       }
       // 輸入是一串漢字、AI 卻只查了其中一段（例如「一輪花」→「一輪」）：要求照完整的詞重查
       if (
         mode !== "zh" && !isName && core.kind === "word" && allKanji(q) &&
         core.headword !== q && core.headword.length < q.length && q.includes(core.headword)
       ) {
-        const retry = parseJson<Core>(
-          await ask(
+        const retry = await askCore(
             `\n\n（「${q}」若本身是日文詞（含複合詞、植物或動物名、專有名詞），headword 必須是「${q}」本身，不能只查「${core.headword}」，方向是「日 → 中」。只有確定日文沒有這個詞時才查最接近的詞，並在 input_correction 說明。）`,
-          ),
         );
         if (retry.kind === "word") core = retry;
       }
       // 作品名稱、網路流行用法卻沒有搜尋：要求先搜尋再重答一次，避免憑印象編造譯名或來源
       if (search && !searched && core.tags?.some((t) => t === "作品名稱" || t === "網路流行用法")) {
-        core = parseJson<Core>(
-          await ask(
+        core = await askCore(
             `\n\n（這是${core.tags.join("、")}。請先用搜尋工具查證，作品名稱要另外查中文譯名；查不到中文名稱就用直譯並把 title_source 設為 "literal"。）`,
-          ),
         );
       }
       // 讀音和漢字對不上（AI 偶爾漏掉前半，例如「勉強」只給「きょう」）：請 AI 重新確認一次
       // 人名・地名常有特殊讀法（例如「東海林」しょうじ），不做這個檢查
       if (core.kind === "word" && !isName && !isNameCore(core) && !readingFits(core.headword, core.reading)) {
-        const retry = parseJson<Core>(
-          await ask(
+        const retry = await askCore(
             `\n\n（上一次給的讀音「${core.reading}」和「${core.headword}」對不上。reading 必須是整個詞從頭到尾完整的讀音，請重新確認。）`,
-          ),
         );
         if (retry.kind === "word" && readingFits(retry.headword, retry.reading)) core = { ...retry, tags: retry.tags ?? core.tags };
       }
@@ -301,6 +306,18 @@ export function lookupCore(
   return p;
 }
 
+/** 核心 JSON 的必要欄位檢查：缺了就當格式錯誤（可重試）。 */
+function checkCore(c: Core): Core {
+  const str = (v: unknown) => typeof v === "string" && v.trim() !== "";
+  const need: Record<string, string[]> = { word: ["headword", "reading", "meaning"], sentence: ["japanese", "chinese"], grammar: ["pattern", "meaning"] };
+  const keys = need[(c as any)?.kind];
+  if (!keys) throw new FormatError(`kind 必須是 "word"、"sentence" 或 "grammar"（收到 ${JSON.stringify((c as any)?.kind ?? null)}）`);
+  const miss = keys.filter((k) => !str((c as any)[k]));
+  if (miss.length) throw new FormatError(`缺少必要欄位 ${miss.join("、")}`);
+  if (c.tags != null && !Array.isArray(c.tags)) (c as any).tags = [];
+  return c;
+}
+
 /** 有沒有活用（動詞、形容詞、可加する的名詞）：名詞等不活用的詞不生成也不顯示「形態變化」。 */
 export function conjugable(core: Core): boolean {
   return core.kind !== "word" || /動詞|形容詞|形容動詞|サ[変變]|カ[変變]|する/.test(core.pos ?? "");
@@ -321,22 +338,15 @@ export interface Section {
  * 用寬鬆解析顯示目前寫出來的部分。
  */
 export function parseDetail(text: string): { sections: Map<string, Section>; current: string | null } {
+  // 容錯（jsonfix.ts）：物件被排成好幾行、行首有「- 」、夾著圍欄或說明文字、整份包成陣列，都照樣取出
   const sections = new Map<string, Section>();
+  const { objects, partial } = parseJsonLines(text);
+  for (const obj of objects) if (typeof obj?.type === "string") sections.set(obj.type, obj);
   let current: string | null = null;
-  const lines = text.split("\n");
-  lines.forEach((line, i) => {
-    const t = line.trim().replace(/^```(json)?/, "").replace(/```$/, "");
-    if (!t.startsWith("{")) return;
-    const last = i === lines.length - 1;
-    let obj: Section | null = null;
-    try {
-      obj = JSON.parse(t);
-    } catch {
-      obj = last ? parsePartialJson<Section>(t) : null;
-      if (obj?.type) current = obj.type;
-    }
-    if (obj?.type) sections.set(obj.type, obj);
-  });
+  if (partial?.type) {
+    current = partial.type;
+    sections.set(partial.type, partial);
+  }
   return { sections, current };
 }
 
@@ -368,6 +378,42 @@ export async function streamDetail(
   partial = "",
   signal?: AbortSignal,
 ): Promise<string> {
+  // 串流正常結束、卻漏了段落或有段落格式壞掉（解析不了）時，自動只補那幾段一次；
+  // 還是不完整就存成 partial 並丟 FormatError，畫面顯示紅色中斷框與「從中斷處重試」（使用者 2026-12-20 要求）
+  const missing = (t: string) => sectionsOf(entry.kind, entry.core).filter((s) => !completedSections(t, entry.kind, entry.core).includes(s));
+  let text = await streamDetailOnce(entry, onText, partial, signal);
+  let miss = missing(text);
+  if (miss.length && !signal?.aborted) {
+    text = await streamDetailOnce(
+      entry,
+      onText,
+      text,
+      signal,
+      `\n\n上一次的輸出缺少這些段落，或這些段落的 JSON 格式錯誤、無法解析：${miss.join("、")}。請重新輸出它們：每行一個完整、合法的 JSON 物件，物件內不要換行，不要加任何其他文字。`,
+    );
+    miss = missing(text);
+  }
+  if (miss.length) {
+    if (text.trim()) await api.saveDetail(entry.id, text + "\n<!--partial-->");
+    throw new FormatError(`有 ${miss.length} 段沒有照規定的格式輸出（已自動補寫一次仍不完整）`);
+  }
+  // 中文欄位被寫成日文時，只把那些欄位翻成中文（langfix.ts）
+  const fixed = await fixJapaneseFields(text, signal);
+  if (fixed !== text) {
+    text = fixed;
+    onText(text);
+  }
+  await api.saveDetail(entry.id, text);
+  return text;
+}
+
+async function streamDetailOnce(
+  entry: Entry<Core>,
+  onText: (full: string) => void,
+  partial: string,
+  signal: AbortSignal | undefined,
+  extra = "",
+): Promise<string> {
   const kind = entry.kind;
   const { sections } = parseDetail(partial);
   const done = completedSections(partial, kind, entry.core);
@@ -384,9 +430,10 @@ export async function streamDetail(
   const facts = c.special_note
     ? `\n上方說明框已經顯示了這段背景（詳細內容要與此一致，不要另外編造出處、譯名或開發商，也不要把這段內容再寫一次）：${toTrad(c.special_note)}`
     : "";
-  const ask = done.length
+  const ask0 = done.length
     ? `${subject}${facts}\n\n前面的段落已完成，這次只輸出這些 type：${remaining.join("、")}（依此順序，每行一個）。`
     : subject + facts + (kind === "word" && !conjugable(c) ? `\n\n這個詞不會活用，不要輸出 forms 這一行，只輸出這些 type：${remaining.join("、")}（依此順序，每行一個）。` : "");
+  const ask = ask0 + extra;
 
   let text = keep ? keep + "\n" : "";
   onText(text);
@@ -407,13 +454,6 @@ export async function streamDetail(
     if (text.trim()) await api.saveDetail(entry.id, text + "\n<!--partial-->");
     throw e;
   }
-  // 中文欄位被寫成日文時，只把那些欄位翻成中文（langfix.ts）
-  const fixed = await fixJapaneseFields(text, signal);
-  if (fixed !== text) {
-    text = fixed;
-    onText(text);
-  }
-  await api.saveDetail(entry.id, text);
   return text;
 }
 
