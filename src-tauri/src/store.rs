@@ -106,8 +106,74 @@ pub struct DataSizes {
     pub lyrics: DataSize,
     pub chats: DataSize,
     pub audio: DataSize,
+    pub settings: DataSize,
     /// 資料所在磁碟的可用空間（位元組）；讀不到時 None
     pub free: Option<u64>,
+}
+
+/// 匯出資料快照的選項。
+#[derive(Debug, Deserialize, Default)]
+pub struct ExportSnapshotOptions {
+    #[serde(default)]
+    pub favorites: bool,
+    #[serde(default)]
+    pub history: bool,
+    #[serde(default)]
+    pub grammar: bool,
+    #[serde(default)]
+    pub lyrics: bool,
+    #[serde(default)]
+    pub chats: bool,
+    #[serde(default)]
+    pub settings: bool,
+    /// 是否包含詞條（生字本、查詢紀錄）的 AI 詳細內容；歌詞一律保留
+    #[serde(default)]
+    pub include_details: bool,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct ExportEntry {
+    pub id: i64,
+    pub key: String,
+    pub kind: String,
+    pub title: String,
+    pub summary: String,
+    pub core: serde_json::Value,
+    pub detail: Option<String>,
+    pub favorite: bool,
+    pub in_history: bool,
+    pub created_at: i64,
+    pub last_viewed: i64,
+    pub aliases: Vec<String>,
+    /// 重音辭典（Kanjium）覆寫值，僅供外部格式匯出使用；備份 JSON 輸出前會移除
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dict_accent: Option<i32>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct ExportGrammar {
+    pub id: i64,
+    pub key: String,
+    pub pattern: String,
+    pub explain: String,
+    pub terms: serde_json::Value,
+    pub example_ja: String,
+    pub example_reading: String,
+    pub example_zh: String,
+    pub example_tokens: serde_json::Value,
+    pub jlpt: String,
+    pub entry_id: Option<i64>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Serialize, Default)]
+pub struct ExportSnapshot {
+    pub favorites: Vec<ExportEntry>,
+    pub history: Vec<ExportEntry>,
+    pub grammar: Vec<ExportGrammar>,
+    pub lyrics: Vec<ExportEntry>,
+    pub chats: Vec<Chat>,
+    pub settings: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize, Default)]
@@ -395,6 +461,7 @@ impl Store {
                 + LENGTH(CAST(example_ja AS BLOB)) + LENGTH(CAST(example_reading AS BLOB)) + LENGTH(CAST(example_zh AS BLOB)) + LENGTH(CAST(example_tokens AS BLOB))), COUNT(*) FROM grammar")?,
             chats: q("SELECT SUM(LENGTH(CAST(title AS BLOB)) + IFNULL(LENGTH(CAST(context AS BLOB)), 0) + LENGTH(CAST(messages AS BLOB))), COUNT(*) FROM chats")?,
             audio: DataSize::default(),
+            settings: q("SELECT SUM(LENGTH(CAST(value AS BLOB))), COUNT(*) FROM kv WHERE key = 'settings'")?,
             free: None,
         })
     }
@@ -607,6 +674,105 @@ impl Store {
         )?;
         Ok(())
     }
+
+    fn load_export_entries(
+        &self,
+        cond: &str,
+        include_detail: bool,
+        aliases: &std::collections::HashMap<i64, Vec<String>>,
+    ) -> rusqlite::Result<Vec<ExportEntry>> {
+        let sql = format!(
+            "SELECT id, key, kind, title, summary, core, detail, favorite, in_history, created_at, last_viewed
+             FROM entries WHERE {cond} ORDER BY last_viewed DESC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            let id: i64 = r.get(0)?;
+            let core: String = r.get(5)?;
+            let detail: Option<String> = if include_detail { r.get(6)? } else { None };
+            Ok(ExportEntry {
+                id,
+                key: r.get(1)?,
+                kind: r.get(2)?,
+                title: r.get(3)?,
+                summary: r.get(4)?,
+                core: serde_json::from_str(&core).unwrap_or(serde_json::Value::Null),
+                detail,
+                favorite: r.get::<_, i64>(7)? != 0,
+                in_history: r.get::<_, i64>(8)? != 0,
+                created_at: r.get(9)?,
+                last_viewed: r.get(10)?,
+                aliases: aliases.get(&id).cloned().unwrap_or_default(),
+                dict_accent: None,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// 依選項匯出資料快照。詞條條件與 sizes()／clear() 一致；歌詞一律保留詳細內容（逐句翻譯與整理）。
+    pub fn export_snapshot(&self, opts: &ExportSnapshotOptions) -> rusqlite::Result<ExportSnapshot> {
+        let mut snap = ExportSnapshot::default();
+        if opts.favorites || opts.history || opts.lyrics {
+            let mut aliases: std::collections::HashMap<i64, Vec<String>> = std::collections::HashMap::new();
+            let mut stmt = self.conn.prepare("SELECT entry_id, alias FROM aliases ORDER BY alias ASC")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (entry_id, alias) = row?;
+                aliases.entry(entry_id).or_default().push(alias);
+            }
+            if opts.favorites {
+                snap.favorites = self.load_export_entries(
+                    "favorite = 1 AND kind != 'lyrics'",
+                    opts.include_details,
+                    &aliases,
+                )?;
+            }
+            if opts.history {
+                snap.history = self.load_export_entries(
+                    "favorite = 0 AND kind != 'lyrics'",
+                    opts.include_details,
+                    &aliases,
+                )?;
+            }
+            if opts.lyrics {
+                snap.lyrics = self.load_export_entries("kind = 'lyrics'", true, &aliases)?;
+            }
+        }
+        if opts.grammar {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, key, pattern, explain, terms, example_ja, example_reading, example_zh, example_tokens, jlpt, entry_id, created_at
+                 FROM grammar ORDER BY created_at DESC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                let terms: String = r.get(4)?;
+                let tokens: String = r.get(8)?;
+                Ok(ExportGrammar {
+                    id: r.get(0)?,
+                    key: r.get(1)?,
+                    pattern: r.get(2)?,
+                    explain: r.get(3)?,
+                    terms: serde_json::from_str(&terms).unwrap_or_else(|_| empty_array()),
+                    example_ja: r.get(5)?,
+                    example_reading: r.get(6)?,
+                    example_zh: r.get(7)?,
+                    example_tokens: serde_json::from_str(&tokens).unwrap_or_else(|_| empty_array()),
+                    jlpt: r.get(9)?,
+                    entry_id: r.get(10)?,
+                    created_at: r.get(11)?,
+                })
+            })?;
+            snap.grammar = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        }
+        if opts.chats {
+            snap.chats = self.chat_all()?;
+        }
+        if opts.settings {
+            snap.settings = self
+                .kv_get("settings")?
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+        }
+        Ok(snap)
+    }
 }
 
 #[cfg(test)]
@@ -790,5 +956,110 @@ mod tests {
         s.chat_delete(o).unwrap();
         assert_eq!(s.chat_list().unwrap().len(), 1);
         assert_eq!(s.clear(&ClearOptions { chats: true, ..Default::default() }).unwrap().chats, 1);
+    }
+
+    #[test]
+    fn export_snapshot_and_settings_size() {
+        let dir = std::env::temp_dir().join(format!("zako-export-store-{}-{}", std::process::id(), now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("t.db");
+        let _ = std::fs::remove_file(&db);
+        let mut s = Store::open(&db).unwrap();
+
+        let fav = s
+            .save_core("入れる|いれる", "word", "入れる", "放入", &serde_json::json!({"kind":"word","headword":"入れる","reading":"いれる","pos":"一段動詞","meaning":"放入"}), &["いれる".into(), "放進去".into()])
+            .unwrap();
+        s.save_detail(fav.id, "{\"type\":\"explanation\",\"text\":\"說明\"}").unwrap();
+        s.toggle_favorite(fav.id).unwrap();
+        // 移除出紀錄但保留在生字本：in_history = false 仍需匯出
+        assert!(!s.remove_from_history(fav.id).unwrap());
+
+        let hist = s
+            .save_core("本|ほん", "word", "本", "書", &serde_json::json!({"kind":"word","headword":"本","reading":"ほん","pos":"名詞","meaning":"書"}), &["ほん".into()])
+            .unwrap();
+        s.save_detail(hist.id, "{\"type\":\"explanation\",\"text\":\"歷史說明\"}").unwrap();
+
+        let lyr = s
+            .save_core("歌|99", "lyrics", "星の歌", "歌手", &serde_json::json!({"kind":"lyrics","title":"星の歌","artist":"歌手","lines":["星を見る"]}), &["歌|星之歌".into()])
+            .unwrap();
+        s.save_detail(lyr.id, "{\"type\":\"line\",\"i\":0,\"zh\":\"看著星星\"}").unwrap();
+
+        let g = Grammar {
+            id: 0,
+            pattern: "〜てもいい".into(),
+            explain: "可以".into(),
+            terms: serde_json::json!([{"ja":"良い","reading":"よい"}]),
+            example_ja: "見てもいい".into(),
+            example_reading: "みてもいい".into(),
+            example_zh: "可以看".into(),
+            example_tokens: serde_json::json!([]),
+            jlpt: "N5".into(),
+            entry_id: Some(hist.id),
+            created_at: 0,
+        };
+        s.grammar_toggle(&g).unwrap();
+
+        let chat = Chat {
+            id: 0,
+            title: "關於入れる".into(),
+            context: Some("ctx".into()),
+            entry_id: Some(fav.id),
+            messages: serde_json::json!([{"role":"user","content":"差別？"}]),
+            pinned: false,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let cid = s.chat_save(&chat).unwrap();
+        s.chat_pin(cid, true).unwrap();
+
+        let settings_json = r#"{"theme":"dark","autoUpdate":true}"#;
+        s.kv_set("settings", settings_json).unwrap();
+        let z = s.sizes().unwrap();
+        assert_eq!(z.settings.count, 1);
+        assert_eq!(z.settings.bytes, settings_json.len() as u64);
+
+        let snap = s
+            .export_snapshot(&ExportSnapshotOptions {
+                favorites: true,
+                history: true,
+                grammar: true,
+                lyrics: true,
+                chats: true,
+                settings: true,
+                include_details: false,
+            })
+            .unwrap();
+        assert_eq!(snap.favorites.len(), 1);
+        assert!(!snap.favorites[0].in_history);
+        assert_eq!(snap.favorites[0].aliases, vec!["いれる", "放進去"]);
+        assert!(snap.favorites[0].detail.is_none());
+
+        assert_eq!(snap.history.len(), 1);
+        assert!(snap.history[0].detail.is_none());
+
+        assert_eq!(snap.lyrics.len(), 1);
+        assert!(!snap.lyrics[0].favorite);
+        assert!(snap.lyrics[0].detail.as_deref().unwrap().contains("看著星星"), "lyrics detail must always be kept");
+
+        assert_eq!(snap.grammar.len(), 1);
+        assert_eq!(snap.grammar[0].key, "〜てもいい");
+        assert_eq!(snap.grammar[0].jlpt, "N5");
+
+        assert_eq!(snap.chats.len(), 1);
+        assert!(snap.chats[0].pinned);
+
+        assert_eq!(snap.settings.unwrap()["theme"], "dark");
+
+        let with_det = s
+            .export_snapshot(&ExportSnapshotOptions {
+                favorites: true,
+                include_details: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(with_det.favorites[0].detail.is_some());
+        assert!(with_det.history.is_empty());
+        assert!(with_det.lyrics.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

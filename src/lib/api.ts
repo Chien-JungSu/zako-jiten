@@ -122,9 +122,68 @@ export interface DataSize {
   count: number;
 }
 export type DataSizes = Record<keyof ClearOptions, DataSize> & {
+  settings: DataSize;
   /** 資料所在磁碟的可用空間（位元組） */
   free?: number | null;
 };
+
+export interface ExportSnapshotOptions {
+  favorites?: boolean;
+  history?: boolean;
+  grammar?: boolean;
+  lyrics?: boolean;
+  chats?: boolean;
+  settings?: boolean;
+  include_details?: boolean;
+}
+
+export interface ExportEntry<C = any> {
+  id: number;
+  key: string;
+  kind: "word" | "sentence" | "grammar" | "lyrics";
+  title: string;
+  summary: string;
+  core: C;
+  detail: string | null;
+  favorite: boolean;
+  in_history: boolean;
+  created_at: number;
+  last_viewed: number;
+  aliases: string[];
+  dict_accent?: number | null;
+}
+
+export interface ExportGrammar extends Grammar {
+  key: string;
+}
+
+export interface ExportSnapshot {
+  favorites: ExportEntry[];
+  history: ExportEntry[];
+  grammar: ExportGrammar[];
+  lyrics: ExportEntry[];
+  chats: Chat[];
+  settings: Record<string, any> | null;
+}
+
+export interface ExportFile {
+  path: string;
+  content: string;
+}
+
+export interface ExportSaveRequest {
+  files: ExportFile[];
+  single_name: string;
+  single_ext: "json" | "csv" | "md" | "txt";
+  zip_name: string;
+}
+
+export interface ExportSaved {
+  path: string;
+  filename: string;
+  bytes: number;
+  file_count: number;
+}
 
 export interface Cleared {
   details: number;
@@ -461,6 +520,8 @@ export const api = {
   deleteSearchKey: () => invoke<void>("search_key_delete"),
   clear: (options: ClearOptions) => invoke<Cleared>("data_clear", { options }),
   dataSizes: () => invoke<DataSizes>("data_sizes"),
+  exportSnapshot: (options: ExportSnapshotOptions) => invoke<ExportSnapshot>("data_export_snapshot", { options }),
+  exportSave: (request: ExportSaveRequest) => invoke<ExportSaved>("data_export_save", { request }),
 
   chatList: () => invoke<Chat[]>("chat_list"),
   chatGet: (id: number) => invoke<Chat | null>("chat_get", { id }),
