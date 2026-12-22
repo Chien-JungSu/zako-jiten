@@ -13,7 +13,7 @@ import type {
   JlptLevel,
 } from "../lib/examTypes";
 import type { Core } from "../lib/lookup";
-import { GenFailure, Prose } from "./Detail";
+import { GenFailure, GenRetrying, Prose } from "./Detail";
 import { ExamAudioPlayer } from "./ExamAudioPlayer";
 import { ExamJaText, ReviewTokenText } from "./ExamText";
 import { ExamZakoPanel } from "./ExamZakoPanel";
@@ -368,6 +368,9 @@ export function ExamRunner({
           retry={() => retryExamSection({ ...exam, data }, currentSec.id as ExamSectionId)}
         />
       )}
+
+      {/* 自動重試中 */}
+      {currentSec?.status === "generating" && job?.retry && job.currentSection === currentSec.id && <GenRetrying {...job.retry} />}
 
       {/* 尚無題目（串流準備中） */}
       {!currentQ && currentSec && currentSec.status !== "error" && (

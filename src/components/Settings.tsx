@@ -656,6 +656,7 @@ function ExportData({ sizes }: { sizes: DataSizes | null }) {
         grammar: activeSelection.grammar,
         lyrics: activeSelection.lyrics,
         chats: activeSelection.chats,
+        exams: activeSelection.exams,
         settings: activeSelection.settings,
         include_details: prefs.includeDetails,
       });

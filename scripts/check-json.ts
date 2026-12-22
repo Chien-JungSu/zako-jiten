@@ -3,6 +3,7 @@ import { isFormatError, parseJsonLines, parseJsonObject, repairJson } from "../s
 import { parseDetail, completedSections } from "../src/lib/lookup";
 import { mergeUserYomi, parseLyrics } from "../src/lib/lyrics";
 import { retriable, shape } from "../src/lib/lyricsNotes";
+import { mergeExamParts, parseExamJsonl, remainingPlan } from "../src/lib/examGen";
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -91,6 +92,26 @@ throwsFormat("grammar 項目都缺欄位", () => shape("grammar", { items: [{ ex
   eq("uyomi 不算整理段落", p.sections.has("uyomi"), false);
   eq("uyomi 同一個詞以最後一筆為準、還原的拿掉、非假名的丟掉", JSON.stringify(p.uyomi.map((u) => [u.t, u.r, u.ln ?? null])), JSON.stringify([["私", "わたくし", null]]));
   eq("整首與單行分開記", mergeUserYomi([{ type: "uyomi", t: "私", r: "あたし" }, { type: "uyomi", t: "私", r: "わたし", ln: "x" }]).length, 2);
+}
+
+// ---- 模擬考出題 ----
+{
+  const q = (id: string, target: string, qtype = "context") =>
+    JSON.stringify({ type: "question", id, qtype, prompt: "選出答案", stem: `（　　）を${target}`, target, options: ["一", "二", "三", "四"], answer: 1, stem_zh: "題目", explain: "說明", terms: [] });
+  const ids = (raw: string) => parseExamJsonl(raw, "vocab", "N5").questions.map((x) => x.id);
+  eq("模擬考：一般 JSON Lines", ids([q("v1", "飲む"), q("v2", "食べる")].join("\n")), ["v1", "v2"]);
+  eq("模擬考：圍欄、跨行、多餘逗號", ids("```json\n" + JSON.stringify(JSON.parse(q("v1", "飲む")), null, 2).replace(/\n}$/, ",\n}") + "\n" + q("v2", "食べる") + "\n```"), ["v1", "v2"]);
+  eq("模擬考：包成陣列或外層物件", [ids(`[${q("v1", "飲む")},\n${q("v2", "食べる")}]`), ids(`{"questions":[${q("v1", "飲む")},${q("v2", "食べる")}]}`)], [["v1", "v2"], ["v1", "v2"]]);
+  eq("模擬考：一題引號壞掉不影響後面的題", ids([q("v1", "飲む"), q("v2", "食べる").replace("說明", '說"明'), q("v3", "見る"), q("v4", "聞く")].join("\n")).filter((x) => x !== "v2"), ["v1", "v3", "v4"]);
+  eq("模擬考：串流中還沒寫完的題目不採用", ids(q("v1", "飲む") + "\n" + q("v2", "食べる").slice(0, -30)), ["v1"]);
+
+  const plan = { id: "vocab" as const, total: 4, items: [{ qtype: "context" as const, count: 3 }, { qtype: "usage" as const, count: 1 }] };
+  const keep = parseExamJsonl([q("v1", "飲む"), q("v2", "食べる")].join("\n"), "vocab", "N5");
+  eq("模擬考：重試只補還沒出的題型與題數", remainingPlan(plan, keep.questions), { id: "vocab", total: 2, items: [{ qtype: "context", count: 1 }, { qtype: "usage", count: 1 }] });
+  const more = parseExamJsonl([q("v1", "見る"), q("v2", "飲む"), q("v3", "聞く", "usage")].join("\n"), "vocab", "N5");
+  const all = mergeExamParts(keep, more, plan);
+  eq("模擬考：補題不動已有題目的 id、去掉重複考點", all.questions.map((x) => [x.id, x.target]), [["v1", "飲む"], ["v2", "食べる"], ["v1-2", "見る"], ["v3", "聞く"]]);
+  eq("模擬考：補齊後不再補", remainingPlan(plan, all.questions).total, 0);
 }
 
 // ---- 可以自動重試的錯誤 ----

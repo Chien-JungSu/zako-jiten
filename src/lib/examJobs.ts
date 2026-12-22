@@ -6,6 +6,18 @@ import { api, ExamRecord, TRUNCATED_MSG } from "./api";
 import { buildBlueprint, formatExamLabel, SECTION_LABEL } from "./examBlueprint";
 import { streamExamSection } from "./examGen";
 import type { ExamConfig, ExamPaperData, ExamSectionId } from "./examTypes";
+import { retriable } from "./lyricsNotes";
+
+/** 自動重試次數（不含第一次），和歌詞整理相同 */
+const RETRIES = 2;
+
+/** 自動重試中：第幾次、上次為什麼失敗、什麼時候重送 */
+export interface ExamRetry {
+  attempt: number;
+  max: number;
+  reason: string;
+  retryAt?: number;
+}
 
 export interface ExamJobNotice {
   examId: number;
@@ -24,6 +36,7 @@ interface ActiveJob {
   data: ExamPaperData;
   running: boolean;
   currentSection: ExamSectionId | null;
+  retry: ExamRetry | null;
   t0: number;
   ctl: AbortController;
 }
@@ -117,23 +130,29 @@ async function runQueue(job: ActiveJob, onlySection?: ExamSectionId) {
           },
           job.ctl.signal,
           attempt * 13 + i * 7,
+          // 重試時已經出好的題目保留（考生可能已經在作答），只補還沒出的
+          { passages: sec.passages, questions: sec.questions },
         );
         sec.passages = result.passages;
         sec.questions = result.questions;
         sec.status = "done";
         sec.error = null;
         sec.tokenized = true;
+        job.retry = null;
         done = true;
         notify(job.examId);
         await persistSections(job);
       } catch (e: any) {
         if (e?.name === "AbortError" || job.ctl.signal.aborted) return;
         const msg = String(e?.message ?? e);
-        const rateLimited = /429|rate|速率|過載|busy|overload/i.test(msg);
-        if (rateLimited && attempt <= 2) {
-          await wait(attempt * 2500, job.ctl.signal).catch(() => {});
+        if (attempt <= RETRIES && retriable(e)) {
+          const ms = 2000 * 2 ** (attempt - 1);
+          job.retry = { attempt: attempt + 1, max: RETRIES + 1, reason: msg, retryAt: Date.now() + ms };
+          notify(job.examId);
+          await wait(ms, job.ctl.signal).catch(() => {});
           continue;
         }
+        job.retry = null;
         sec.status = "error";
         sec.error = msg;
         anyError = true;
@@ -187,6 +206,7 @@ export function startExamGeneration(exam: ExamRecord) {
     data,
     running: false,
     currentSection: null,
+    retry: null,
     t0: Date.now(),
     ctl: new AbortController(),
   };
@@ -194,7 +214,7 @@ export function startExamGeneration(exam: ExamRecord) {
   runQueue(job).catch(() => {});
 }
 
-/** 單獨重試失敗的某一科。 */
+/** 單獨重試失敗的某一科：已經出好的題目與作答保留，只補還沒出的。 */
 export function retryExamSection(exam: ExamRecord, sectionId: ExamSectionId) {
   let job = JOBS.get(exam.id);
   if (job?.running) return;
@@ -207,6 +227,7 @@ export function retryExamSection(exam: ExamRecord, sectionId: ExamSectionId) {
       data: exam.data?.sections ? JSON.parse(JSON.stringify(exam.data)) : { sections: [] },
       running: false,
       currentSection: null,
+      retry: null,
       t0: Date.now(),
       ctl: new AbortController(),
     };
@@ -220,8 +241,6 @@ export function retryExamSection(exam: ExamRecord, sectionId: ExamSectionId) {
   if (sec) {
     sec.status = "pending";
     sec.error = null;
-    sec.passages = [];
-    sec.questions = [];
   }
   runQueue(job, sectionId).catch(() => {});
 }
@@ -256,6 +275,7 @@ export function useExamJob(examId: number | null) {
     ? {
         running: j.running,
         currentSection: j.currentSection,
+        retry: j.retry,
         t0: j.t0,
         data: j.data,
       }

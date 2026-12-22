@@ -16,7 +16,7 @@ import type {
 } from "../lib/examTypes";
 import type { Core } from "../lib/lookup";
 import { Confetti } from "./Confetti";
-import { Prose, zh } from "./Detail";
+import { GenFailure, Prose, zh } from "./Detail";
 import { ExamPdfDialog } from "./ExamPdf";
 import { ExamShareDialog } from "./ExamShare";
 import { ReviewTokenText } from "./ExamText";
@@ -392,12 +392,14 @@ export function ExamResult({
           </div>
         )}
         {!reviewBusy && reviewErr && (
-          <div className="error-box">
-            總評產生失敗：{reviewErr}
-            <div style={{ marginTop: 8 }}>
-              <button className="btn small" onClick={runReview}>重試</button>
-            </div>
-          </div>
+          <GenFailure
+            compact
+            error={reviewErr}
+            title="ZAKO先生總評沒有產生出來"
+            note="成績和逐題檢討不受影響，可以再試一次。"
+            retryLabel="重新產生總評"
+            retry={runReview}
+          />
         )}
         {!reviewBusy && review && (
           <div className="ex-review-body">

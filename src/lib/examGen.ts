@@ -1,4 +1,4 @@
-import { api, ExamRecord, parseJson, streamAI } from "./api";
+import { api, ExamRecord, FormatError, isFormatError, parseJson, streamAI } from "./api";
 import { buildBlueprint, QTYPE_LABEL, QTYPE_PROMPT, SECTION_LABEL, SectionPlan } from "./examBlueprint";
 import type {
   DialogueTurn,
@@ -15,6 +15,7 @@ import type {
   VoiceOption,
 } from "./examTypes";
 import type { Term } from "./furigana";
+import { parseJsonLines, stripFences, tryParse } from "./jsonfix";
 import { looksJapanese } from "./langfix";
 import { LocalTok, morphTokenize } from "./lyrics";
 import {
@@ -139,7 +140,7 @@ export async function buildSectionPrompt(
     `題型配比：\n${typeLines}`,
     seedLine,
     personalParts.length ? `個人化素材：\n${personalParts.map((x) => `- ${x}`).join("\n")}` : "",
-    `請嚴格逐行輸出合法 JSON Lines（不要程式碼圍欄、不要說明文字），一共恰好輸出 ${plan.total} 題。`,
+    `請依系統指示的 JSON Lines 格式輸出，一共恰好 ${plan.total} 題。`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -325,7 +326,22 @@ export function normalizeQuestion(
   };
 }
 
-/** 串流期間寬鬆逐行解析已完成的 JSON 物件（忽略尚未寫完的最後一行）。 */
+/**
+ * 取出已寫完的 JSON 物件（忽略尚未寫完的最後一個）。平常用 parseJsonLines（容許圍欄、跨行物件、包成陣列、多餘逗號）；
+ * 某一題的引號沒跳脫時，括號配對會連後面的題目一起吃掉，所以也逐行解析，取得到比較多物件的那一種。
+ */
+function examObjects(raw: string): any[] {
+  const scanned = parseJsonLines(raw, true).objects;
+  const byLine = stripFences(raw)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((t) => t.startsWith("{") && /\},?$/.test(t))
+    .map((t) => tryParse<any>(t.replace(/,$/, "")))
+    .filter((v) => v && typeof v === "object" && !Array.isArray(v) && (v.type || v.qtype));
+  return byLine.length > scanned.length ? byLine : scanned;
+}
+
+/** 串流期間寬鬆解析已完成的文章與題目。 */
 export function parseExamJsonl(
   raw: string,
   sectionId: ExamSectionId,
@@ -336,16 +352,7 @@ export function parseExamJsonl(
   const questions: ExamQuestion[] = [];
   const qIds = new Set<string>();
 
-  const lines = raw.split(/\r?\n/);
-  for (const line of lines) {
-    const t = line.trim();
-    if (!t || !t.startsWith("{") || !t.endsWith("}")) continue;
-    let obj: any;
-    try {
-      obj = JSON.parse(t);
-    } catch {
-      continue;
-    }
+  for (const obj of examObjects(raw)) {
     if (obj?.type === "passage") {
       const p = normalizePassage(obj, sectionId);
       if (p && !pIds.has(p.id)) {
@@ -441,23 +448,129 @@ export async function tokenizeSection(section: ExamSectionData, level: JlptLevel
   return { ...section, passages, questions, tokenized: true };
 }
 
-/** 串流生成單一考科。 */
+export interface ExamPart {
+  passages: ExamPassage[];
+  questions: ExamQuestion[];
+}
+
+/** 還沒出的題數（依題型扣掉已經有的題目）。 */
+export function remainingPlan(plan: SectionPlan, questions: ExamQuestion[]): SectionPlan {
+  const items = plan.items
+    .map((it) => {
+      const count = Math.max(0, it.count - questions.filter((q) => q.qtype === it.qtype).length);
+      // note 寫的是整份的篇數與題數（「共 3 題」），只補一部分時會互相矛盾，拿掉
+      return count === it.count ? it : { qtype: it.qtype, count };
+    })
+    .filter((it) => it.count > 0);
+  // 題型對不上、但總題數已經夠時不再補
+  const missing = Math.max(0, plan.total - questions.length);
+  return { ...plan, items: missing ? items : [], total: missing ? items.reduce((n, it) => n + it.count, 0) : 0 };
+}
+
+/**
+ * 把補出的題目接在已有的題目後面。已有題目的 id 不變（作答記錄靠 id 對應，考生可能已經答過），
+ * 新題目與新文章的 id 和已有的重複時換新的。同樣的輸入一定得到同樣的 id，串流中反覆呼叫也不會跳動。
+ */
+export function mergeExamParts(keep: ExamPart, more: ExamPart, plan: SectionPlan): ExamPart {
+  if (!keep.questions.length) return more;
+  const pUsed = new Set(keep.passages.map((p) => p.id));
+  const pMap = new Map<string, string>();
+  const rename = (id: string, used: Set<string>) => {
+    let out = id;
+    for (let n = 2; used.has(out); n++) out = `${id}-${n}`;
+    used.add(out);
+    return out;
+  };
+  const passages = more.passages.map((p) => {
+    const id = rename(p.id, pUsed);
+    pMap.set(p.id, id);
+    return { ...p, id };
+  });
+  const qUsed = new Set(keep.questions.map((q) => q.id));
+  // 只比有考點詞的題目：讀解、聽解常有一樣的問句（「何をしますか」），不算重複
+  const seen = new Set(keep.questions.filter((q) => q.target).map((q) => q.qkey));
+  const questions = more.questions
+    .filter((q) => !q.target || !seen.has(q.qkey))
+    .slice(0, Math.max(0, plan.total - keep.questions.length))
+    .map((q) => ({
+      ...q,
+      id: rename(q.id, qUsed),
+      passage_id: q.passage_id ? pMap.get(q.passage_id) ?? q.passage_id : q.passage_id,
+    }));
+  return { passages: [...keep.passages, ...passages], questions: [...keep.questions, ...questions] };
+}
+
+/** 接著出題時告訴 AI 已經有哪些題目，並附上還有題目沒出的文章文法短文。 */
+function continuePrompt(keep: ExamPart, rest: SectionPlan): string {
+  const done = keep.questions.map((q) => `- ${q.qtype}：${(q.target || q.stem).slice(0, 40)}`).join("\n");
+  const open = rest.items.some((it) => it.qtype === "passage_grammar") ? keep.passages.filter((p) => p.kind === "grammar") : [];
+  return [
+    `這一科前面已經出好 ${keep.questions.length} 題，這次只補上面列出的題數，考點不要和下面重複：\n${done}`,
+    ...open.map((p) => `文章「${p.id}」已經輸出過，passage_grammar 請沿用 "passage_id":"${p.id}"、只出還沒出過的標記，不要再輸出這篇文章：\n${p.text}`),
+  ].join("\n\n");
+}
+
+/**
+ * 串流生成單一考科。keep 是先前中斷時已經出好的題目：保留不動，只補還沒出的。
+ * 正常結束但題數不足（AI 少出，或有幾題格式壞掉）時，自動只補缺的題目一次。
+ */
 export async function streamExamSection(
   level: JlptLevel,
   plan: SectionPlan,
   personalize: boolean,
-  onProgress: (partial: { passages: ExamPassage[]; questions: ExamQuestion[] }) => void,
+  onProgress: (partial: ExamPart) => void,
   signal?: AbortSignal,
   seedOffset = 0,
+  keep: ExamPart = { passages: [], questions: [] },
 ): Promise<ExamSectionData> {
-  const { prompt } = await buildSectionPrompt(level, plan, personalize, seedOffset);
+  let part = keep;
+  if (remainingPlan(plan, part.questions).total) {
+    part = await streamPart(level, plan, personalize, onProgress, signal, seedOffset, part);
+    if (!part.questions.length) throw new FormatError("沒有讀到任何完整的題目");
+  }
+  if (remainingPlan(plan, part.questions).total) {
+    let latest = part;
+    const track = (p: ExamPart) => onProgress((latest = p));
+    try {
+      part = await streamPart(level, plan, personalize, track, signal, seedOffset + 101, part);
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      // 補題失敗：已經出好的題目（含補到一半的）照常可以考
+      part = latest;
+    }
+  }
+  const base: ExamSectionData = {
+    id: plan.id,
+    status: "done",
+    error: null,
+    passages: part.passages,
+    questions: part.questions,
+    targetCount: plan.total,
+  };
+  return tokenizeSection(base, level);
+}
+
+/** 送出一次出題請求，回傳「已有的＋這次出的」。 */
+async function streamPart(
+  level: JlptLevel,
+  plan: SectionPlan,
+  personalize: boolean,
+  onProgress: (partial: ExamPart) => void,
+  signal: AbortSignal | undefined,
+  seedOffset: number,
+  keep: ExamPart,
+): Promise<ExamPart> {
+  const rest = remainingPlan(plan, keep.questions);
+  const { prompt } = await buildSectionPrompt(level, rest, personalize, seedOffset);
+  const content = keep.questions.length ? `${prompt}\n\n${continuePrompt(keep, rest)}` : prompt;
+  const merged = (raw: string) => mergeExamParts(keep, parseExamJsonl(raw, plan.id, level), plan);
   let buf = "";
   let lastCount = -1;
   let lastPCount = -1;
 
   const full = await streamAI({
     system: sectionSystemPrompt(plan.id),
-    messages: [{ role: "user", content: prompt }],
+    messages: [{ role: "user", content }],
     maxTokens: tokenLimit("exam"),
     label: `exam_${plan.id}`,
     prefer: examPrefer(),
@@ -465,7 +578,7 @@ export async function streamExamSection(
     onDelta: (d) => {
       buf += d;
       if (d.includes("\n") || d.includes("}")) {
-        const parsed = parseExamJsonl(buf, plan.id, level);
+        const parsed = merged(buf);
         if (parsed.questions.length !== lastCount || parsed.passages.length !== lastPCount) {
           lastCount = parsed.questions.length;
           lastPCount = parsed.passages.length;
@@ -475,22 +588,10 @@ export async function streamExamSection(
     },
   });
 
-  const finalParsed = parseExamJsonl(full, plan.id, level);
-  if (!finalParsed.questions.length) {
-    throw new Error("AI 沒有產出任何合法題目，請重試。");
-  }
-  const base: ExamSectionData = {
-    id: plan.id,
-    status: "done",
-    error: null,
-    passages: finalParsed.passages,
-    questions: finalParsed.questions,
-    targetCount: plan.total,
-  };
-  return tokenizeSection(base, level);
+  return merged(full);
 }
 
-/** 交卷後由 AI 生成 ZAKO先生總評與補強建議（單一 JSON）。 */
+/** 交卷後由 AI 生成 ZAKO先生總評與補強建議（單一 JSON）。格式不對時自動重問一次。 */
 export async function generateExamReview(exam: ExamRecord, score: ExamScore): Promise<ExamReview> {
   const wrongs = (exam.data?.sections ?? [])
     .flatMap((s: ExamSectionData) => s.questions)
@@ -517,16 +618,23 @@ export async function generateExamReview(exam: ExamRecord, score: ExamScore): Pr
     sampleMistakes: wrongs,
   };
 
-  const out = await streamAI({
-    system: EXAM_REVIEW_SYSTEM,
-    messages: [{ role: "user", content: JSON.stringify(payload) }],
-    maxTokens: Math.min(tokenLimit("exam"), 4000),
-    label: "exam_review",
-    json: true,
-    prefer: examPrefer(),
+  const ask = async () => {
+    const out = await streamAI({
+      system: EXAM_REVIEW_SYSTEM,
+      messages: [{ role: "user", content: JSON.stringify(payload) }],
+      maxTokens: Math.min(tokenLimit("exam"), 4000),
+      label: "exam_review",
+      json: true,
+      prefer: examPrefer(),
+    });
+    const o = parseJson<any>(out);
+    if (typeof o.summary !== "string" || !o.summary.trim()) throw new FormatError("少了 summary（整體講評）");
+    return o;
+  };
+  const obj = await ask().catch((e) => {
+    if (!isFormatError(e)) throw e;
+    return ask();
   });
-
-  const obj = parseJson<any>(out);
   const terms = Array.isArray(obj.terms)
     ? obj.terms
         .map((t: any) => ({ ja: stripRuby(t?.ja ?? ""), reading: stripRuby(t?.reading ?? "") }))

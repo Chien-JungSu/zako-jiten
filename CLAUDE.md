@@ -142,7 +142,7 @@
 
 - 導覽：側欄第 8 個分頁「模擬考」，排在「問ZAKO先生」之後，附橘色 `Beta` 小膠囊（窄視窗 `<=640px` 底部導覽隱藏 Beta 膠囊、緊湊等寬，不水平溢出）。
 - 等級與考科：支援 N5～N1 全等級與「文字・語彙」「文法」「讀解」「聽解」四大考科。四種模式：`full` 完整模擬考（38 題：語彙 12、文法 10、讀解 8、聽解 8；N5/N4 45 分、N3 50 分、N2/N1 55 分）、`section` 單科練習（8～12 題，12～15 分）、`quick` 快速測驗（12 題，15 分）、`mistakes` 錯題重練（直接讀本機 SQLite `exam_mistakes` 5～20 題立即開考）。
-- 出題來源與背景預產：後端 `jlpt.rs`（`jlpt_sample`、`jlpt_levels`）從內建 `data/jlpt.tsv`（8,039 詞）隨機抽種子詞彙給 AI；可勾選融入個人生字本／文法／錯題（約 30%）。各科獨立以 JSON Lines 逐題串流（`examGen.ts`、`examJobs.ts`），第一科開始即可進考場作答，其餘科目背景自動排隊預產並即時存進 SQLite；切頁不中斷，失敗科目保留已產題目並顯示 `GenFailure` 可單獨重試；背景完成／失敗／截斷時送出 `exam-job` 事件彈 `NoticeModal`。
+- 出題來源與背景預產：後端 `jlpt.rs`（`jlpt_sample`、`jlpt_levels`）從內建 `data/jlpt.tsv`（8,039 詞）隨機抽種子詞彙給 AI；可勾選融入個人生字本／文法／錯題（約 30%）。各科獨立以 JSON Lines 逐題串流（`examGen.ts`、`examJobs.ts`），第一科開始即可進考場作答，其餘科目背景自動排隊預產並即時存進 SQLite；切頁不中斷，失敗科目保留已產題目並顯示 `GenFailure` 可單獨重試；重試規則和歌詞整理相同（`retriable`、最多自動重試 2 次、等 2／4 秒，期間顯示 `GenRetrying`），自動或手動重試都只補還沒出的題目（`remainingPlan`、`mergeExamParts`），已有題目的 id 與作答不變；正常結束但題數不足時自動補一次；題目用 `parseJsonLines` 容錯解析，一題都讀不到丟 `FormatError`，總評缺 summary 自動重問一次（回歸在 `check:json`）；背景完成／失敗／截斷時送出 `exam-job` 事件彈 `NoticeModal`。
 - 聽解配音與播放（`tts.rs` 的 `tts_speakers`、`examAudio.ts`、`ExamAudioPlayer.tsx`）：VOICEVOX 啟動時查詢 `/speakers` 自動指派「旁白／男性／女性／男性 2／女性 2」聲線，未開時退回 Web Speech API（微調 pitch）。所有送 VOICEVOX 的文字必經 `resolveLineKana`＋`speechKana` 驗證無漢字，絕不把漢字丟給引擎。考中隱藏原文稿；實戰限播 1 次，練習不限重播且支援 `0.8x / 1.0x / 1.2x` 語速。
 - 實戰與練習／振假名防雷（`ExamText.tsx`）：實戰倒數歸零自動交卷、交卷才看解析、N3～N1 不標振假名、N5/N4 僅對超出等級的非考點漢字標輔助讀音；練習不限時可暫停、可開「逐題即時對答案」、可開關非考點振假名。硬性防雷：`kanji_reading` 題型的 `【...】` 考點詞在任何模式皆絕不顯示 `<rt>`。
 - 計分與 ZAKO先生總評（`examScoring.ts`、`EXAM_REVIEW_SYSTEM`）：`full` 模式套用官方 JLPT 180 分制與各科門檻（N1/N2/N3 三大項各 60、門檻 19、總分 100/90/95；N4/N5 120＋60、門檻 38/19、總分 90/80），明標「模擬換算分（非官方 IRT 計分）」；合格播放 `Confetti`。交卷後由 AI 生成結構化 JSON「ZAKO先生總評與補強建議」（套用 8.1 角色語氣，低分認真鼓勵），存入資料庫不重算。
@@ -245,11 +245,11 @@
 ## 11.0.6 匯出資料（設定頁）
 - 放在「資料」卡片最上方，與下方「清除快取／清除資料」共用 `data_sizes`（新增 `settings` 欄位）但各自獨立勾選；清除資料後會自動重算匯出區的筆數與大小。
 - 支援四種格式（`src/lib/export.ts`，純函式、可用 `npm run check:export` 驗證）：
-  - **完整備份（JSON）**：單檔 `ZAKO辞典-備份-YYYY-MM-DD.json`，含 `schemaVersion: 1`、`app`、`appVersion`、`exportedAt`、`includes` 與所選類別完整欄位（含 `aliases`、`in_history`、`favorite`、`settings` 等，供日後匯入還原）；移除暫態的 `dict_accent`；歌詞一律保留逐句翻譯與整理；`settings` 不含系統認證管理員裡的 API key。
+  - **完整備份（JSON）**：單檔 `ZAKO辞典-備份-YYYY-MM-DD.json`，含 `schemaVersion: 1`、`app`、`appVersion`、`exportedAt`、`includes` 與所選類別完整欄位（含 `aliases`、`in_history`、`favorite`、`settings` 等，供日後匯入還原；App 目前還沒有匯入功能）；模擬考寫成 `exams`（全部考卷：題目、作答、成績、總評，含進行中）、`examMistakes`（錯題本，含已掌握）、`examSeq`（全域流水號計數器，還原後才不會重用已刪除考卷的編號）；移除暫態的 `dict_accent`；歌詞一律保留逐句翻譯與整理；`settings` 不含系統認證管理員裡的 API key。
   - **CSV**：UTF-8 BOM＋CRLF，Windows Excel 開啟不亂碼；生字本與查詢紀錄採統一表頭（含 Kanjium 重音覆寫，勾選詳細內容時加附「例句」「學習小提醒」）；文法收藏獨立表頭。
   - **Markdown**：清單型各一檔（`生字本.md`、`查詢紀錄.md`、`文法收藏.md`，勾選詳細內容時完整展開形態變化表、漢字拆解、例句、近反義詞、延伸詞彙、常見搭配等），長篇型每篇獨立成檔（`歌詞/<歌名 - 演唱者>.md`、`對話/<標題>.md`；歌詞標註收藏狀態、展開重複副歌並保留與版本相符的四段整理；對話只輸出中文主文，移除 `@@讀音@@`、`〖〗`、`｛｜｝`，不含 `ja` 與 `context`）。
   - **Anki（TSV `.txt`）**：`#separator:tab`、`#html:true`、`#tags column:3`，正面不劇透讀音，背面含 `<ruby>` 振假名、重音、詞性、意思（及勾選詳細內容時的例句與小提醒），標籤含 `zako-jiten`、來源類別、`JLPT::...` 與條目標籤。
-- 支援 6 項類別勾選（生字本、查詢紀錄、文法收藏、歌詞、對話紀錄、App 設定）；切換格式時保留原本勾選狀態，不支援的類別顯示停用與原因；下方提供「包含詞條的 AI 詳細內容」開關（預設開啟）。格式、勾選與開關記憶於 `localStorage` 的 `exportPrefs`（首次開啟預設 JSON 並全選有資料的類別）。
+- 支援 7 項類別勾選（生字本、查詢紀錄、文法收藏、歌詞、對話紀錄、模擬考紀錄與錯題本（使用者 2026-12-22 要求，僅完整備份）、App 設定）；切換格式時保留原本勾選狀態，不支援的類別顯示停用與原因；下方提供「包含詞條的 AI 詳細內容」開關（預設開啟）。格式、勾選與開關記憶於 `localStorage` 的 `exportPrefs`（首次開啟預設 JSON 並全選有資料的類別；存著的選擇沒有後來新增的類別時，該類別預設勾選，備份才不會悄悄漏掉）。
 - 存檔（`src-tauri/src/export.rs`、`data_export_snapshot`、`data_export_save`）：沿用 `download_dir` 直接存進「下載」（同名加 `(2)`、`(3)`…）；單一檔案直存、多檔自動打包成 `.zip`（內含路徑清理、大小寫不敏感去重、避開 Windows 保留名稱與路徑穿越）；完成後顯示檔名、大小與「打開資料夾」。
 
 ## 11.1 清除資料（設定頁）

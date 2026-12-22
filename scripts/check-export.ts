@@ -5,6 +5,7 @@ import {
   cleanChatMarkdown,
   defaultExportPrefs,
   detailsApplicable,
+  loadSavedExportPrefs,
   type ExportCategory,
 } from "../src/lib/export";
 import type { DataSizes, ExportSnapshot } from "../src/lib/api";
@@ -32,6 +33,7 @@ const fullSel: Record<ExportCategory, boolean> = {
   grammar: true,
   lyrics: true,
   chats: true,
+  exams: true,
   settings: true,
 };
 
@@ -247,6 +249,13 @@ const snapshot: ExportSnapshot = {
       ],
     },
   ],
+  exams: [
+    { id: 7, seq: 3, level: "N4", mode: "quick", practice: false, instant_check: false, status: "completed", title: "週末練習", config: { level: "N4" }, data: { sections: [{ id: "vocab", questions: [{ id: "v1" }] }] }, answers: { v1: { choice: 2 } }, elapsed_sec: 300, score: { rate: 50 }, review: { summary: "再加油" }, created_at: 1, updated_at: 2, completed_at: 2 },
+  ],
+  exam_mistakes: [
+    { id: 1, qkey: "N4|context|水", exam_id: 7, exam_seq: 3, qno: 1, level: "N4", section: "vocab", qtype: "context", question: { id: "v1" }, user_choice: 2, correct_choice: 0, mastered: true, wrong_count: 2, created_at: 1, updated_at: 2, exam_exists: true, exam_title: "週末練習" },
+  ],
+  exam_seq: 5,
   settings: { theme: "dark", autoUpdate: true },
 };
 
@@ -266,6 +275,7 @@ const sizes: DataSizes = {
   grammar: { bytes: 15, count: 1 },
   lyrics: { bytes: 0, count: 0 },
   chats: { bytes: 30, count: 1 },
+  exams: { bytes: 40, count: 2 },
   settings: { bytes: 12, count: 1 },
 };
 const defs = defaultExportPrefs(sizes);
@@ -282,6 +292,20 @@ check("json schemaVersion", parsed.schemaVersion === 1 && parsed.app === "zako-j
 check("json includes", parsed.includes.details === true && parsed.includes.settings === true);
 check("json strips dict_accent", !("dict_accent" in parsed.favorites[0]) && !("dict_accent" in parsed.history[0]));
 check("json preserves in_history=false & aliases", parsed.favorites[0].in_history === false && parsed.favorites[0].aliases.length === 2);
+check("exams json only", categorySupported("json", "exams") && !(["csv", "markdown", "anki"] as const).some((f) => categorySupported(f, "exams")));
+check("json keeps exams, answers, review", parsed.includes.exams === true && parsed.exams[0].seq === 3 && parsed.exams[0].answers.v1.choice === 2 && parsed.exams[0].data.sections[0].questions.length === 1 && parsed.exams[0].review.summary === "再加油");
+check("json keeps mistakes (mastered too) & seq counter", parsed.examMistakes[0].mastered === true && parsed.examMistakes[0].exam_seq === 3 && parsed.examMistakes[0].qno === 1 && parsed.examSeq === 5);
+check("json without exams omits them", (() => {
+  const o = JSON.parse(buildExportPackage(snapshot, { format: "json", selection: { ...fullSel, exams: false }, includeDetails: true }, { appVersion: "0.1.4", now }).files[0].content);
+  return o.includes.exams === false && !("exams" in o) && !("examMistakes" in o) && !("examSeq" in o);
+})());
+check("old saved prefs default the new category on", (() => {
+  const { exams: _drop, ...old } = { ...fullSel, chats: false };
+  (globalThis as any).localStorage = { getItem: () => JSON.stringify({ format: "json", selection: old, includeDetails: true }) };
+  const p = loadSavedExportPrefs();
+  delete (globalThis as any).localStorage;
+  return p?.selection.exams === true && p.selection.chats === false;
+})());
 check("json keeps settings", parsed.settings?.theme === "dark");
 check("json keeps lyrics detail even when includeDetails=false", (() => {
   const p = buildExportPackage(snapshot, { format: "json", selection: fullSel, includeDetails: false }, { appVersion: "0.1.4", now });
@@ -344,12 +368,12 @@ check("md chat pinned & zh-only cleaned", chatMd.includes("釘選：是") && cha
 check("cleanChatMarkdown strips truncated marker", cleanChatMarkdown("你好@@讀") === "你好");
 
 // 6. Single song md naming & empty errors
-const singleSong = buildExportPackage(snapshot, { format: "markdown", selection: { favorites: false, history: false, grammar: false, lyrics: true, chats: false, settings: false }, includeDetails: false }, { appVersion: "0.1.4", now });
+const singleSong = buildExportPackage(snapshot, { format: "markdown", selection: { favorites: false, history: false, grammar: false, lyrics: true, chats: false, exams: false, settings: false }, includeDetails: false }, { appVersion: "0.1.4", now });
 check("single song md name", singleSong.files.length === 1 && singleSong.single_ext === "md" && singleSong.single_name === "ZAKO辞典-歌詞-星の歌 - supercell-2026-12-22", singleSong.single_name);
 
 let threwEmpty = false;
 try {
-  buildExportPackage({ favorites: [], history: [], grammar: [], lyrics: [], chats: [], settings: null }, { format: "json", selection: fullSel, includeDetails: true }, { appVersion: "0.1.4", now });
+  buildExportPackage({ favorites: [], history: [], grammar: [], lyrics: [], chats: [], exams: [], exam_mistakes: [], exam_seq: 0, settings: null }, { format: "json", selection: fullSel, includeDetails: true }, { appVersion: "0.1.4", now });
 } catch {
   threwEmpty = true;
 }

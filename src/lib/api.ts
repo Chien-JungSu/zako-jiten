@@ -206,6 +206,7 @@ export interface ExportSnapshotOptions {
   grammar?: boolean;
   lyrics?: boolean;
   chats?: boolean;
+  exams?: boolean;
   settings?: boolean;
   include_details?: boolean;
 }
@@ -236,6 +237,9 @@ export interface ExportSnapshot {
   grammar: ExportGrammar[];
   lyrics: ExportEntry[];
   chats: Chat[];
+  exams: ExamRecord[];
+  exam_mistakes: ExamMistake[];
+  exam_seq: number;
   settings: Record<string, any> | null;
 }
 

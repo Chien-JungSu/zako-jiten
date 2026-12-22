@@ -266,6 +266,8 @@ pub struct ExportSnapshotOptions {
     #[serde(default)]
     pub chats: bool,
     #[serde(default)]
+    pub exams: bool,
+    #[serde(default)]
     pub settings: bool,
     /// 是否包含詞條（生字本、查詢紀錄）的 AI 詳細內容；歌詞一律保留
     #[serde(default)]
@@ -314,6 +316,10 @@ pub struct ExportSnapshot {
     pub grammar: Vec<ExportGrammar>,
     pub lyrics: Vec<ExportEntry>,
     pub chats: Vec<Chat>,
+    pub exams: Vec<Exam>,
+    pub exam_mistakes: Vec<ExamMistake>,
+    /// 模擬考全域流水號計數器（刪除考卷不回收，所以不能只看現有考卷的最大值）
+    pub exam_seq: i64,
     pub settings: Option<serde_json::Value>,
 }
 
@@ -1282,6 +1288,16 @@ impl Store {
         if opts.chats {
             snap.chats = self.chat_all()?;
         }
+        if opts.exams {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, seq, level, mode, practice, instant_check, status, title, config, data, answers, elapsed_sec, score, review, created_at, updated_at, completed_at
+                 FROM exams ORDER BY seq ASC, id ASC",
+            )?;
+            snap.exams = stmt.query_map([], Self::exam_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            snap.exam_mistakes = self.exam_mistake_list(None, None, true)?;
+            let max = snap.exams.iter().map(|e| e.seq).max().unwrap_or(0);
+            snap.exam_seq = self.kv_get("exam_seq")?.and_then(|v| v.trim().parse().ok()).unwrap_or(0).max(max);
+        }
         if opts.settings {
             snap.settings = self
                 .kv_get("settings")?
@@ -1560,6 +1576,22 @@ mod tests {
         assert!(ms[0].exam_exists);
         assert_eq!(ms[0].exam_title.as_deref(), Some("N5 完整模擬考"));
 
+        // 完整備份：全部考卷（含作答、進行中）、已掌握的錯題與流水號計數器都要在
+        let mid2 = s.exam_mistake_list(None, None, true).unwrap()[0].id;
+        s.exam_mistake_set_mastered(mid2, true).unwrap();
+        let mut tmp = ex.clone();
+        tmp.id = 0;
+        let last = s.exam_save(&tmp).unwrap();
+        s.exam_delete(last).unwrap();
+        let snap = s.export_snapshot(&ExportSnapshotOptions { exams: true, ..Default::default() }).unwrap();
+        assert_eq!(snap.exams.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(snap.exams[0].answers["v1"], 1);
+        assert_eq!(snap.exams[0].score.as_ref().unwrap()["total"], 120);
+        assert_eq!(snap.exams[1].status, "in_progress");
+        assert_eq!((snap.exam_mistakes.len(), snap.exam_mistakes[0].mastered, snap.exam_seq), (1, true, 3));
+        let none = s.export_snapshot(&ExportSnapshotOptions::default()).unwrap();
+        assert!(none.exams.is_empty() && none.exam_mistakes.is_empty());
+
         let sz = s.sizes().unwrap();
         assert_eq!(sz.exams.count, 3);
         assert!(sz.exams.bytes > 0);
@@ -1827,6 +1859,7 @@ mod tests {
                 grammar: true,
                 lyrics: true,
                 chats: true,
+                exams: true,
                 settings: true,
                 include_details: false,
             })

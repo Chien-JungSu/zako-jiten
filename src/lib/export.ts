@@ -8,7 +8,7 @@ import type { Core, GrammarCore, Section, SentenceCore, WordCore } from "./looku
 import type { LyricsAlign, LyricsCore, LyricsLine } from "./lyrics";
 
 export type ExportFormat = "json" | "csv" | "markdown" | "anki";
-export type ExportCategory = "favorites" | "history" | "grammar" | "lyrics" | "chats" | "settings";
+export type ExportCategory = "favorites" | "history" | "grammar" | "lyrics" | "chats" | "exams" | "settings";
 
 export interface ExportPrefs {
   format: ExportFormat;
@@ -59,6 +59,13 @@ export const EXPORT_CATEGORIES: {
     unsupportedReason: "僅支援 JSON／Markdown",
   },
   {
+    key: "exams",
+    label: "模擬考紀錄與錯題本",
+    unit: "筆",
+    formats: ["json"],
+    unsupportedReason: "僅支援完整備份",
+  },
+  {
     key: "settings",
     label: "App 設定（不含 API key）",
     unit: "份",
@@ -78,7 +85,7 @@ export function detailsApplicable(selection: Partial<Record<ExportCategory, bool
 const VALID_FORMATS = new Set<ExportFormat>(["json", "csv", "markdown", "anki"]);
 
 export function emptySelection(): Record<ExportCategory, boolean> {
-  return { favorites: false, history: false, grammar: false, lyrics: false, chats: false, settings: false };
+  return { favorites: false, history: false, grammar: false, lyrics: false, chats: false, exams: false, settings: false };
 }
 
 export function defaultExportPrefs(sizes?: DataSizes | null): ExportPrefs {
@@ -100,7 +107,8 @@ export function loadSavedExportPrefs(): ExportPrefs | null {
     const format: ExportFormat = VALID_FORMATS.has(parsed.format) ? parsed.format : "json";
     const selection = emptySelection();
     if (parsed.selection && typeof parsed.selection === "object") {
-      for (const c of EXPORT_CATEGORIES) selection[c.key] = Boolean(parsed.selection[c.key]);
+      // 舊版存的選擇沒有後來新增的類別：預設勾選，備份才不會悄悄漏掉
+      for (const c of EXPORT_CATEGORIES) selection[c.key] = c.key in parsed.selection ? Boolean(parsed.selection[c.key]) : true;
     }
     const includeDetails = typeof parsed.includeDetails === "boolean" ? parsed.includeDetails : true;
     return { format, selection, includeDetails };
@@ -418,6 +426,7 @@ function buildJsonPackage(
       grammar: selection.grammar,
       lyrics: selection.lyrics,
       chats: selection.chats,
+      exams: selection.exams,
       settings: selection.settings,
       details: detailsIncluded,
     },
@@ -442,6 +451,13 @@ function buildJsonPackage(
   if (selection.chats) {
     payload.chats = snapshot.chats;
     itemCount += snapshot.chats.length;
+  }
+  if (selection.exams) {
+    payload.exams = snapshot.exams;
+    payload.examMistakes = snapshot.exam_mistakes;
+    // 全域流水號計數器：還原後新考卷才不會重用已刪除考卷的編號
+    payload.examSeq = snapshot.exam_seq;
+    itemCount += snapshot.exams.length + snapshot.exam_mistakes.length;
   }
   if (selection.settings && snapshot.settings != null) {
     payload.settings = snapshot.settings;
