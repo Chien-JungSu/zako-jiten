@@ -76,6 +76,8 @@ tag 一旦公開就不刪、不移動。發現問題就發下一個修訂版（0
 | 公開 repo 的版本 tag（Linux） | `zako-jiten-<版本>-linux-arm64.zip` | `zako-jiten-<版本>-linux-arm64.{deb,rpm,AppImage}` |
 | 公開 repo 的一般 commit（Linux） | `zako-jiten-snapshot-linux-arm64.zip` | 不發佈 |
 
+測試版要給人下載時，跑完整的一次建置，不要用「Re-run failed jobs」只重跑其中一個平台：重跑後的執行頁只看得到重跑那個平台的檔案，其他平台的安裝檔看起來像不見了（2026-12-22 發生過）。
+
 x64 相同，把 `arm64` 換成 `x64`。CI 依 repo 是否為私人（`github.event.repository.private`）自動選擇，不需要另外設定。
 
 ### 開發版與正式版可以同時安裝
