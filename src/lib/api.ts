@@ -548,6 +548,17 @@ export function onHistoryChanged(cb: () => void): () => void {
   return () => window.removeEventListener("history-changed", cb);
 }
 
+/** 收藏（生字本、文法、歌詞）在任何一頁變動：其他頁開著的愛心與清單跟著更新。 */
+function notifyFavoritesChanged<T>(v: T): T {
+  window.dispatchEvent(new Event("favorites-changed"));
+  return v;
+}
+
+export function onFavoritesChanged(cb: () => void): () => void {
+  window.addEventListener("favorites-changed", cb);
+  return () => window.removeEventListener("favorites-changed", cb);
+}
+
 export function onDataChanged(cb: () => void): () => void {
   window.addEventListener("data-changed", cb);
   return () => window.removeEventListener("data-changed", cb);
@@ -585,16 +596,20 @@ export const api = {
     invoke<number | null>("accent_lookup", { word, reading, pos: pos ?? null }).catch(() => null),
   saveDetail: (id: number, detail: string) => invoke<void>("entry_save_detail", { id, detail }),
   touch: (id: number) => invoke<void>("entry_touch", { id }),
-  toggleFavorite: (id: number) => invoke<boolean>("entry_toggle_favorite", { id }),
+  /** 切換收藏；to 指定目標狀態（畫面上的愛心過時或連點也不會變成相反結果） */
+  toggleFavorite: (id: number, to?: boolean) => invoke<boolean>("entry_toggle_favorite", { id, to: to ?? null }).then(notifyFavoritesChanged),
   remove: (id: number) => invoke<void>("entry_delete", { id }),
   /** 從紀錄刪除：收藏過的（生字本、文法）只移出紀錄並保留資料；回傳是否真的刪除 */
   removeFromHistory: (id: number) => invoke<boolean>("entry_history_remove", { id }),
+  /** 清單不帶詳細內容（detail 一律 null），要用時再 get；limit 小於 0＝全部 */
   list: (favorites: boolean, limit = 200, lyrics = false) => invoke<Entry[]>("entry_list", { favorites, lyrics, limit }),
 
-  grammarToggle: (item: Omit<Grammar, "id" | "created_at">) => invoke<boolean>("grammar_toggle", { item }),
+  /** 切換文法收藏；to 指定目標狀態，已收藏時再收藏不會蓋掉原本的說明與出處句子 */
+  grammarToggle: (item: Omit<Grammar, "id" | "created_at">, to?: boolean) =>
+    invoke<boolean>("grammar_toggle", { item, to: to ?? null }).then(notifyFavoritesChanged),
   grammarSaved: (patterns: string[]) => invoke<boolean[]>("grammar_saved", { patterns }),
   grammarList: () => invoke<Grammar[]>("grammar_list"),
-  grammarDelete: (id: number) => invoke<void>("grammar_delete", { id }),
+  grammarDelete: (id: number) => invoke<void>("grammar_delete", { id }).then(notifyFavoritesChanged),
 
   searchKeyStatus: () => invoke<boolean>("search_key_status"),
   setSearchKey: (key: string) => invoke<void>("search_key_set", { key }),

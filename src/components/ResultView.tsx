@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, Entry, Grammar } from "../lib/api";
+import { api, Entry, Grammar, onFavoritesChanged } from "../lib/api";
 import { isLinux, systemTtsName, useOs } from "../lib/platform";
 import {
   Core,
@@ -152,12 +152,14 @@ function Tags({ core }: { core: Core }) {
 function FavBtn({ entry, onChanged }: { entry: Entry<Core>; onChanged: () => void }) {
   const [fav, setFav] = useState(entry.favorite);
   useEffect(() => setFav(entry.favorite), [entry]);
+  // 詞條開著時，在生字本或紀錄頁改了收藏也要跟著變
+  useEffect(() => onFavoritesChanged(() => void api.get(entry.id).then((e) => e && setFav(e.favorite)).catch(() => {})), [entry.id]);
   return (
     <button
       className={`round-btn big${fav ? " fav" : ""}`}
       title={fav ? "取消收藏" : "收藏到生字本"}
       onClick={async () => {
-        setFav(await api.toggleFavorite(entry.id));
+        setFav(await api.toggleFavorite(entry.id, !fav));
         onChanged();
       }}
     >
@@ -305,7 +307,7 @@ export function SentenceCard({ entry, ...a }: { entry: Entry<Core> } & ResultAct
 }
 
 /** 收藏或取消收藏句型條目到「文法」頁（句型卡與列表的愛心共用）；saved 是已收藏的那筆，保留出處句子。 */
-export async function toggleGrammarEntry(entry: Entry<Core>, saved?: Grammar | null) {
+export async function toggleGrammarEntry(entry: Entry<Core>, saved?: Grammar | null, to?: boolean) {
   const c = entry.core as GrammarCore;
   const ex = parseDetail(entry.detail ?? "").sections.get("examples")?.items?.[0];
   return api.grammarToggle({
@@ -318,7 +320,7 @@ export async function toggleGrammarEntry(entry: Entry<Core>, saved?: Grammar | n
     example_tokens: saved?.example_tokens ?? (Array.isArray(ex?.tokens) ? ex.tokens : []),
     jlpt: c.jlpt ?? "",
     entry_id: saved?.entry_id ?? null,
-  });
+  }, to);
 }
 
 /** 句型卡：版面和單字卡一樣（標籤、句型本體、讀音與接續、核心意思、詳細內容）。 */
@@ -327,17 +329,24 @@ export function GrammarCard({ entry, ...a }: { entry: Entry<Core> } & ResultActi
   const kana = c.reading.replace(/\s+/g, "");
   // 這個句型是否收藏在「文法」頁；收藏時的出處句子也一起顯示
   const [saved, setSaved] = useState<Grammar | null | undefined>(undefined);
+  // 出處句子可能已經從紀錄清除：例句照樣顯示，只是不能「打開句子」
+  const [hasSource, setHasSource] = useState(false);
   const load = () =>
     api.grammarList()
-      .then((l) => setSaved(l.find((g) => patternKey(g.pattern) === patternKey(c.pattern)) ?? null))
+      .then(async (l) => {
+        const g = l.find((g) => patternKey(g.pattern) === patternKey(c.pattern)) ?? null;
+        setHasSource(!!g?.entry_id && !!(await api.get(g.entry_id).catch(() => null)));
+        setSaved(g);
+      })
       .catch(() => setSaved(null));
   useEffect(() => {
     load();
     preload(speechKana(patternReading(c.pattern, c.reading)));
+    return onFavoritesChanged(load);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entry.id]);
   const toggle = async () => {
-    await toggleGrammarEntry(entry, saved);
+    await toggleGrammarEntry(entry, saved, !saved);
     await load();
     a.onChanged();
   };
@@ -390,12 +399,14 @@ export function GrammarCard({ entry, ...a }: { entry: Entry<Core> } & ResultActi
               <SpeakBtn kana={fromSentence.example_reading} tokens={fromSentence.example_tokens} title="朗讀" />
             )}
             <span className="spacer" />
-            <button
-              className="btn small"
-              onClick={() => api.get(fromSentence.entry_id!).then((e) => e && a.onOpen(e as Entry<Core>))}
-            >
-              打開句子
-            </button>
+            {hasSource && (
+              <button
+                className="btn small"
+                onClick={() => api.get(fromSentence.entry_id!).then((e) => e && a.onOpen(e as Entry<Core>))}
+              >
+                打開句子
+              </button>
+            )}
           </div>
           {fromSentence.example_tokens?.length ? (
             <TokenLine tokens={fromSentence.example_tokens} onOpen={a.onOpen} className="jp gc-ja" />

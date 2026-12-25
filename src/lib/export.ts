@@ -1,7 +1,7 @@
 // Pure data export formatters (no React, DOM, or Tauri runtime imports so Node tests run directly).
-import { fallbackRuby, furigana, romaji, toHiragana } from "./furigana";
+import { fallbackRuby, furigana, romaji, toHiragana, wordRomaji } from "./furigana";
 import { accentName, morae, type RubyPart } from "./kana";
-import { parsePartialJson } from "./partialJson";
+import { parseJsonLines } from "./jsonfix";
 import { dropRepeated, toTrad } from "./zh";
 import type { Chat, DataSizes, ExportEntry, ExportFile, ExportGrammar, ExportSaveRequest, ExportSnapshot } from "./api";
 import type { Core, GrammarCore, Section, SentenceCore, WordCore } from "./lookup";
@@ -121,10 +121,13 @@ export function loadExportPrefs(sizes?: DataSizes | null): ExportPrefs {
   return loadSavedExportPrefs() ?? defaultExportPrefs(sizes);
 }
 
-export function saveExportPrefs(prefs: ExportPrefs): void {
+export function saveExportPrefs(prefs: ExportPrefs, sizes?: DataSizes | null): void {
   if (typeof localStorage === "undefined") return;
   try {
-    localStorage.setItem(EXPORT_PREFS_KEY, JSON.stringify(prefs));
+    // 目前沒有資料而沒勾的類別不記成「不要」：之後有資料時預設勾選，備份才不會悄悄漏掉
+    const empty = (k: ExportCategory) => !!sizes && !(sizes[k]?.count || sizes[k]?.bytes);
+    const selection = Object.fromEntries(Object.entries(prefs.selection).filter(([k, v]) => v || !empty(k as ExportCategory)));
+    localStorage.setItem(EXPORT_PREFS_KEY, JSON.stringify({ ...prefs, selection }));
   } catch {
     /* ignore storage quota / privacy errors */
   }
@@ -153,8 +156,34 @@ export function cleanText(s: unknown): string {
     .trim();
 }
 
-export function zhText(s: unknown): string {
-  return toTrad(cleanText(s));
+/** 中文欄位轉繁體；protect 是說明裡會出現的日文詞，原樣保留（「学校」不能變成「學校」），和畫面一致。 */
+export function zhText(s: unknown, protect?: string[]): string {
+  return toTrad(cleanText(s), protect);
+}
+
+/** 詞條裡已知的日文詞（同畫面的 knownTerms），給 zhText 保護用。 */
+function knownJa(core: Core, sections: Map<string, Section>): string[] {
+  const out = new Set<string>();
+  const add = (v: unknown) => {
+    const t = cleanText(v).replace(/[〜～]/g, "");
+    if (t) out.add(t);
+  };
+  const terms = (v: unknown) => arr(v).forEach((t) => t?.reading && add(t?.ja));
+  terms((core as WordCore).note_terms);
+  if (core.kind === "word") add(core.headword);
+  else if (core.kind === "grammar") add(core.pattern);
+  else arr((core as SentenceCore).tokens).forEach((t) => t?.reading && add(t?.text));
+  sections.forEach((s) => {
+    terms(s.terms);
+    arr(s.items).forEach((it) => {
+      terms(it?.terms);
+      if (!it?.reading) return;
+      if (s.type === "synonyms" || s.type === "antonyms" || s.type === "related") add(it.word);
+      if (s.type === "similar") add(it.pattern);
+      if (s.type === "forms" || s.type === "collocations" || s.type === "breakdown") add(it.ja);
+    });
+  });
+  return [...out];
 }
 
 export function jlptOf(v: unknown): string {
@@ -204,22 +233,10 @@ export function wordOf(it: any): { word: string; latin: boolean } {
 }
 
 export function parseDetailSections(detail: string | null | undefined): Map<string, Section> {
+  // 和畫面用同一個容錯解析（jsonfix.ts）：排成好幾行、夾著圍欄的段落，畫面看得到的匯出也要有
   const sections = new Map<string, Section>();
-  const text = (detail ?? "").replace("<!--partial-->", "").trim();
-  if (!text.startsWith("{")) return sections;
-  const lines = text.split("\n");
-  lines.forEach((line, i) => {
-    const t = line.trim().replace(/^```(json)?/, "").replace(/```$/, "");
-    if (!t.startsWith("{")) return;
-    const last = i === lines.length - 1;
-    let obj: Section | null = null;
-    try {
-      obj = JSON.parse(t);
-    } catch {
-      obj = last ? parsePartialJson<Section>(t) : null;
-    }
-    if (obj?.type) sections.set(obj.type, obj);
-  });
+  const { objects, partial } = parseJsonLines((detail ?? "").replace("<!--partial-->", ""));
+  for (const obj of partial ? [...objects, partial] : objects) if (typeof obj?.type === "string") sections.set(obj.type, obj);
   return sections;
 }
 
@@ -357,17 +374,10 @@ function parseLyricsDetail(c: LyricsCore, detail: string | null | undefined): {
   const rawLines = new Map<number, LyricsLine>();
   const aligns = new Map<number, LyricsAlign>();
   const noteCandidates: any[] = [];
-  const text = (detail ?? "").replace("<!--partial-->", "").replace("<!--dupchecked-->", "");
-  for (const row of text.split("\n")) {
-    const t = row.trim().replace(/^```(json)?/, "").replace(/```$/, "");
-    if (!t.startsWith("{")) continue;
-    let obj: any = null;
-    try {
-      obj = JSON.parse(t);
-    } catch {
-      continue;
-    }
+  for (const obj of parseJsonLines(detail ?? "", true).objects) {
     if (!obj?.type) continue;
+    // 行號偶爾被寫成字串（"i":"3"）
+    if (typeof obj.i === "string" && /^\d+$/.test(obj.i.trim())) obj.i = Number(obj.i);
     if (obj.type === "line" && Number.isInteger(obj.i)) {
       rawLines.set(obj.i, {
         type: "line",
@@ -489,25 +499,26 @@ function buildCsv(headers: string[], rows: unknown[][]): string {
 
 function entryExamplesText(entry: ExportEntry, sections: Map<string, Section>): string {
   const c = entry.core as Core;
+  const ja = knownJa(c, sections);
   if (c.kind === "sentence") {
     return arr(sections.get("grammar")?.items)
       .filter((g) => g?.pattern)
-      .map((g) => `${cleanText(g.pattern)}：${zhText(g.explain)}`)
+      .map((g) => `${cleanText(g.pattern)}：${zhText(g.explain, ja)}`)
       .join("\n");
   }
   return arr(sections.get("examples")?.items)
     .filter((ex) => ex?.ja && usesHeadword(c, ex))
     .map((ex) => {
-      const ja = cleanText(ex.ja);
+      const text = cleanText(ex.ja);
       const z = zhText(ex.zh);
-      return z ? `${ja}（${z}）` : ja;
+      return z ? `${text}（${z}）` : text;
     })
     .join("\n");
 }
 
 function entryTipText(entry: ExportEntry, sections: Map<string, Section>): string {
   const key = entry.kind === "sentence" ? "nuance" : "tip";
-  return zhText(sections.get(key)?.text);
+  return zhText(sections.get(key)?.text, knownJa(entry.core as Core, sections));
 }
 
 function buildEntriesCsv(entries: ExportEntry[], includeDetails: boolean): string {
@@ -558,7 +569,7 @@ function buildEntriesCsv(entries: ExportEntry[], includeDetails: boolean): strin
       const w = c as WordCore;
       term = cleanText(w.headword || entry.title);
       reading = cleanText(w.reading);
-      rm = reading ? romaji(reading) : "";
+      rm = reading ? wordRomaji(reading) : "";
       accent = formatAccent(entry);
       pos = cleanText(w.pos);
       jlpt = jlptOf(w.jlpt);
@@ -586,12 +597,15 @@ function buildEntriesCsv(entries: ExportEntry[], includeDetails: boolean): strin
   return buildCsv(headers, rows);
 }
 
+/** 文法收藏說明裡的日文詞。 */
+const grammarJa = (g: ExportGrammar): string[] => arr(g.terms).map((t) => cleanText(t?.ja)).filter(Boolean);
+
 function buildGrammarCsv(items: ExportGrammar[]): string {
   const headers = ["句型", "JLPT", "說明", "例句（日文）", "例句讀音", "例句（中文）", "收藏時間"];
   const rows = items.map((g) => [
     cleanText(g.pattern),
     jlptOf(g.jlpt),
-    zhText(g.explain),
+    zhText(g.explain, grammarJa(g)),
     cleanText(g.example_ja),
     cleanText(g.example_reading),
     zhText(g.example_zh),
@@ -661,6 +675,7 @@ function buildAnkiFile(rows: [string, string, string][]): string {
 function entryToAnkiRow(entry: ExportEntry, sourceTag: string, includeDetails: boolean): [string, string, string] {
   const c = entry.core as Core;
   const sections = includeDetails ? parseDetailSections(entry.detail) : new Map<string, Section>();
+  const ja = knownJa(c, sections);
   const extraTags = arr(c.tags).map(cleanText).filter(Boolean);
 
   if (c.kind === "sentence") {
@@ -675,10 +690,10 @@ function entryToAnkiRow(entry: ExportEntry, sourceTag: string, includeDetails: b
       const grammarItems = arr(sections.get("grammar")?.items).filter((g) => g?.pattern).slice(0, 3);
       if (grammarItems.length) {
         parts.push(
-          `<div><br><b>文法重點</b><br>${grammarItems.map((g) => `・${escHtml(cleanText(g.pattern))}：${escHtml(zhText(g.explain))}`).join("<br>")}</div>`,
+          `<div><br><b>文法重點</b><br>${grammarItems.map((g) => `・${escHtml(cleanText(g.pattern))}：${escHtml(zhText(g.explain, ja))}`).join("<br>")}</div>`,
         );
       }
-      const nuance = zhText(sections.get("nuance")?.text);
+      const nuance = zhText(sections.get("nuance")?.text, ja);
       if (nuance) parts.push(`<div><br><b>語感提醒</b><br>${escHtml(nuance)}</div>`);
     }
     const tags = sanitizeAnkiTags(["zako-jiten", sourceTag, "句子", ...extraTags]);
@@ -703,7 +718,7 @@ function entryToAnkiRow(entry: ExportEntry, sourceTag: string, includeDetails: b
             .join("<br><br>")}</div>`,
         );
       }
-      const tip = zhText(sections.get("tip")?.text);
+      const tip = zhText(sections.get("tip")?.text, ja);
       if (tip) parts.push(`<div><br><b>學習小提醒</b><br>${escHtml(tip)}</div>`);
     }
     const tags = sanitizeAnkiTags(["zako-jiten", sourceTag, "文法", jlpt ? `JLPT::${jlpt}` : "", ...extraTags]);
@@ -729,7 +744,7 @@ function entryToAnkiRow(entry: ExportEntry, sourceTag: string, includeDetails: b
           .join("<br><br>")}</div>`,
       );
     }
-    const tip = zhText(sections.get("tip")?.text);
+    const tip = zhText(sections.get("tip")?.text, ja);
     if (tip) parts.push(`<div><br><b>學習小提醒</b><br>${escHtml(tip)}</div>`);
   }
   const tags = sanitizeAnkiTags(["zako-jiten", sourceTag, "單字", jlpt ? `JLPT::${jlpt}` : "", ...extraTags]);
@@ -739,7 +754,7 @@ function entryToAnkiRow(entry: ExportEntry, sourceTag: string, includeDetails: b
 function grammarFavToAnkiRow(g: ExportGrammar): [string, string, string] {
   const jlpt = jlptOf(g.jlpt);
   const front = `<div>${escHtml(cleanText(g.pattern))}</div>`;
-  const parts: string[] = [`<div><b>${escHtml(zhText(g.explain))}</b></div>`];
+  const parts: string[] = [`<div><b>${escHtml(zhText(g.explain, grammarJa(g)))}</b></div>`];
   if (g.example_ja) {
     parts.push(`<div><br><b>例句</b><br>${rubyHtml(jaRubyParts(g.example_ja, g.example_reading))}</div>`);
     if (g.example_reading) parts.push(`<div>${escHtml(cleanText(g.example_reading))}</div>`);
@@ -802,6 +817,7 @@ function renderEntryMarkdown(entry: ExportEntry, includeDetails: boolean): strin
   const c = entry.core as Core;
   const out: string[] = [];
   const sections = includeDetails ? parseDetailSections(entry.detail) : new Map<string, Section>();
+  const ja = knownJa(c, sections);
   const metaParts: string[] = [`類型：${kindLabel(entry.kind)}`];
 
   if (c.kind === "sentence") {
@@ -819,9 +835,9 @@ function renderEntryMarkdown(entry: ExportEntry, includeDetails: boolean): strin
     const rm = cleanText(s.romaji) || (s.reading ? romaji(s.reading) : "");
     if (rm) out.push(`- 羅馬拼音：${rm}`);
     if (s.correction?.corrected) {
-      out.push(`- 建議改正：${cleanText(s.correction.corrected)}${s.correction.note ? `（${zhText(s.correction.note)}）` : ""}`);
+      out.push(`- 建議改正：${cleanText(s.correction.corrected)}${s.correction.note ? `（${zhText(s.correction.note, ja)}）` : ""}`);
     }
-    if (s.special_note) out.push("", `> ${zhText(s.special_note)}`);
+    if (s.special_note) out.push("", `> ${zhText(s.special_note, ja)}`);
 
     if (includeDetails) {
       const breakdown = arr(sections.get("breakdown")?.items);
@@ -831,7 +847,7 @@ function renderEntryMarkdown(entry: ExportEntry, includeDetails: boolean): strin
         out.push("| --- | --- | --- | --- |");
         for (const b of breakdown) {
           out.push(
-            `| ${escMdCell(cleanText(b.ja))} | ${escMdCell(cleanText(b.reading))} | ${escMdCell(zhText(b.zh))} | ${escMdCell(zhText(b.note))} |`,
+            `| ${escMdCell(cleanText(b.ja))} | ${escMdCell(cleanText(b.reading))} | ${escMdCell(zhText(b.zh))} | ${escMdCell(zhText(b.note, ja))} |`,
           );
         }
       }
@@ -840,10 +856,10 @@ function renderEntryMarkdown(entry: ExportEntry, includeDetails: boolean): strin
         out.push("", "### 文法重點", "");
         for (const g of grammar) {
           const jl = jlptOf(g.jlpt);
-          out.push(`- **${cleanText(g.pattern)}**${jl ? `（${jl}）` : ""}：${zhText(g.explain)}`);
+          out.push(`- **${cleanText(g.pattern)}**${jl ? `（${jl}）` : ""}：${zhText(g.explain, ja)}`);
         }
       }
-      const nuance = zhText(sections.get("nuance")?.text);
+      const nuance = zhText(sections.get("nuance")?.text, ja);
       if (nuance) out.push("", "### 語感提醒", "", nuance);
     }
     return out.join("\n");
@@ -861,10 +877,10 @@ function renderEntryMarkdown(entry: ExportEntry, includeDetails: boolean): strin
     if (g.reading) out.push(`- 讀音：${cleanText(g.reading)}`);
     if (g.connection) out.push(`- 接續：${cleanText(g.connection)}`);
     out.push(`- 意思：${zhText(g.meaning)}`);
-    if (g.special_note) out.push("", `> ${zhText(g.special_note)}`);
+    if (g.special_note) out.push("", `> ${zhText(g.special_note, ja)}`);
 
     if (includeDetails) {
-      const exp = zhText(sections.get("explanation")?.text);
+      const exp = zhText(sections.get("explanation")?.text, ja);
       if (exp) out.push("", "### 說明", "", exp);
       const formation = arr(sections.get("formation")?.items);
       if (formation.length) {
@@ -886,10 +902,10 @@ function renderEntryMarkdown(entry: ExportEntry, includeDetails: boolean): strin
       if (similar.length) {
         out.push("", "### 相近與相反的句型", "");
         for (const it of similar) {
-          out.push(`- **${cleanText(it.pattern)}**${it.reading ? `（${cleanText(it.reading)}）` : ""}${it.note ? `：${zhText(it.note)}` : ""}`);
+          out.push(`- **${cleanText(it.pattern)}**${it.reading ? `（${cleanText(it.reading)}）` : ""}${it.note ? `：${zhText(it.note, ja)}` : ""}`);
         }
       }
-      const tip = zhText(sections.get("tip")?.text);
+      const tip = zhText(sections.get("tip")?.text, ja);
       if (tip) out.push("", "### 學習小提醒", "", tip);
     }
     return out.join("\n");
@@ -908,10 +924,10 @@ function renderEntryMarkdown(entry: ExportEntry, includeDetails: boolean): strin
   if (entry.created_at) metaParts.push(`建立：${formatTimestamp(entry.created_at)}`);
   out.push("", metaParts.join("｜"), "");
   out.push(`**${zhText(w.meaning || entry.summary)}**`);
-  if (w.special_note) out.push("", `> ${zhText(w.special_note)}`);
+  if (w.special_note) out.push("", `> ${zhText(w.special_note, ja)}`);
 
   if (includeDetails) {
-    const exp = dropRepeated(zhText(sections.get("explanation")?.text), w.special_note);
+    const exp = dropRepeated(zhText(sections.get("explanation")?.text, ja), w.special_note);
     if (exp) out.push("", "### 說明", "", exp);
     const forms = arr(sections.get("forms")?.items);
     if (forms.length) {
@@ -955,7 +971,7 @@ function renderEntryMarkdown(entry: ExportEntry, includeDetails: boolean): strin
           const { word } = wordOf(it);
           if (!word) return "";
           const rd = cleanText(it.reading);
-          const note = zhText(it.note);
+          const note = zhText(it.note, ja);
           return `- **${word}**${rd ? `（${rd}）` : ""}${note ? `：${note}` : ""}`;
         })
         .filter(Boolean);
@@ -968,7 +984,7 @@ function renderEntryMarkdown(entry: ExportEntry, includeDetails: boolean): strin
         out.push(`- ${col.ja}${col.reading ? `（${col.reading}）` : ""}${col.zh ? `：${zhText(col.zh)}` : ""}`);
       }
     }
-    const tip = zhText(sections.get("tip")?.text);
+    const tip = zhText(sections.get("tip")?.text, ja);
     if (tip) out.push("", "### 學習小提醒", "", tip);
   }
   return out.join("\n");
@@ -985,7 +1001,7 @@ function renderGrammarMarkdown(items: ExportGrammar[], date: string): string {
     const jl = jlptOf(g.jlpt);
     out.push("", "---", "", `## ${cleanText(g.pattern)}${jl ? `（${jl}）` : ""}`);
     if (g.created_at) out.push("", `收藏時間：${formatTimestamp(g.created_at)}`);
-    if (g.explain) out.push("", zhText(g.explain));
+    if (g.explain) out.push("", zhText(g.explain, grammarJa(g)));
     if (g.example_ja) {
       out.push("", `- 例句：${cleanText(g.example_ja)}`);
       if (g.example_reading) out.push(`- 讀音：${cleanText(g.example_reading)}`);
@@ -1149,6 +1165,11 @@ export function buildExportPackage(
     throw new Error("請至少勾選一項支援此格式的資料類別");
   }
   const includeDetails = Boolean(options.includeDetails);
+  if (options.format !== "json") {
+    // 核心讀不出來的條目（資料損壞）只剩標題可用，不能讓一筆壞資料擋住整份匯出
+    const fix = (l: ExportEntry[]) => l.map((e) => (e.core && typeof e.core === "object" ? e : { ...e, core: {} }));
+    snapshot = { ...snapshot, favorites: fix(snapshot.favorites), history: fix(snapshot.history), lyrics: fix(snapshot.lyrics) };
+  }
   switch (options.format) {
     case "json":
       return buildJsonPackage(snapshot, effSelection, includeDetails, meta, date);

@@ -1,12 +1,14 @@
-import { romaji } from "./furigana";
+import { wordRomaji } from "./furigana";
 import { toTrad } from "./zh";
 
 /** 搜尋用正規化：繁體、小寫、片假名轉平假名、去掉空白與標點。 */
 export function normalizeSearch(s: unknown): string {
   return toTrad(String(s ?? ""))
     .toLowerCase()
+    // 羅馬拼音的長音符號（コーヒー kōhī）打字時不會打
+    .replace(/[āīūēō]/g, (c) => "aiueo"["āīūēō".indexOf(c)])
     .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60))
-    .replace(/[\s　、。，．・「」『』（）()！？!?.,~〜～]/g, "");
+    .replace(/[\s　、。，．・「」『』（）()！？!?'’.,~〜～]/g, "");
 }
 
 /**
@@ -16,7 +18,7 @@ export function normalizeSearch(s: unknown): string {
 export function haystack(fields: unknown[], readings: unknown[] = []): string {
   const parts = fields.map(normalizeSearch);
   for (const r of readings) {
-    if (typeof r === "string" && r) parts.push(normalizeSearch(romaji(r)));
+    if (typeof r === "string" && r) parts.push(normalizeSearch(wordRomaji(r)));
   }
   return parts.filter(Boolean).join("\u0001");
 }

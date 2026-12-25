@@ -27,8 +27,11 @@ export function posGroup(e: Entry): string {
   if (e.kind === "grammar") return "句型";
   if ((e.kind as string) === "lyrics") return "歌詞";
   const c: any = e.core ?? {};
-  const p = String(c.pos ?? "");
+  // 助動詞、感動詞的「動詞」不是動詞（補助動詞仍算動詞）
+  const p = String(c.pos ?? "").replace(/(?<!補)助動詞/g, "助詞").replace(/感[動嘆]詞/g, "感嘆詞");
   if ((c.tags ?? []).includes("作品名稱") || /作品/.test(p)) return "作品名稱";
+  // 可加する的名詞（「名詞・サ變動詞（する）」）是名詞
+  if (/^名詞/.test(p) && /サ[変變]|する/.test(p) && !/[自他]動詞/.test(p)) return "名詞";
   if (/動詞/.test(p) && !/形容動詞/.test(p)) {
     const t = /他動詞/.test(p), i = /自動詞/.test(p);
     return t && !i ? "他動詞" : i && !t ? "自動詞" : "動詞（自他兩用・其他）";
@@ -89,10 +92,10 @@ export function Library({ mode, onOpen }: { mode: "words" | "history" | "lyrics"
   const T = LIB_TEXT[mode];
   const [list, setList] = useState<Entry[]>([]);
   const [q, setQ] = useState("");
-  const [pos, setPos] = useState("");
-  const [level, setLevel] = useState("");
+  const [posPick, setPos] = useState("");
+  const [levelPick, setLevel] = useState("");
   const refresh = useCallback(() => {
-    api.list(favorites, 500, lyrics).then(setList);
+    api.list(favorites, -1, lyrics).then(setList);
   }, [favorites, lyrics]);
   useEffect(refresh, [refresh]);
   useEffect(() => onDataChanged(refresh), [refresh]);
@@ -102,6 +105,10 @@ export function Library({ mode, onOpen }: { mode: "words" | "history" | "lyrics"
     [list],
   );
   const posOptions = POS_ORDER.filter((p) => indexed.some((x) => x.pos === p));
+  const levels = levelOptions(indexed.map((x) => x.level));
+  // 選的詞性或等級已經沒有資料（例如取消收藏最後一筆副詞）：當作「全部」，不要停在空的清單
+  const pos = posOptions.includes(posPick) ? posPick : "";
+  const level = levels.includes(levelPick) ? levelPick : "";
   const shown = indexed
     .filter((x) => matches(x.hay, q) && (!pos || x.pos === pos) && (!level || (x.level || "-") === level))
     .map((x) => x.e);
@@ -113,7 +120,7 @@ export function Library({ mode, onOpen }: { mode: "words" | "history" | "lyrics"
         <div className="filter-bar">
           <FilterBox value={q} onChange={setQ} placeholder={T.placeholder} />
           {!lyrics && <Select label="詞性" value={pos} options={posOptions} onChange={setPos} />}
-          {!lyrics && <Select label="JLPT" value={level} options={levelOptions(indexed.map((x) => x.level))} onChange={setLevel} />}
+          {!lyrics && <Select label="JLPT" value={level} options={levels} onChange={setLevel} />}
           {filtering && (
             <span className="muted small filter-count">{shown.length} / {list.length}</span>
           )}
@@ -137,7 +144,7 @@ export function Library({ mode, onOpen }: { mode: "words" | "history" | "lyrics"
 export function GrammarPage({ onOpenGrammar }: { onOpenGrammar: (g: Grammar) => void }) {
   const [list, setList] = useState<Grammar[]>([]);
   const [q, setQ] = useState("");
-  const [level, setLevel] = useState("");
+  const [levelPick, setLevel] = useState("");
   const refresh = useCallback(() => {
     api.grammarList().then(setList);
   }, []);
@@ -147,6 +154,8 @@ export function GrammarPage({ onOpenGrammar }: { onOpenGrammar: (g: Grammar) => 
     () => list.map((g) => [g, haystack([g.pattern, g.explain, g.example_ja, g.example_zh], [g.example_reading])] as const),
     [list],
   );
+  const levels = levelOptions(list.map((g) => levelOf(g.jlpt)));
+  const level = levels.includes(levelPick) ? levelPick : "";
   const shown = indexed
     .filter(([g, h]) => matches(h, q) && (!level || (levelOf(g.jlpt) || "-") === level))
     .map(([g]) => g);
@@ -160,7 +169,7 @@ export function GrammarPage({ onOpenGrammar }: { onOpenGrammar: (g: Grammar) => 
         <>
           <div className="filter-bar">
             <FilterBox value={q} onChange={setQ} placeholder="輸入句型、說明或例句，不用打完整" />
-            <Select label="JLPT" value={level} options={levelOptions(list.map((g) => levelOf(g.jlpt)))} onChange={setLevel} />
+            <Select label="JLPT" value={level} options={levels} onChange={setLevel} />
             {filtering && <span className="muted small filter-count">{shown.length} / {list.length}</span>}
           </div>
           {filtering && !shown.length && <p className="muted">找不到符合條件的文法。</p>}

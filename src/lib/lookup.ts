@@ -154,10 +154,10 @@ export function lookupCore(
       // 指定了卡片種類：別名剛好撞到另一種條目時不用它
       if (found && ((forceGrammar && found.kind !== "grammar") || (forceWord && found.kind === "grammar"))) found = null;
       // 舊條目的讀音和漢字對不上（例如「勉強」存成「きょう」）：刪掉重查，收藏狀態保留
-      let refav = false;
+      // （等新的核心查到、要存檔時才刪舊的：先刪的話，AI 呼叫失敗就會連同收藏一起遺失）
+      let stale: Entry | null = null;
       if (found && found.core?.kind === "word" && !isNameCore(found.core) && !readingFits(found.core.headword, found.core.reading)) {
-        refav = found.favorite;
-        await api.remove(found.id);
+        stale = found;
         found = null;
       }
       if (found) {
@@ -255,9 +255,14 @@ export function lookupCore(
         // 沒有實際搜尋過，就不能宣稱是官方或通行譯名
         if (core.tags?.includes("作品名稱") && !searched && core.title_source !== "literal") core.title_source = null;
       }
-      const save = async (e: Promise<Entry>) => {
-        const saved = (await e) as Entry<Core>;
-        if (refav && !saved.favorite) saved.favorite = await api.toggleFavorite(saved.id);
+      const save = async (a: Parameters<typeof api.saveCore>[0]) => {
+        if (stale) {
+          // 重讀一次收藏狀態：等 AI 的這段時間可能在生字本改過
+          stale.favorite = (await api.get(stale.id))?.favorite ?? false;
+          await api.remove(stale.id);
+        }
+        const saved = (await api.saveCore(a)) as Entry<Core>;
+        if (stale?.favorite && !saved.favorite) saved.favorite = await api.toggleFavorite(saved.id, true);
         return saved;
       };
       if (core.kind === "word") {
@@ -266,14 +271,14 @@ export function lookupCore(
         delete core.input_correction;
         // 人名・地名另外存一份（key 與別名加「名|」），不和一般單字條目互相蓋掉
         const nm = isName ? "名|" : "";
-        const saved = await save(api.saveCore({
+        const saved = await save({
           key: `${nm}${core.headword}|${core.reading}`,
           kind: "word",
           title: core.headword,
           summary: `${core.reading}　${toTrad(core.meaning)}`,
           core,
           aliases: (fix ? [core.headword, core.reading] : [q, core.headword, core.reading]).map((a) => nm + a),
-        }));
+        });
         return fix && saved.core.kind === "word" ? { ...saved, core: { ...saved.core, input_correction: fix } } : saved;
       }
       if (core.kind === "grammar") {
@@ -281,24 +286,24 @@ export function lookupCore(
         delete core.input_correction;
         core.pattern = patternKey(core.pattern || q);
         const bare = core.pattern.replace(/〜/g, "");
-        const saved = await save(api.saveCore({
+        const saved = await save({
           key: `文法|${core.pattern}`,
           kind: "grammar",
           title: core.pattern,
           summary: toTrad(core.meaning),
           core,
           aliases: [...(fix ? [] : [q]), `文法|${core.pattern}`, core.pattern, ...(bare.length > 1 ? [bare] : [])],
-        }));
+        });
         return fix && saved.core.kind === "grammar" ? { ...saved, core: { ...saved.core, input_correction: fix } } : saved;
       }
-      return save(api.saveCore({
+      return save({
         key: core.japanese,
         kind: "sentence",
         title: core.direction.startsWith("中") ? core.chinese : core.japanese,
         summary: core.direction.startsWith("中") ? core.japanese : toTrad(core.chinese),
         core,
         aliases: [q, core.japanese],
-      }));
+      });
     })();
     inflight.set(k, p);
     p.finally(() => inflight.delete(k)).catch(() => {}); // 錯誤由呼叫端處理，這裡只避免未處理的 rejection
