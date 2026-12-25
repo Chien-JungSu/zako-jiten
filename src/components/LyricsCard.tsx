@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, Entry } from "../lib/api";
-import { Core, lookupCore, SentenceToken } from "../lib/lookup";
+import { Core, SentenceToken } from "../lib/lookup";
 import {
   alignLine,
   canonIndex,
@@ -1066,8 +1066,9 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sections, local, user, d.text]);
   const titleRuby = c.title_reading ? furigana(c.title, c.title_reading.replace(/\s+/g, "")) : null;
-  const lookup = (w: string) => lookupCore(w, true).then(a.onOpen).catch(() => {});
-  const grammar = (p: string) => lookupCore(p, "grammar").then(a.onOpen).catch(() => {});
+  // 和其他卡片同一套查詢流程：有載入中，失敗會說明並可重試
+  const lookup = (w: string) => a.onLookup(w, true);
+  const grammar = (p: string) => a.onLookup(p, "grammar");
   const vocab = itemsOf(sections, "vocab");
   const gItems = itemsOf(sections, "grammar");
   const points = itemsOf(sections, "points");
