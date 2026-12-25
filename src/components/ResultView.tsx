@@ -7,7 +7,6 @@ import {
   isDetailComplete,
   patternKey,
   knownTerms,
-  lookupCore,
   parseDetail,
   SentenceCore,
   sectionsOf,
@@ -16,10 +15,11 @@ import {
   WordCore,
 } from "../lib/lookup";
 import { fitSize } from "../lib/kana";
+import { alignTokens, tokensCover } from "../lib/coreShape";
 import { romaji } from "../lib/furigana";
 import { patternReading, preload, speak, speechKana } from "../lib/tts";
 import { fixJapaneseFields, hasJapaneseFields } from "../lib/langfix";
-import { Ruby } from "./Ruby";
+import { Ruby, useReadingsVersion } from "./Ruby";
 import { Pitch } from "./Pitch";
 import { Icon } from "./Icons";
 import { clean, GenFailure, Ja, Prose, SentenceDetail, SpeakBtn, WordDetail, zh } from "./Detail";
@@ -33,6 +33,8 @@ export interface ResultActions {
   onBack: () => void;
   onOpen: (e: Entry<Core>) => void;
   onAsk: (context: string) => void;
+  /** 查另一個詞或句型（近義詞、相近句型）：和搜尋框同一套流程，有載入中與失敗重試 */
+  onLookup: (q: string, force: true | "grammar") => void;
   onChanged: () => void;
 }
 
@@ -76,7 +78,7 @@ function missingSections(entry: Entry<Core>, sections: Map<string, unknown>): st
   return miss.length ? `還有 ${miss.length} 段沒產生（${miss.map((t) => LABELS[t] ?? t).join("、")}）` : undefined;
 }
 
-function Detail({ entry, onOpen, onAsk }: { entry: Entry<Core>; onOpen: (e: Entry<Core>) => void; onAsk?: (prefill?: string) => void }) {
+function Detail({ entry, onOpen, onLookup, onAsk }: { entry: Entry<Core>; onOpen: (e: Entry<Core>) => void; onLookup: ResultActions["onLookup"]; onAsk?: (prefill?: string) => void }) {
   const d = useDetail(entry);
   const { sections, current } = parseDetail(d.text);
   const props = {
@@ -86,12 +88,8 @@ function Detail({ entry, onOpen, onAsk }: { entry: Entry<Core>; onOpen: (e: Entr
     order: sectionsOf(entry.kind, entry.core),
     terms: knownTerms(entry.core, sections),
     avoid: entry.core.tags?.length ? entry.core.special_note : null,
-    onLookup: (w: string) => {
-      lookupCore(w, true).then(onOpen).catch(() => {});
-    },
-    onGrammar: (pattern: string) => {
-      lookupCore(pattern, "grammar").then(onOpen).catch(() => {});
-    },
+    onLookup: (w: string) => onLookup(w, true),
+    onGrammar: (pattern: string) => onLookup(pattern, "grammar"),
     onOpen,
     onAsk,
     source: entry,
@@ -134,7 +132,7 @@ function LoanOrigin({ core }: { core: WordCore }) {
 }
 
 function Tags({ core }: { core: Core }) {
-  const showDir = core.kind === "sentence" || /^[中英德法義葡荷西俄]/.test(core.direction ?? "") && !core.direction?.startsWith("日");
+  const showDir = core.kind === "sentence" || !!core.direction && !core.direction.startsWith("日");
   return (
     <div className="tag-row">
       {core.kind !== "sentence" && core.jlpt && (
@@ -178,6 +176,7 @@ function SpecialNote({ core }: { core: Core }) {
 
 export function WordCard({ entry, ...a }: { entry: Entry<Core> } & ResultActions) {
   const c = entry.core as WordCore;
+  useReadingsVersion();
   useEffect(() => {
     preload(c.reading, c.accent);
   }, [c.reading, c.accent]);
@@ -215,7 +214,7 @@ export function WordCard({ entry, ...a }: { entry: Entry<Core> } & ResultActions
         </section>
       )}
       <SpecialNote core={c} />
-      <Detail entry={entry} onOpen={a.onOpen} onAsk={(t) => a.onAsk(t ?? "")} />
+      <Detail entry={entry} onOpen={a.onOpen} onLookup={a.onLookup} onAsk={(t) => a.onAsk(t ?? "")} />
     </article>
   );
 }
@@ -242,13 +241,15 @@ function TitleSource({ core }: { core: WordCore }) {
 export function SentenceCard({ entry, ...a }: { entry: Entry<Core> } & ResultActions) {
   const c = entry.core as SentenceCore;
   const zhToJa = c.direction?.startsWith("中");
+  // 分詞漏字時朗讀改用整句讀音，才不會少念
+  const kana = speechKana(c.reading, tokensCover(c.japanese, c.tokens) ? c.tokens : null);
   useEffect(() => {
-    preload(speechKana(c.reading, c.tokens));
-  }, [c.reading, c.tokens]);
+    preload(kana);
+  }, [kana]);
   const jaBlock = (
     <>
       <TokenLine
-        tokens={c.tokens?.length ? c.tokens : [{ text: c.japanese, lemma: null, reading: c.reading }]}
+        tokens={c.tokens?.length ? alignTokens(c.japanese, c.tokens) : [{ text: c.japanese, lemma: null, reading: c.reading }]}
         className="ja-line jp"
         style={{ fontSize: fitSize(c.japanese, 32, 19, 8, 40) }}
         onOpen={a.onOpen}
@@ -287,8 +288,8 @@ export function SentenceCard({ entry, ...a }: { entry: Entry<Core> } & ResultAct
         {zhToJa ? jaBlock : <div className="translation" style={{ fontSize: fitSize(c.chinese, 28, 19, 8, 40) }}>{zh(c.chinese)}</div>}
       </section>
       <div className="btn-row">
-        <button className="btn" onClick={() => speak(speechKana(c.reading, c.tokens))}><Icon name="volume" size={16} /> 播放日文</button>
-        <button className="btn" onClick={() => navigator.clipboard.writeText(zhToJa ? c.japanese : c.chinese)}>
+        <button className="btn" onClick={() => speak(kana)}><Icon name="volume" size={16} /> 播放日文</button>
+        <button className="btn" onClick={() => navigator.clipboard.writeText(zhToJa ? c.japanese : zh(c.chinese))}>
           <Icon name="copy" size={16} /> 複製譯文
         </button>
       </div>
@@ -299,7 +300,7 @@ export function SentenceCard({ entry, ...a }: { entry: Entry<Core> } & ResultAct
           <div>{zhToJa ? clean(c.alternative) : zh(c.alternative)}</div>
         </section>
       )}
-      <Detail entry={entry} onOpen={a.onOpen} onAsk={(t) => a.onAsk(t ?? "")} />
+      <Detail entry={entry} onOpen={a.onOpen} onLookup={a.onLookup} onAsk={(t) => a.onAsk(t ?? "")} />
     </article>
   );
 }
@@ -381,7 +382,7 @@ export function GrammarCard({ entry, ...a }: { entry: Entry<Core> } & ResultActi
         </section>
       )}
       <SpecialNote core={c} />
-      <Detail entry={entry} onOpen={a.onOpen} onAsk={(t) => a.onAsk(t ?? "")} />
+      <Detail entry={entry} onOpen={a.onOpen} onLookup={a.onLookup} onAsk={(t) => a.onAsk(t ?? "")} />
       {fromSentence?.example_ja && (
         <section className="source-box">
           <div className="gc-ex-head">

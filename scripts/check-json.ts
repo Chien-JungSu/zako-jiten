@@ -1,4 +1,8 @@
 // AI 回傳 JSON 的容錯解析與格式檢查（jsonfix.ts）的回歸檢查：npm run check:json
+import { alignTokens, normalizeCore } from "../src/lib/coreShape";
+import { filterQuery } from "../src/lib/inputFilter";
+import { conjugable } from "../src/lib/lookup";
+import { parsePartialJson } from "../src/lib/partialJson";
 import { isFormatError, parseJsonLines, parseJsonObject, repairJson } from "../src/lib/jsonfix";
 import { parseDetail, completedSections } from "../src/lib/lookup";
 import { mergeUserYomi, parseLyrics } from "../src/lib/lyrics";
@@ -112,6 +116,22 @@ throwsFormat("grammar 項目都缺欄位", () => shape("grammar", { items: [{ ex
   const all = mergeExamParts(keep, more, plan);
   eq("模擬考：補題不動已有題目的 id、去掉重複考點", all.questions.map((x) => [x.id, x.target]), [["v1", "飲む"], ["v2", "食べる"], ["v1-2", "見る"], ["v3", "聞く"]]);
   eq("模擬考：補齊後不再補", remainingPlan(plan, all.questions).total, 0);
+}
+
+// ---- 核心欄位補形狀、例句分詞對齊、輸入過濾 ----
+{
+  const s = normalizeCore<any>({ kind: "sentence", japanese: "水を飲む。", chinese: "喝水。", tokens: [{ text: "水", lemma: "水", reading: "みず" }, null, { text: "飲む", lemma: "null" }] });
+  eq("句子核心缺欄位", [s.direction, s.tags, s.correction, s.tokens.length, s.tokens[1].lemma], ["日 → 中", [], null, 2, null]);
+  const w = normalizeCore<any>({ kind: "word", headword: "水", reading: "みず", meaning: "水", accent: "0", jlpt: "JLPT N5", tags: null });
+  eq("單字核心型別不對", [w.accent, w.jlpt, w.tags, w.pos], [0, "N5", [], ""]);
+  eq("歌詞核心不動", normalizeCore<any>({ kind: "lyrics", title: "x" }), { kind: "lyrics", title: "x" });
+  eq("分詞漏字時補回原文", alignTokens("水を飲む。", s.tokens).map((t) => t.text), ["水", "を", "飲む", "。"]);
+  eq("分詞有原文沒有的詞", alignTokens("水を飲む", [{ text: "お水" }, { text: "を" }]).map((t) => t.text), ["水", "を", "飲む"]);
+  eq("串流停在 null 中間", parsePartialJson('{"type":"examples","items":[{"ja":"水を","tokens":[{"text":"を","lemma":nu'), { type: "examples", items: [{ ja: "水を", tokens: [{ text: "を", lemma: null }] }] });
+  eq("輸入過濾：分開的濁點與半形片假名", filterQuery("か\u3099くせい ｶﾞｸ"), { text: "がくせい ガク", blocked: [] });
+  eq("輸入過濾：符號照樣攔", filterQuery("推し★"), { text: "推し", blocked: ["★"] });
+  const pos = (p: string) => conjugable({ kind: "word", pos: p } as any);
+  eq("感動詞不列形態變化", [pos("感動詞"), pos("一段動詞"), pos("名詞・サ變動詞（する）"), pos("名詞")], [false, true, true, false]);
 }
 
 // ---- 可以自動重試的錯誤 ----
