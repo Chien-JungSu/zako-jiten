@@ -7,6 +7,7 @@ import { preload } from "../lib/tts";
 import { Dots } from "./Markdown";
 import { Ruby, useReadingsVersion } from "./Ruby";
 import { Pitch } from "./Pitch";
+import { useDismiss } from "./Dropdown";
 import { Icon } from "./Icons";
 import { Ja, SpeakBtn, zh } from "./Detail";
 
@@ -266,6 +267,9 @@ export function TokenLine({
   onEditReading?: (i: number) => void;
 }) {
   const [active, setActive] = useState<number | null>(null);
+  // 小卡開著時，點其他地方或按 Esc 就收起
+  const openTok = useRef<HTMLSpanElement>(null);
+  useDismiss(active !== null, () => setActive(null), openTok);
   const hv = (i: number) =>
     onHover ? { onMouseEnter: () => onHover(i), onMouseLeave: () => onHover(null) } : {};
   /** 點在振假名上：改讀音，不開小卡 */
@@ -284,7 +288,7 @@ export function TokenLine({
       {tokens.map((t, i) => {
         const particle = particleOf(t);
         return t.lemma || particle ? (
-          <span key={i} className={`tok${particle ? " particle" : ""}${active === i ? " on" : ""}${hover === i ? " hl" : ""}${yc(t)}`} title={tip(t)} {...hv(i)}>
+          <span key={i} ref={active === i ? openTok : undefined} className={`tok${particle ? " particle" : ""}${active === i ? " on" : ""}${hover === i ? " hl" : ""}${yc(t)}`} title={tip(t)} {...hv(i)}>
             <span
               className="tok-text"
               onClick={(e) => {

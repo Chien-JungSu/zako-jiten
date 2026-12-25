@@ -871,7 +871,7 @@ function ClearData({ sizes, onReload }: { sizes: DataSizes | null; onReload: () 
       })}
       <div className="data-row">
         {msg ? (
-          <span className="data-msg">{msg}</span>
+          <span className={`data-msg${msg.startsWith("刪除失敗") ? " err" : ""}`}>{msg}</span>
         ) : (
           <span className="data-total">
             {sizes && <>共佔用約 <b>{formatBytes(sum(CLEAR_ITEMS))}</b>{picked.length > 0 && <>，已選 <b>{formatBytes(sum(picked))}</b></>}{sizes.free != null && <span className="data-free">・磁碟可用 <b>{formatBytes(sizes.free)}</b></span>}</>}

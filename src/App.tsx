@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import "./styles.css";
 import { api, Entry, Grammar, onDataChanged } from "./lib/api";
 import { initPlatform, isLinux, systemTtsName, useOs } from "./lib/platform";
@@ -20,6 +20,8 @@ import { Icon, IconName } from "./components/Icons";
 import { autoCheckUpdate, dismissUpdate, installUpdate, updatePercent, useUpdate } from "./lib/updater";
 import { Notice, NoticeAction, NoticeModal } from "./components/Notice";
 import { clearJobs, JobNotice, retryJob } from "./lib/jobs";
+import { installModalKeys } from "./lib/modal";
+import { onVoiceMissing } from "./lib/tts";
 import { clearNotes } from "./lib/lyricsNotes";
 import { clearExamJobs, ExamJobNotice, setActiveExamId, setExamTabVisible } from "./lib/examJobs";
 
@@ -39,6 +41,24 @@ export default function App() {
   useEffect(() => {
     setExamTabVisible(tab === "exam");
   }, [tab]);
+
+  useEffect(installModalKeys, []);
+  // 各頁共用同一個捲動區：換頁或打開另一個詞條時從最上面開始，回到查辭典時還原原本看到的位置
+  const content = useRef<HTMLElement>(null);
+  const dictScroll = useRef(0);
+  const shown = useRef<{ tab: Tab; id: number | null }>({ tab: "dict", id: null });
+  useLayoutEffect(() => {
+    const was = shown.current;
+    const id = entry?.id ?? null;
+    shown.current = { tab, id };
+    if (was.tab === tab && (tab !== "dict" || was.id === id)) return;
+    if (was.id !== id) dictScroll.current = 0;
+    content.current?.scrollTo(0, tab === "dict" ? dictScroll.current : 0);
+  }, [tab, entry?.id]);
+
+  // 沒有 VOICEVOX、電腦也沒有日文語音時按了朗讀：說明為什麼沒聲音（每次按都會再出現，可關）
+  const [voiceMissing, setVoiceMissing] = useState(false);
+  useEffect(() => onVoiceMissing(() => setVoiceMissing(true)), []);
 
   // 清除快取或紀錄後，關掉目前開著的詞條（可能已被刪除或要重新生成），停掉背景生成
   useEffect(
@@ -287,7 +307,7 @@ export default function App() {
       </nav>
       <div className="main">
       <TitleBar devBuild={devBuild} />
-      <main className="content">
+      <main className="content" ref={content} onScroll={(e) => { if (shown.current.tab === "dict") dictScroll.current = e.currentTarget.scrollTop; }}>
         <div style={{ display: tab === "dict" ? "block" : "none" }}>
           <Home entry={entry} setEntry={setEntry} resetSignal={resetSignal} request={request} />
         </div>
@@ -329,6 +349,14 @@ export default function App() {
             <span className="muted small">
               {isLinux(os) ? `完成前會先用${systemTtsName(os)}朗讀（多數 Linux 無內建日文語音）` : "完成前會先用 Windows 內建語音朗讀"}
             </span>
+          </div>
+        )}
+        {voiceMissing && !engine.busy && engine.status?.state !== "running" && (
+          <div className="engine-banner error" role="alert">
+            <Icon name="alert" size={16} />
+            <span>沒辦法朗讀：VOICEVOX 沒有啟動，這台電腦也沒有日文語音。可以到「設定 › 朗讀」安裝或啟動 VOICEVOX。</span>
+            <button className="btn small" onClick={() => { setVoiceMissing(false); setTab("settings"); }}>前往設定</button>
+            <button className="icon-btn" aria-label="關閉" title="關閉" onClick={() => setVoiceMissing(false)}><Icon name="x" size={15} /></button>
           </div>
         )}
         {engine.justInstalled && !onboarding && (

@@ -38,6 +38,7 @@ import type { Core } from "../lib/lookup";
 import { Dropdown } from "./Dropdown";
 import { ExamResult } from "./ExamResult";
 import { ExamRunner } from "./ExamRunner";
+import { rowKeys } from "../lib/modal";
 import { Icon } from "./Icons";
 import { Info } from "./Info";
 
@@ -582,7 +583,7 @@ export function ExamPage({
                     </div>
                   ) : (
                     <>
-                      <div className="ex-hist-main" onClick={() => openExam(h.id)}>
+                      <div className="ex-hist-main" onClick={() => openExam(h.id)} {...rowKeys(() => openExam(h.id))}>
                         <div className="ex-hist-title">
                           {h.seq > 0 && <span className="ex-code">{formatExamCode(h.seq)}</span>}
                           <b>{h.title}</b>

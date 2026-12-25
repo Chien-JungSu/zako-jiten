@@ -3,6 +3,7 @@ import { api, Entry, Grammar, onDataChanged, onHistoryChanged } from "../lib/api
 import { haystack, matches } from "../lib/search";
 import { EntryList } from "./Home";
 import { Dropdown } from "./Dropdown";
+import { rowKeys } from "../lib/modal";
 import { Icon } from "./Icons";
 import { zh } from "./Detail";
 
@@ -167,7 +168,7 @@ export function GrammarPage({ onOpenGrammar }: { onOpenGrammar: (g: Grammar) => 
           {!(filtering && !shown.length) && (
             <ul className="entry-list">
               {shown.map((g) => (
-                <li key={g.id} onClick={() => onOpenGrammar(g)} title="打開句型解說">
+                <li key={g.id} onClick={() => onOpenGrammar(g)} {...rowKeys(() => onOpenGrammar(g))} title="打開句型解說">
                   <span className="jlpt-slot">{levelOf(g.jlpt) && <span className="jlpt-mini">{levelOf(g.jlpt)}</span>}</span>
                   <div className="entry-main">
                     <span className="entry-title-row">
