@@ -91,10 +91,8 @@ export function lyricsPrefer(): ModelRef | null {
   const chain = current.chain.filter((m) => m.model.trim());
   const v = current.lyricsModel || "fast";
   if (v === "chain") return null;
-  if (v === "fast") return chain.find((m) => FAST_MODEL.test(m.model)) ?? null;
-  const [provider, ...rest] = v.split("|");
-  const model = rest.join("|");
-  return chain.find((m) => m.provider === provider && m.model === model) ?? null;
+  // 指定的模型已從使用順序移除時，照預設用速度型模型（設定頁也顯示「自動」）
+  return chain.find((m) => `${m.provider}|${m.model}` === v) ?? chain.find((m) => FAST_MODEL.test(m.model)) ?? null;
 }
 
 /** JLPT 模擬考優先用的模型（預設照使用順序主力模型）；null＝照使用順序。 */
