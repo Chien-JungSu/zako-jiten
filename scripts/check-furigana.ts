@@ -25,6 +25,7 @@ const cases: [string, any, string][] = [
   ["3人目", furigana("3人目", "さんにんめ"), "3人目[にんめ]"],
   ["第3話", furigana("第3話", "だいさんわ"), "第[だい]3話[わ]"],
   ["2.5次元", furigana("2.5次元", "にてんごじげん"), "2.5次元[じげん]"],
+  ["美味しくて", furigana("美味しくて", "おいしくて"), "美味[おい]しくて"],
   ["8畳 wrong", furigana("8畳", "あいう"), "8畳"],
 ];
 const fits: [string, string, boolean][] = [
@@ -32,6 +33,9 @@ const fits: [string, string, boolean][] = [
   ["一人", "ひとり", true], ["明日", "あした", true], ["時計", "とけい", true], ["眼鏡", "めがね", true], ["上手", "じょうず", true],
   ["果物", "くだもの", true], ["部屋", "へや", true], ["お土産", "おみやげ", true], ["入れる", "いれる", true], ["推し", "おし", true],
   ["アズールプロミリア", "アズールプロミリア", true], ["鳴潮", "なしお", true], ["一日", "ついたち", true], ["二十歳", "はたち", true],
+  // 特殊讀音與夾英文字母的詞：曾被當成讀音錯誤，每次打開都刪掉重查
+  ["美味しい", "おいしい", true], ["流行る", "はやる", true], ["何処", "どこ", true], ["煙草", "たばこ", true], ["真っ赤", "まっか", true],
+  ["お祖父さん", "おじいさん", true], ["JR東日本", "ジェイアールひがしにほん", true], ["けいおん！", "けいおん！", true], ["美味しい", "まずい", false],
 ];
 for (const [w, r, want] of fits) cases.push([`fits ${w} ${r}`, [{ t: String(readingFits(w, r)) }], String(want)]);
 const tk = (a: [string, string | null, string][]) => a.map(([text, lemma, reading]) => ({ text, lemma, reading }));

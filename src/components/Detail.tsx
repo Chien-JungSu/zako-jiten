@@ -3,6 +3,7 @@ import { api, Entry, TRUNCATED_MSG } from "../lib/api";
 import { isFormatError } from "../lib/jsonfix";
 import { annotate, fallbackRuby, furigana, romaji, Term } from "../lib/furigana";
 import { Core, SentenceCore, Section } from "../lib/lookup";
+import { alignTokens, tokensCover } from "../lib/coreShape";
 import { TokenLine } from "./TokenLine";
 import { speak, speechKana } from "../lib/tts";
 import { Dots } from "./Markdown";
@@ -165,7 +166,7 @@ export function Block({
   );
 }
 
-const arr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+const arr = (v: unknown): any[] => (Array.isArray(v) ? v.filter((x) => x != null) : []);
 
 const pick = (o: any, keys: string[]): string => {
   for (const k of keys) {
@@ -274,7 +275,12 @@ const hira = (v: unknown) =>
     .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
 
 /** 詞的比對用字頭：結尾是假名（活用語尾）就去掉最後一個字，讓「入れて」「食べた」也算用到。 */
-const stemOf = (w: string) => (w.length >= 2 && /[ぁ-ゖァ-ヺー]$/.test(w) ? w.slice(0, -1) : w);
+const stemOf = (w: string) => {
+  // 〜する、〜てくる 的「す」「く」也會變（勉強します、持ってきた）：只留前面不變的部分
+  const m = /^(.{2,}|.*[\u3400-\u9fff])(?:する|(?<=[\u3400-\u9fff])ずる|(?<=[てで])(?:くる|来る))$/.exec(w);
+  if (m) return m[1];
+  return w.length >= 2 && /[ぁ-ゖァ-ヺー]$/.test(w) ? w.slice(0, -1) : w;
+};
 
 /**
  * 例句、常見搭配一定要用到詞條本身：AI 偶爾把作品名稱拆開、只拿其中幾個字另外造句或湊搭配，
@@ -282,8 +288,9 @@ const stemOf = (w: string) => (w.length >= 2 && /[ぁ-ゖァ-ヺー]$/.test(w) ?
  */
 export function usesHeadword(core: Core, item: { ja?: unknown; reading?: unknown; tokens?: unknown }): boolean {
   if (core.kind !== "word" || !core.headword) return true;
-  const hw = clean(core.headword).replace(/[「」『』\s]/g, "");
-  const ja = clean(item.ja).replace(/[「」『』\s]/g, "");
+  const bare = (v: unknown) => clean(v).replace(/[「」『』！!？?・\s]/g, "");
+  const hw = bare(core.headword);
+  const ja = bare(item.ja);
   if (ja.includes(stemOf(hw))) return true;
   const rd = hira(core.reading);
   if (rd.length >= 2 && hira(item.reading).includes(stemOf(rd))) return true;
@@ -342,7 +349,7 @@ export function WordDetail(p: DetailProps) {
                     </div>
                     {k.meaning && <div className="kanji-meaning"><Prose text={k.meaning} terms={p.terms} /></div>}
                   </div>
-                  <SpeakBtn kana={[...on, ...kun].join("、")} title="朗讀音讀與訓讀" />
+                  {on.length + kun.length > 0 && <SpeakBtn kana={[...on, ...kun].join("、")} title="朗讀音讀與訓讀" />}
                 </div>
               );
             })}
@@ -355,14 +362,14 @@ export function WordDetail(p: DetailProps) {
               <div key={i} className="example-card">
                 <div className="ex-main">
                   {Array.isArray(ex.tokens) && ex.tokens.length ? (
-                    <TokenLine tokens={ex.tokens} onOpen={p.onOpen} className="ex-ja jp" />
+                    <TokenLine tokens={alignTokens(ex.ja, ex.tokens)} onOpen={p.onOpen} className="ex-ja jp" />
                   ) : (
                     <div className="ex-ja jp"><Ja text={ex.ja} reading={ex.reading} /></div>
                   )}
                   {ex.reading && <div className="romaji">{romaji(ex.reading)}</div>}
                   {ex.zh && <div className="ex-zh">{zh(ex.zh)}</div>}
                 </div>
-                {ex.reading && <SpeakBtn kana={ex.reading} tokens={ex.tokens} title="朗讀例句" />}
+                {ex.reading && <SpeakBtn kana={ex.reading} tokens={tokensCover(ex.ja, ex.tokens) ? ex.tokens : null} title="朗讀例句" />}
               </div>
             ))}
           </Block>

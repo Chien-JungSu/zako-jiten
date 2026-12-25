@@ -2,10 +2,10 @@ import { CSSProperties, useEffect, useLayoutEffect, useRef, useState } from "rea
 import { invoke } from "@tauri-apps/api/core";
 import { Entry } from "../lib/api";
 import { Core, lookupCore, SentenceToken, WordCore } from "../lib/lookup";
-import { furigana } from "../lib/furigana";
+import { fallbackRuby, furigana } from "../lib/furigana";
 import { preload } from "../lib/tts";
 import { Dots } from "./Markdown";
-import { Ruby } from "./Ruby";
+import { Ruby, useReadingsVersion } from "./Ruby";
 import { Pitch } from "./Pitch";
 import { Icon } from "./Icons";
 import { Ja, SpeakBtn, zh } from "./Detail";
@@ -14,7 +14,23 @@ import { Ja, SpeakBtn, zh } from "./Detail";
 export function headwordRuby(c: WordCore) {
   const auto = furigana(c.headword, c.reading);
   if (auto.some((p) => p.r)) return auto;
-  return c.ruby?.length ? c.ruby : auto;
+  if (c.ruby?.length) return c.ruby;
+  // 夾著英文字母的詞（JR東日本、SNS疲れ）沒辦法整段對：逐詞用辭典補標
+  return /[A-Za-zＡ-Ｚａ-ｚ]/.test(c.headword) ? fallbackRuby(c.headword) : auto;
+}
+
+/** 小卡靠近右邊時往左移，不超出視窗（單字小卡與助詞小卡共用）。 */
+function useKeepInView() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [shift, setShift] = useState(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const over = r.right - (document.documentElement.clientWidth - 12);
+    setShift(over > 0 ? Math.max(0, Math.min(over, r.left - 12)) : 0);
+  }, []);
+  return { ref, style: shift ? { left: -shift } : undefined };
 }
 
 /** 本機辭典的骨架（後端 word_local）：讀音、重音、詞性、JLPT；查不到的欄位是 null。 */
@@ -52,18 +68,29 @@ function MiniWordCard({
   const [err, setErr] = useState<string | null>(null);
   const [local, setLocal] = useState<WordLocal | null>(null);
   const word = token.lemma || token.text;
+  useReadingsVersion();
+  // 依內容（不是物件本身）決定要不要重查：例句還在串流時，每來一個字 token 都是新物件
   useEffect(() => {
+    let alive = true;
+    setEntry(null);
+    setErr(null);
+    setLocal(null);
     // 讀音只有在辭書形和原文相同時才能直接用（活用形的讀音不是辭書形的讀音）
     wordLocal(word, word === token.text && token.reading && !token.yomi ? token.reading : null).then((l) => {
-      if (l && (l.reading || l.pos)) setLocal(l);
+      if (alive && l && (l.reading || l.pos)) setLocal(l);
     });
     lookupCore(token.lemma || token.text, true)
       .then((e) => {
+        if (!alive) return;
         setEntry(e);
         if (e.core.kind === "word") preload(e.core.reading, e.core.accent);
       })
-      .catch((e) => setErr(String(e.message ?? e)));
-  }, [token]);
+      .catch((e) => alive && setErr(String(e.message ?? e)));
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [word, token.text, token.reading, token.yomi]);
   const c = entry?.core.kind === "word" ? entry.core : null;
   // 活用形：標出原形與變化（寒かった → 原形 寒い・過去），小卡本身顯示原形
   const formLine =
@@ -75,19 +102,9 @@ function MiniWordCard({
         {token.form && <span className="muted">・{token.form}</span>}
       </div>
     ) : null;
-  // 靠右的單字：小卡往左移，不超出視窗
-  const ref = useRef<HTMLDivElement>(null);
-  const [shift, setShift] = useState(0);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const over = r.right - shift - (document.documentElement.clientWidth - 12);
-    setShift(over > 0 ? Math.min(over, r.left - shift - 12) : 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const { ref, style } = useKeepInView();
   return (
-    <div ref={ref} className="mini-card" style={shift ? { left: -shift } : undefined} onClick={(e) => e.stopPropagation()}>
+    <div ref={ref} className="mini-card" style={style} onClick={(e) => e.stopPropagation()}>
       <button className="mini-close" onClick={onClose} title="關閉"><Icon name="x" size={16} /></button>
       {err && <div className="error-text">{err}</div>}
       {!entry && local && (
@@ -213,8 +230,9 @@ function particleOf(t: SentenceToken) {
 /** 助詞小卡：助詞本身、「助詞」標籤、一行用法；完全不經 AI。 */
 function ParticleCard({ text, onClose }: { text: string; onClose: () => void }) {
   const p: { read?: string; use: string } = PARTICLES[text] ?? OTHER_PARTICLE;
+  const { ref, style } = useKeepInView();
   return (
-    <div className="mini-card particle-card" onClick={(e) => e.stopPropagation()}>
+    <div ref={ref} style={style} className="mini-card particle-card" onClick={(e) => e.stopPropagation()}>
       <button className="mini-close" onClick={onClose} title="關閉"><Icon name="x" size={16} /></button>
       <div className="mini-head">
         <span className="mini-word jp">{text}</span>

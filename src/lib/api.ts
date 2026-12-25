@@ -1,4 +1,5 @@
 import { parseJsonObject } from "./jsonfix";
+import { normalizeCore } from "./coreShape";
 import { SEARCH_PLAN_SYSTEM } from "./prompts";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
@@ -288,6 +289,7 @@ export interface InstallInfo {
  * 查不到就保留 AI 的重音並標 "ai"（畫面上顯示「未經查證」）。舊條目打開時也會套用。
  */
 async function withDictAccent<T extends Entry | null>(e: T): Promise<T> {
+  if (e?.core) e.core = normalizeCore(e.core);
   const c: any = e?.core;
   if (!e || !c || c.kind !== "word" || !c.headword || !c.reading) return e;
   const a = await api.accentLookup(c.headword, c.reading, c.pos);
