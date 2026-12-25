@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, Entry, FormatError, isFormatError, notifyHistoryChanged, onDataChanged, onHistoryChanged, parseJson, streamAI } from "../lib/api";
 import { GenFailure } from "./Detail";
 import { Core, GrammarCore, lookupCore, patternKey, SEARCH_MODES, SearchMode } from "../lib/lookup";
@@ -38,9 +38,9 @@ function useRecommendations(history: Entry[], version: number) {
       if (!force) {
         const raw = await api.kvGet("reco");
         if (raw) {
-          const r: Reco = JSON.parse(raw);
-          setReco(r.words); // 先顯示舊的，避免閃爍
-          if (r.sig === sig || checkedThisLaunch) {
+          const r: Reco | null = await Promise.resolve(raw).then(JSON.parse).catch(() => null);
+          if (r?.words?.length) setReco(r.words); // 先顯示舊的，避免閃爍
+          if (r?.words?.length && (r.sig === sig || checkedThisLaunch)) {
             checkedThisLaunch = true;
             return;
           }
@@ -82,7 +82,8 @@ function useRecommendations(history: Entry[], version: number) {
           list = read(await ask(`\n（上一次的回覆格式不正確。這次只輸出 {"words":["…"]} 這個 JSON 物件，不要其他文字。）`));
         }
         const seenSet = new Set(seen);
-        const words = list.filter((w) => !seenSet.has(w)).slice(0, 8);
+        const words = [...new Set(list)].filter((w) => !seenSet.has(w)).slice(0, 8);
+        if (!words.length) throw new Error("AI 這次推薦的都是已經查過的詞，請再試一次。");
         setReco(words);
         await api.kvSet("reco", JSON.stringify({ sig, words }));
       } catch (e: any) {
@@ -167,7 +168,25 @@ export function Home({
     setInput("");
     setError(null);
     setBlockedHint(null);
+    // 查詢中按「查辭典」：回首頁，不等這次查詢（查好的仍會存進紀錄）
+    searchSeq.current++;
+    setBusy(false);
   }, [resetSignal]);
+
+  // 每次查詢一個編號：回首頁、改查別的詞，或已經打開其他詞條時，舊查詢的結果不再跳出來蓋掉畫面
+  const searchSeq = useRef(0);
+  const entryRef = useRef(entry);
+  entryRef.current = entry;
+  // 打開了詞條就收起上一次的「查詢失敗」
+  useEffect(() => {
+    if (entry) setError(null);
+  }, [entry]);
+  // 換到另一個詞條時從頭看起（從例句小卡、最近查過打開時，原本會停在前一頁捲到的位置）
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (entry) root.current?.closest(".content")?.scrollTo({ top: 0 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entry?.id]);
 
   const [searching, setSearching] = useState<string | null>(null);
   // 搜尋模式（自動／日→中／中→日／人名・地名），記住上次的選擇
@@ -181,23 +200,28 @@ export function Home({
   };
   const search = async (q: string, force: boolean | "grammar" = false, hint?: string, m: SearchMode = "auto") => {
     q = q.trim();
-    if (!q || busy) return;
+    if (!q) return;
+    const seq = ++searchSeq.current;
+    const current = () => seq === searchSeq.current;
+    const status = (s: string) => current() && setSearching(s);
     // 正在看詞條時搜尋：先關掉原詞條、顯示載入中，不要停在舊詞條上等（使用者 2026-12-15 反映）
     setEntry(null);
+    entryRef.current = null;
     setBusy(true);
     setError(null);
     try {
       setSearching(null);
       const e = m === "lyrics" && !force
-        ? ((await lookupLyrics(q, (s) => setSearching(s || q), (s) => setSearching(s))) as Entry<Core>)
-        : await lookupCore(q, force, (s) => setSearching(s || q), hint, m);
-      setEntry(e);
+        ? ((await lookupLyrics(q, (s) => status(s || q), status)) as Entry<Core>)
+        : await lookupCore(q, force, (s) => status(s || q), hint, m);
+      if (current() && !entryRef.current) setEntry(e);
       refreshHistory();
     } catch (e: any) {
+      if (!current() || entryRef.current) return;
       setError(String(e?.message ?? e));
       lastSearch.current = () => search(q, force, hint, m);
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   };
   const lastSearch = useRef<(() => void) | null>(null);
@@ -217,14 +241,21 @@ export function Home({
     refreshHistory();
   };
 
+  // 詞條裡點近義詞、相近句型：走搜尋框同一套流程（載入中、失敗可重試），輸入框也換成這個詞
+  const lookup = (q: string, force: true | "grammar") => {
+    setInput(q);
+    search(q, force);
+  };
+
   const back = () => {
+    setError(null);
     setEntry(null);
     setInput("");
     refreshHistory();
   };
 
   return (
-    <div className="home">
+    <div className="home" ref={root}>
       <form
         className="search"
         onSubmit={(e) => {
@@ -294,6 +325,7 @@ export function Home({
           entry={entry}
           onBack={back}
           onOpen={(e) => setEntry(e)}
+          onLookup={lookup}
           onChanged={refreshHistory}
         />
       ) : (

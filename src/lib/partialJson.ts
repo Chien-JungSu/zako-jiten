@@ -28,6 +28,8 @@ export function parsePartialJson<T = unknown>(src: string): T | null {
   if (inStr) fixed += esc ? '\\"' : '"';
   // 多試幾種收尾方式：去掉懸空的逗號、冒號或未完成的鍵
   const candidates = [fixed, fixed.replace(/,\s*$/, ""), fixed.replace(/,?\s*"[^"]*"\s*:?\s*$/, ""), fixed.replace(/:\s*$/, ": null")];
+  // 剛好停在 null、true、false 或數字中間（"lemma":nu）
+  if (!inStr) candidates.push(fixed.replace(/([:,[]\s*)(?:n|nu|nul|t|tr|tru|f|fa|fal|fals|-)$/, "$1null"));
   for (const c of candidates) {
     try {
       return JSON.parse(c + [...stack].reverse().join("")) as T;

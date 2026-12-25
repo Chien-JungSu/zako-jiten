@@ -261,7 +261,8 @@ rt { font-size: max(0.44em, 8px); color: var(--furigana); font-family: inherit; 
 .mora.chg::before { content: ""; position: absolute; left: 0; top: 1px; bottom: 0; border-left: 2px solid var(--furigana); }
 .mora.tail { width: 10px; }
 .mora.tail::after { right: 2px; opacity: .45; }
-.pitch-meta { font-size: 14px; color: var(--muted); white-space: nowrap; }
+/* 太長時只在標點處換行，不拆開「頭高型」這類詞，也不超出卡片 */
+.pitch-meta { font-size: 14px; color: var(--muted); word-break: keep-all; overflow-wrap: anywhere; min-width: 0; }
 
 .meaning { font-weight: 700; width: 100%; margin: 14px 0 8px; line-height: 1.45; }
 .special-note { border: 1px solid var(--special-line); background: var(--special-bg); border-radius: 16px; padding: 14px 16px; margin: 14px 0 4px; }
@@ -831,6 +832,7 @@ b.kun { color: var(--kun); }
 @media (max-width: 640px) {
   .fm-row { grid-template-columns: 1fr auto; }
   .fm-form, .fm-zh { grid-column: 1 / -1; }
+  .fm-row > .round-btn { grid-area: 2 / 2; }
 }
 
 /* 本機 CLI 快速安裝的確認框 */

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { accentName, loanwordAccent, morae, pitchPattern } from "../lib/kana";
 import { toHiragana } from "../lib/furigana";
 import { estimateAccent } from "../lib/tts";
+import { toTrad } from "../lib/zh";
 
 /**
  * 小字平假名讀音＋重音線。所有假名在同一基線上，
@@ -36,7 +37,10 @@ export function Pitch({
     };
   }, [reading, accent, surface]);
 
-  const acc = accent ?? guess;
+  // 標點（作品名的「・」「！」）不算拍；重音位置超過拍數一定是錯的，不畫
+  const m = morae(toHiragana(reading).replace(/[^\p{L}ー\s]/gu, ""));
+  const acc0 = accent ?? guess;
+  const acc = acc0 != null && acc0 <= m.length ? acc0 : null;
   const estimated = accent == null && guess != null;
   const unverified = accent != null && source === "ai";
   const mark = estimated ? "（推定）" : unverified ? "（未經查證）" : "";
@@ -47,7 +51,6 @@ export function Pitch({
       : source === "dict"
         ? "重音來自重音辭典（Kanjium）"
         : undefined;
-  const m = morae(toHiragana(reading));
   const type = accentName(m.length, acc);
   const pat = acc == null ? null : pitchPattern(m.length, acc);
   return (
@@ -67,7 +70,7 @@ export function Pitch({
       </span>
       {(type || pos) && (
         <span className="pitch-meta" title={tip}>
-          {[type && `${type}${mark}`, pos].filter(Boolean).join("・")}
+          {[type && `${type}${mark}`, toTrad(pos)].filter(Boolean).join("・")}
         </span>
       )}
     </div>

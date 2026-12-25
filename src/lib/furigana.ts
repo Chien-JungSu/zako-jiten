@@ -18,6 +18,17 @@ const EXTRA: Record<string, string> = {
   若: "わ", 早: "さ", 河: "か", 草: "ぞ", 寄: "よ", 景: "け", 浴: "ゆ", 硫: "い", 意: "い",
 };
 
+/** 補充的熟字訓與特殊讀音（美味しい、何処、流行る、煙草…）：沒有列出來時，這些詞會被當成讀音錯誤，不標振假名、打開就重查。 */
+const EXTRA_WORDS: Record<string, string> = {
+  昨: "ゆ", 美: "お", 従: "い", 微: "ほま", 所: "せ", 流: "はさ", 清: "す", 赤: "か", 青: "さ", 台: "せ", 火: "や", 団: "う",
+  何: "どい", 一: "ち", 如: "いど", 蒲: "た", 向: "ひ", 紫: "あ", 百: "ゆ", 海: "えの", 玩: "お", 煙: "た", 珈: "こ", 硝: "か",
+  麦: "ひ", 貴: "あ", 胡: "あき", 南: "か", 茄: "な", 老: "し", 生: "あ", 狼: "う", 黄: "た", 陽: "か", 山: "たわ", 神: "み",
+  案: "か", 秋: "さ", 曾: "ひ", 祖: "しは", 巡: "ま", 可: "お", 似: "え", 刺: "い", 不: "ま", 永: "と", 強: "ね", 熱: "ほ",
+  土: "も", 草: "わ", 母: "お", 扇: "あ", 剃: "か", 蒸: "ふ", 鈍: "の", 予: "か", 擦: "か", 斑: "む", 溝: "と", 空: "う",
+  華: "き", 詰: "な", 明: "し", 私: "あ", 気: "か", 傾: "な", 禍: "ま", 白: "お",
+};
+for (const [k, v] of Object.entries(EXTRA_WORDS)) EXTRA[k] = (EXTRA[k] ?? "") + v;
+
 const UNVOICE: Record<string, string> = Object.fromEntries(
   [..."がぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽ"].map((c, i) => [c, "かきくけこさしすせそたちつてとはひふへほはひふへほ"[i]]),
 );
@@ -121,11 +132,13 @@ export function furigana(surface: string, reading: string | null | undefined, st
 
 /**
  * 讀音和漢字對不對得上（每段漢字的讀音開頭都要合理）。用來發現 AI 給錯的讀音，例如「勉強」配「きょう」。
- * 沒有漢字的詞只要求讀音是假名。
+ * 沒有漢字、或夾著英文字母的詞只要求讀音是假名（標點不算）。
  */
 export function readingFits(surface: string, reading: string | null | undefined): boolean {
   if (!reading) return false;
-  if (![...surface].some(isKanji)) return /^[ぁ-ゖァ-ヺー・\s]+$/.test(reading);
+  const kana = reading.replace(/[\s\p{P}\p{S}ー]/gu, "");
+  // 沒有漢字，或夾著英文字母（JR東日本、SNS疲れ：英文念法沒辦法逐字對）
+  if (![...surface].some(isKanji) || /[A-Za-zＡ-Ｚａ-ｚ]/.test(surface)) return /^[ぁ-ゖァ-ヺ]+$/.test(kana);
   return furigana(surface, reading, "check").some((p) => p.r);
 }
 

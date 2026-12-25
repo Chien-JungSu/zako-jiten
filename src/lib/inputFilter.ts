@@ -4,7 +4,7 @@
  * 其他字元（表情符號、@#$ 等符號、韓文、西里爾字母、控制字元…）攔下並告訴使用者是哪個字。
  */
 const ALLOWED =
-  /[A-Za-zＡ-Ｚａ-ｚ0-9０-９\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々〆〇ヶヵーｰ\s、。，．,.!?！？「」『』（）()【】〜～~・･…：:；;'"‘’“”\-－―]/u;
+  /[A-Za-zＡ-Ｚａ-ｚ0-9０-９\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々〆〇ヶヵーｰ\s、。，．,.!?！？「」『』（）()【】〜～~・･…：:；;'"‘’“”\-－―—《》〈〉]/u;
 
 export interface FilterResult {
   text: string;
@@ -13,6 +13,8 @@ export interface FilterResult {
 }
 
 export function filterQuery(input: string): FilterResult {
+  // 分開存的濁點（か＋U+3099，從 macOS 等處貼上）與半形片假名（ｶﾞ）先合成一般寫法，不要被當成不允許的字元
+  input = input.replace(/[\uFF65-\uFF9F]+/g, (s) => s.normalize("NFKC")).normalize("NFC");
   let text = "";
   const blocked: string[] = [];
   // 用 Intl.Segmenter 以字素為單位，讓 👍🏽、👨‍👩‍👧 這類組合表情符號整個算一個字

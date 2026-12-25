@@ -15,6 +15,7 @@ import { readingFits, Term } from "./furigana";
 import { FormatError, isFormatError, parseJsonLines } from "./jsonfix";
 import { toJaGlyphs, toTrad } from "./zh";
 import { fixJapaneseFields } from "./langfix";
+import { normalizeCore } from "./coreShape";
 
 
 export interface WordCore {
@@ -42,6 +43,8 @@ export interface WordCore {
   loan_origin?: { lang?: string; word?: string } | null;
   /** 重音來源：dict＝重音辭典（Kanjium）；ai＝AI 給的、未經查證（由 api.ts 讀取時標上） */
   accent_src?: "dict" | "ai";
+  /** 讀音和漢字用程式對不上，但已經請 AI 重新確認過（特殊讀法）：之後打開不再當成錯的重查 */
+  reading_checked?: boolean;
 }
 
 export interface SentenceToken {
@@ -147,17 +150,26 @@ export function lookupCore(
       // 自動模式：內建辭典（Kanjium）裡有這個詞，就照原文當日文詞查（避免「一輪花」被當成中文查成「一輪」）
       const inDict = mode === "auto" && !force && q.length <= 12 && !/\s/.test(q) ? await api.dictHasWord(q).catch(() => false) : false;
       const asJa = mode === "ja" || inDict;
-      let found = await api.find(isName ? `名|${q}` : forceGrammar ? `文法|${q}` : q);
+      // 指定了方向時先找這個方向查過的（同形詞「勉強」當中文和當日文是不同條目，見下面的 dirAlias）
+      const dirAlias = !forceGrammar && !isName ? (mode === "zh" ? `中|${q}` : asJa ? `日|${q}` : null) : null;
+      let found = dirAlias ? await api.find(dirAlias) : null;
+      found ??= await api.find(isName ? `名|${q}` : forceGrammar ? `文法|${q}` : q);
       if (forceGrammar && !found) found = await api.find(q);
       // 指定日→中（或辭典確認是日文詞）時，之前被當成中文查到的條目不用
       if (found && asJa && found.core?.kind === "word" && found.core.direction?.startsWith("中") && found.core.headword !== q) found = null;
+      // 指定中→日時反過來：輸入剛好和日文詞同形，之前是當日文查的，不能拿來當答案
+      if (found && mode === "zh" && found.core?.kind === "word" && found.core.direction?.startsWith("日") && found.core.headword === q) found = null;
       // 指定了卡片種類：別名剛好撞到另一種條目時不用它
-      if (found && ((forceGrammar && found.kind !== "grammar") || (forceWord && found.kind === "grammar"))) found = null;
-      // 舊條目的讀音和漢字對不上（例如「勉強」存成「きょう」）：刪掉重查，收藏狀態保留
-      let refav = false;
-      if (found && found.core?.kind === "word" && !isNameCore(found.core) && !readingFits(found.core.headword, found.core.reading)) {
-        refav = found.favorite;
-        await api.remove(found.id);
+      if (found && ((forceGrammar && found.kind !== "grammar") || (forceWord && found.kind !== "word"))) found = null;
+      // 舊條目的讀音和漢字對不上（例如「勉強」存成「きょう」）：重查，收藏狀態保留。
+      // 等新的核心查好才刪舊條目，查詢失敗時收藏與內容都還在；
+      // 重音辭典裡有這個「詞＋讀音」、或已經請 AI 重新確認過的特殊讀法不算錯，不然每次打開都會重查
+      let stale: Entry | null = null;
+      if (
+        found && found.core?.kind === "word" && !isNameCore(found.core) && !found.core.reading_checked && found.core.accent_src !== "dict" &&
+        !readingFits(found.core.headword, found.core.reading)
+      ) {
+        stale = found;
         found = null;
       }
       if (found) {
@@ -244,20 +256,25 @@ export function lookupCore(
       }
       // 讀音和漢字對不上（AI 偶爾漏掉前半，例如「勉強」只給「きょう」）：請 AI 重新確認一次
       // 人名・地名常有特殊讀法（例如「東海林」しょうじ），不做這個檢查
-      if (core.kind === "word" && !isName && !isNameCore(core) && !readingFits(core.headword, core.reading)) {
+      if (
+        core.kind === "word" && !isName && !isNameCore(core) && !readingFits(core.headword, core.reading) &&
+        (await api.accentLookup(core.headword, core.reading)) == null
+      ) {
         const retry = await askCore(
             `\n\n（上一次給的讀音「${core.reading}」和「${core.headword}」對不上。reading 必須是整個詞從頭到尾完整的讀音，請重新確認。）`,
         );
         if (retry.kind === "word" && readingFits(retry.headword, retry.reading)) core = { ...retry, tags: retry.tags ?? core.tags };
+        else core.reading_checked = true;
       }
       if (core.kind === "word") {
         core.searched = searched;
         // 沒有實際搜尋過，就不能宣稱是官方或通行譯名
         if (core.tags?.includes("作品名稱") && !searched && core.title_source !== "literal") core.title_source = null;
       }
-      const save = async (e: Promise<Entry>) => {
-        const saved = (await e) as Entry<Core>;
-        if (refav && !saved.favorite) saved.favorite = await api.toggleFavorite(saved.id);
+      const save = async (a: Parameters<typeof api.saveCore>[0]) => {
+        if (stale) await api.remove(stale.id);
+        const saved = (await api.saveCore(a)) as Entry<Core>;
+        if (stale?.favorite && !saved.favorite) saved.favorite = await api.toggleFavorite(saved.id);
         return saved;
       };
       if (core.kind === "word") {
@@ -266,14 +283,14 @@ export function lookupCore(
         delete core.input_correction;
         // 人名・地名另外存一份（key 與別名加「名|」），不和一般單字條目互相蓋掉
         const nm = isName ? "名|" : "";
-        const saved = await save(api.saveCore({
+        const saved = await save({
           key: `${nm}${core.headword}|${core.reading}`,
           kind: "word",
           title: core.headword,
           summary: `${core.reading}　${toTrad(core.meaning)}`,
           core,
-          aliases: (fix ? [core.headword, core.reading] : [q, core.headword, core.reading]).map((a) => nm + a),
-        }));
+          aliases: (fix ? [core.headword, core.reading] : [q, core.headword, core.reading]).map((a) => nm + a).concat(dirAlias && !fix ? [dirAlias] : []),
+        });
         return fix && saved.core.kind === "word" ? { ...saved, core: { ...saved.core, input_correction: fix } } : saved;
       }
       if (core.kind === "grammar") {
@@ -281,24 +298,24 @@ export function lookupCore(
         delete core.input_correction;
         core.pattern = patternKey(core.pattern || q);
         const bare = core.pattern.replace(/〜/g, "");
-        const saved = await save(api.saveCore({
+        const saved = await save({
           key: `文法|${core.pattern}`,
           kind: "grammar",
           title: core.pattern,
           summary: toTrad(core.meaning),
           core,
           aliases: [...(fix ? [] : [q]), `文法|${core.pattern}`, core.pattern, ...(bare.length > 1 ? [bare] : [])],
-        }));
+        });
         return fix && saved.core.kind === "grammar" ? { ...saved, core: { ...saved.core, input_correction: fix } } : saved;
       }
-      return save(api.saveCore({
+      return save({
         key: core.japanese,
         kind: "sentence",
         title: core.direction.startsWith("中") ? core.chinese : core.japanese,
         summary: core.direction.startsWith("中") ? core.japanese : toTrad(core.chinese),
         core,
-        aliases: [q, core.japanese],
-      }));
+        aliases: [q, core.japanese, ...(dirAlias ? [dirAlias] : [])],
+      });
     })();
     inflight.set(k, p);
     p.finally(() => inflight.delete(k)).catch(() => {}); // 錯誤由呼叫端處理，這裡只避免未處理的 rejection
@@ -314,13 +331,13 @@ function checkCore(c: Core): Core {
   if (!keys) throw new FormatError(`kind 必須是 "word"、"sentence" 或 "grammar"（收到 ${JSON.stringify((c as any)?.kind ?? null)}）`);
   const miss = keys.filter((k) => !str((c as any)[k]));
   if (miss.length) throw new FormatError(`缺少必要欄位 ${miss.join("、")}`);
-  if (c.tags != null && !Array.isArray(c.tags)) (c as any).tags = [];
-  return c;
+  return normalizeCore(c);
 }
 
 /** 有沒有活用（動詞、形容詞、可加する的名詞）：名詞等不活用的詞不生成也不顯示「形態變化」。 */
 export function conjugable(core: Core): boolean {
-  return core.kind !== "word" || /動詞|形容詞|形容動詞|サ[変變]|カ[変變]|する/.test(core.pos ?? "");
+  // 「感動詞」（はい、ありがとう）字面含「動詞」，但不會活用
+  return core.kind !== "word" || /動詞|形容詞|形容動詞|サ[変變]|カ[変變]|する/.test((core.pos ?? "").replace(/感動詞/g, ""));
 }
 
 export function sectionsOf(kind: Kind, core?: Core): readonly string[] {
