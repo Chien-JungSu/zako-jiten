@@ -6,6 +6,7 @@ import {
   defaultExportPrefs,
   detailsApplicable,
   loadSavedExportPrefs,
+  saveExportPrefs,
   type ExportCategory,
 } from "../src/lib/export";
 import type { DataSizes, ExportSnapshot } from "../src/lib/api";
@@ -306,6 +307,15 @@ check("old saved prefs default the new category on", (() => {
   delete (globalThis as any).localStorage;
   return p?.selection.exams === true && p.selection.chats === false;
 })());
+// 沒有資料而沒勾的類別不能記成「不要」，之後有資料時才不會漏備份；有資料、使用者自己取消的照舊
+check("empty categories are not remembered as deselected", (() => {
+  let raw = "";
+  (globalThis as any).localStorage = { getItem: () => raw, setItem: (_: string, v: string) => (raw = v) };
+  saveExportPrefs({ ...defaultExportPrefs(sizes), selection: { ...defaultExportPrefs(sizes).selection, history: false } }, sizes);
+  const p = loadSavedExportPrefs();
+  delete (globalThis as any).localStorage;
+  return p?.selection.favorites === true && p.selection.lyrics === true && p.selection.history === false && p.selection.chats === true;
+})());
 check("json keeps settings", parsed.settings?.theme === "dark");
 check("json keeps lyrics detail even when includeDetails=false", (() => {
   const p = buildExportPackage(snapshot, { format: "json", selection: fullSel, includeDetails: false }, { appVersion: "0.1.4", now });
@@ -378,6 +388,38 @@ try {
   threwEmpty = true;
 }
 check("empty data throws", threwEmpty);
+
+// 回歸：排成好幾行的詳細內容、說明裡的日文漢字、單獨讀音「は」、核心損壞的條目
+{
+  const base = snapshot.favorites[0];
+  const school = {
+    ...base,
+    title: "学校",
+    core: { ...base.core, headword: "学校", reading: "がっこう", meaning: "学校", special_note: null },
+    detail: [
+      '```json',
+      JSON.stringify({ type: "explanation", text: "日文寫成「学校」，中文说法一樣。" }, null, 2),
+      JSON.stringify({ type: "tip", text: "和「会社」不同。", terms: [{ ja: "会社", reading: "かいしゃ" }] }, null, 2),
+      '```',
+    ].join("\n"),
+  };
+  const tooth = { ...base, title: "歯", core: { ...base.core, headword: "歯", reading: "は", meaning: "牙齒" }, detail: null };
+  const broken = { ...base, title: "壊れた", core: null };
+  const lyr = { ...snapshot.lyrics[0], detail: JSON.stringify({ type: "line", i: "0", zh: "等待黎明" }, null, 2) };
+  const snap = { ...snapshot, favorites: [school, tooth, broken] as any, lyrics: [lyr, { ...lyr, title: "壊れた歌", core: null }] };
+  const build = (format: "markdown" | "csv" | "anki") =>
+    buildExportPackage(snap, { format, selection: fullSel, includeDetails: true }, { appVersion: "0.1.4", now });
+  const md = build("markdown");
+  const words = md.files.find((f) => f.path === "生字本.md")!.content;
+  check("multi-line detail exported", words.includes("### 說明") && words.includes("### 學習小提醒"), words);
+  check("japanese kanji kept in notes", words.includes("日文寫成「学校」") && words.includes("和「会社」不同"), words);
+  check("chinese meaning still traditional", words.includes("**學校**"), words);
+  check("multi-line lyrics exported", md.files.some((f) => f.path.startsWith("歌詞/") && f.content.includes("等待黎明")));
+  check("broken core does not block export", words.includes("壊れた"));
+  const csv = build("csv").files.find((f) => f.path === "生字本.csv")!.content;
+  check("single は is a word, not a particle", csv.includes("歯,は,Ha,"), csv);
+  check("anki survives broken core", build("anki").files.length > 0);
+}
 
 if (fails) {
   console.error(`${fails} check(s) failed`);

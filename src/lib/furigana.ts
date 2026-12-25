@@ -179,6 +179,12 @@ export function romaji(kana: string): string {
   return r.charAt(0).toUpperCase() + r.slice(1);
 }
 
+/** 整個詞（不是句子）的羅馬拼音：單獨一個「は」「へ」是詞本身（歯 ha、屁 he），不是助詞 wa／e。 */
+export function wordRomaji(reading: string): string {
+  const r = reading.trim();
+  return r === "は" ? "Ha" : r === "へ" ? "He" : romaji(r);
+}
+
 function romajiRaw(kana: string): string {
   const s = toHiragana(kana);
   let out = "";

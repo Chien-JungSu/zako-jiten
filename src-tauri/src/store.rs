@@ -371,8 +371,20 @@ pub fn normalize(s: &str) -> String {
     t.to_lowercase()
 }
 
+/// 句型的比對鍵：正規化後把「～」「~」統一成「〜」。同一個句型不管從句子卡（AI 可能寫「～てもいい」）
+/// 還是句型卡（一律「〜」）收藏都算同一筆。
+fn grammar_key(pattern: &str) -> String {
+    normalize(pattern).replace(['～', '~'], "〜")
+}
+
+/// 資料表裡已存的 grammar.key（舊資料可能是「～」「~」）換成同樣寫法的 SQL。
+const GRAMMAR_KEY_SQL: &str = "replace(replace(key, '～', '〜'), '~', '〜')";
+
 const ENTRY_COLS: &str =
     "id, key, kind, title, summary, core, detail, favorite, created_at, last_viewed";
+/// 列表用：不帶詳細內容（一筆可能好幾 KB，整本生字本一起送會很慢），打開詞條時再用 get 讀。
+const LIST_COLS: &str =
+    "id, key, kind, title, summary, core, NULL AS detail, favorite, created_at, last_viewed";
 
 fn row_to_entry(r: &rusqlite::Row) -> rusqlite::Result<Entry> {
     let core: String = r.get(5)?;
@@ -388,6 +400,26 @@ fn row_to_entry(r: &rusqlite::Row) -> rusqlite::Result<Entry> {
         created_at: r.get(8)?,
         last_viewed: r.get(9)?,
     })
+}
+
+/// 編號只增不減的資料表（見 Store::next_id）。
+#[derive(Clone, Copy)]
+enum IdTable {
+    Entries,
+    Chats,
+}
+
+impl IdTable {
+    /// （kv 的鍵, 目前用到的最大編號；詞條連已刪除、但還被對話或文法指到的編號也算）
+    fn sql(self) -> (&'static str, &'static str) {
+        match self {
+            IdTable::Entries => (
+                "entry_id_seq",
+                "COALESCE((SELECT MAX(id) FROM entries), 0), COALESCE((SELECT MAX(entry_id) FROM chats), 0), COALESCE((SELECT MAX(entry_id) FROM grammar), 0)",
+            ),
+            IdTable::Chats => ("chat_id_seq", "COALESCE((SELECT MAX(id) FROM chats), 0)"),
+        }
+    }
 }
 
 impl Store {
@@ -471,6 +503,7 @@ impl Store {
                created_at INTEGER NOT NULL,
                updated_at INTEGER NOT NULL
              );
+             CREATE INDEX IF NOT EXISTS idx_aliases_entry ON aliases(entry_id);
              PRAGMA foreign_keys=ON;",
         )?;
         // 舊版資料庫補欄位（已存在時會失敗，忽略）
@@ -483,7 +516,32 @@ impl Store {
         let _ = conn.execute("ALTER TABLE exam_mistakes ADD COLUMN exam_seq INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE exam_mistakes ADD COLUMN qno INTEGER NOT NULL DEFAULT 0", []);
         Self::backfill_exam_numbers(&conn)?;
+        // 記下目前用到的最大編號，之後刪掉最後一筆也不會重用（見 next_id）
+        for t in [IdTable::Entries, IdTable::Chats] {
+            let next = Self::next_id(&conn, t)?;
+            Self::remember_id(&conn, t, next - 1)?;
+        }
         Ok(Self { conn })
+    }
+
+    /// 下一個編號。SQLite 刪掉編號最大的一筆後，下一筆會拿到同一個編號；但對話（entry_id）、文法出處、
+    /// 還在背景跑的生成都用編號指回詞條，重用的話新查的詞會接上舊詞的對話、寫進舊詞的內容。
+    /// 所以編號只增不減，用過的最大值記在 kv。
+    fn next_id(conn: &Connection, t: IdTable) -> rusqlite::Result<i64> {
+        let (key, max) = t.sql();
+        conn.query_row(
+            &format!("SELECT MAX(COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key = ?1), 0), {max}) + 1"),
+            params![key],
+            |r| r.get(0),
+        )
+    }
+
+    fn remember_id(conn: &Connection, t: IdTable, id: i64) -> rusqlite::Result<()> {
+        conn.execute(
+            "INSERT INTO kv (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![t.sql().0, id.to_string()],
+        )?;
+        Ok(())
     }
 
     /// 舊版模擬考補編號（依 created_at、id 遞增），並回補既有錯題的考試編號與全卷題號。
@@ -581,14 +639,21 @@ impl Store {
         let key = normalize(key);
         let tx = self.conn.transaction()?;
         let t = now();
-        tx.execute(
-            "INSERT INTO entries (key, kind, title, summary, core, created_at, last_viewed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
-             ON CONFLICT(key) DO UPDATE SET last_viewed = excluded.last_viewed, in_history = 1",
-            params![key, kind, title, summary, core.to_string(), t],
-        )?;
-        let id: i64 =
-            tx.query_row("SELECT id FROM entries WHERE key = ?1", params![key], |r| r.get(0))?;
+        let existing: Option<i64> =
+            tx.query_row("SELECT id FROM entries WHERE key = ?1", params![key], |r| r.get(0)).optional()?;
+        let id = if let Some(id) = existing {
+            tx.execute("UPDATE entries SET last_viewed = ?2, in_history = 1 WHERE id = ?1", params![id, t])?;
+            id
+        } else {
+            let id = Self::next_id(&tx, IdTable::Entries)?;
+            tx.execute(
+                "INSERT INTO entries (id, key, kind, title, summary, core, created_at, last_viewed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![id, key, kind, title, summary, core.to_string(), t],
+            )?;
+            Self::remember_id(&tx, IdTable::Entries, id)?;
+            id
+        };
         for a in aliases.iter().map(|a| normalize(a)).filter(|a| !a.is_empty()) {
             tx.execute(
                 "INSERT OR IGNORE INTO aliases (alias, entry_id) VALUES (?1, ?2)",
@@ -620,10 +685,11 @@ impl Store {
         Ok(())
     }
 
-    pub fn toggle_favorite(&self, id: i64) -> rusqlite::Result<bool> {
+    /// 切換收藏。to 指定目標狀態時直接設成那個狀態（畫面上的愛心過時或連點兩下，也不會變成相反的結果）。
+    pub fn toggle_favorite(&self, id: i64, to: Option<bool>) -> rusqlite::Result<bool> {
         self.conn.execute(
-            "UPDATE entries SET favorite = 1 - favorite WHERE id = ?1",
-            params![id],
+            "UPDATE entries SET favorite = COALESCE(?2, 1 - favorite) WHERE id = ?1",
+            params![id, to.map(|v| v as i64)],
         )?;
         self.conn
             .query_row("SELECT favorite FROM entries WHERE id = ?1", params![id], |r| {
@@ -641,15 +707,19 @@ impl Store {
     /// 從「紀錄」刪除：收藏在生字本、或被文法頁用到（句型本身或收藏時的出處句子）的條目只移出紀錄、保留資料；
     /// 其他的整筆刪除。回傳是否真的刪除。
     pub fn remove_from_history(&self, id: i64) -> rusqlite::Result<bool> {
-        let keep: bool = self.conn.query_row(
-            "SELECT favorite = 1
-                 OR EXISTS (SELECT 1 FROM grammar WHERE entry_id = e.id)
-                 OR (e.kind = 'grammar' AND EXISTS (SELECT 1 FROM grammar g
-                       WHERE replace(replace(g.key, '～', '〜'), '~', '〜') = replace(replace(lower(replace(e.title, ' ', '')), '～', '〜'), '~', '〜')))
-             FROM entries e WHERE e.id = ?1",
-            params![id],
-            |r| r.get(0),
-        ).optional()?.unwrap_or(false);
+        let info: Option<(bool, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT favorite = 1 OR EXISTS (SELECT 1 FROM grammar WHERE entry_id = e.id), kind, title FROM entries e WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let keep = match info {
+            Some((true, ..)) => true,
+            Some((_, kind, title)) if kind == "grammar" => self.grammar_saved(&[title])?[0],
+            _ => false,
+        };
         if keep {
             self.conn.execute("UPDATE entries SET in_history = 0 WHERE id = ?1", params![id])?;
             Ok(false)
@@ -659,7 +729,7 @@ impl Store {
         }
     }
 
-    /// 列表：紀錄（全部查過的）、生字本（收藏的、歌詞以外）、歌詞（收藏的歌詞）。
+    /// 列表：紀錄（全部查過的）、生字本（收藏的、歌詞以外）、歌詞（收藏的歌詞）。limit 小於 0＝全部；不帶詳細內容。
     pub fn list(&self, favorites_only: bool, lyrics: bool, limit: i64) -> rusqlite::Result<Vec<Entry>> {
         let cond = if lyrics {
             "WHERE kind = 'lyrics' AND favorite = 1"
@@ -668,7 +738,7 @@ impl Store {
         } else {
             "WHERE in_history = 1"
         };
-        let sql = format!("SELECT {ENTRY_COLS} FROM entries {cond} ORDER BY last_viewed DESC LIMIT ?1");
+        let sql = format!("SELECT {LIST_COLS} FROM entries {cond} ORDER BY last_viewed DESC, id DESC LIMIT ?1");
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![limit], row_to_entry)?;
         rows.collect()
@@ -718,15 +788,17 @@ impl Store {
     /// 依選項清除資料，回傳各項清掉的筆數。
     pub fn clear(&self, o: &ClearOptions) -> rusqlite::Result<Cleared> {
         let mut c = Cleared::default();
+        // 全部成功才算數：中途失敗就整個還原，不會只刪一半
+        let tx = self.conn.unchecked_transaction()?;
         if o.details {
-            c.details = self.conn.execute("UPDATE entries SET detail = NULL WHERE detail IS NOT NULL AND kind != 'lyrics'", [])?;
+            c.details = tx.execute("UPDATE entries SET detail = NULL WHERE detail IS NOT NULL AND kind != 'lyrics'", [])?;
         }
         if o.lyrics {
-            self.conn.execute(
+            tx.execute(
                 "DELETE FROM aliases WHERE entry_id IN (SELECT id FROM entries WHERE kind = 'lyrics')",
                 [],
             )?;
-            c.lyrics = self.conn.execute("DELETE FROM entries WHERE kind = 'lyrics'", [])?;
+            c.lyrics = tx.execute("DELETE FROM entries WHERE kind = 'lyrics'", [])?;
         }
         let cond = match (o.history, o.favorites) {
             (true, true) => Some(" WHERE kind != 'lyrics'"),
@@ -735,26 +807,29 @@ impl Store {
             _ => None,
         };
         if let Some(cond) = cond {
-            self.conn.execute(
+            tx.execute(
                 &format!("DELETE FROM aliases WHERE entry_id IN (SELECT id FROM entries{cond})"),
                 [],
             )?;
-            c.entries = self.conn.execute(&format!("DELETE FROM entries{cond}"), [])?;
+            c.entries = tx.execute(&format!("DELETE FROM entries{cond}"), [])?;
         }
         if o.reco || cond.is_some() {
-            self.conn.execute("DELETE FROM kv WHERE key = 'reco'", [])?;
+            tx.execute("DELETE FROM kv WHERE key = 'reco'", [])?;
         }
         if o.grammar {
-            c.grammar = self.conn.execute("DELETE FROM grammar", [])?;
+            c.grammar = tx.execute("DELETE FROM grammar", [])?;
         }
         if o.chats {
-            c.chats = self.conn.execute("DELETE FROM chats", [])?;
+            c.chats = tx.execute("DELETE FROM chats", [])?;
         }
         if o.exams {
-            c.exams = self.conn.execute("DELETE FROM exams", [])?;
-            c.mistakes = self.conn.execute("DELETE FROM exam_mistakes", [])?;
-            self.conn.execute("DELETE FROM kv WHERE key = 'exam_seq'", [])?;
+            c.exams = tx.execute("DELETE FROM exams", [])?;
+            c.mistakes = tx.execute("DELETE FROM exam_mistakes", [])?;
+            tx.execute("DELETE FROM kv WHERE key = 'exam_seq'", [])?;
         }
+        tx.commit()?;
+        // SQLite 刪除後檔案不會自己變小；整理一次才真的把空間還給磁碟（失敗不影響刪除結果）
+        let _ = self.conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(c)
     }
 
@@ -773,11 +848,13 @@ impl Store {
                 return Ok(chat.id);
             }
         }
+        let id = Self::next_id(&self.conn, IdTable::Chats)?;
         self.conn.execute(
-            "INSERT INTO chats (title, context, entry_id, ref_key, messages, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-            params![chat.title, chat.context, chat.entry_id, chat.ref_key, chat.messages.to_string(), t],
+            "INSERT INTO chats (id, title, context, entry_id, ref_key, messages, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![id, chat.title, chat.context, chat.entry_id, chat.ref_key, chat.messages.to_string(), t],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        Self::remember_id(&self.conn, IdTable::Chats, id)?;
+        Ok(id)
     }
 
     fn chat_row(r: &rusqlite::Row) -> rusqlite::Result<Chat> {
@@ -1147,11 +1224,16 @@ impl Store {
         Ok(())
     }
 
-    /// 收藏或取消收藏一個文法句型；回傳收藏後的狀態。
-    pub fn grammar_toggle(&self, g: &Grammar) -> rusqlite::Result<bool> {
-        let key = normalize(&g.pattern);
-        let removed = self.conn.execute("DELETE FROM grammar WHERE key = ?1", params![key])?;
-        if removed > 0 {
+    /// 收藏或取消收藏一個文法句型；回傳收藏後的狀態。to 指定目標狀態時：要收藏、已經收藏過就原樣保留
+    /// （不蓋掉收藏時的說明與出處句子）；要取消就刪除。
+    pub fn grammar_toggle(&self, g: &Grammar, to: Option<bool>) -> rusqlite::Result<bool> {
+        let key = grammar_key(&g.pattern);
+        let saved = self.grammar_saved(std::slice::from_ref(&g.pattern))?[0];
+        if to.unwrap_or(!saved) == saved {
+            return Ok(saved);
+        }
+        if saved {
+            self.conn.execute(&format!("DELETE FROM grammar WHERE {GRAMMAR_KEY_SQL} = ?1"), params![key])?;
             return Ok(false);
         }
         self.conn.execute(
@@ -1176,10 +1258,10 @@ impl Store {
 
     /// 這些句型各自是否已收藏。
     pub fn grammar_saved(&self, patterns: &[String]) -> rusqlite::Result<Vec<bool>> {
-        let mut stmt = self.conn.prepare("SELECT 1 FROM grammar WHERE key = ?1")?;
+        let mut stmt = self.conn.prepare(&format!("SELECT 1 FROM grammar WHERE {GRAMMAR_KEY_SQL} = ?1"))?;
         patterns
             .iter()
-            .map(|p| stmt.exists(params![normalize(p)]))
+            .map(|p| stmt.exists(params![grammar_key(p)]))
             .collect()
     }
 
@@ -1350,14 +1432,14 @@ mod tests {
         let plain = s.save_core("b|び", "word", "b", "", &v, &[]).unwrap();
         let sent = s.save_core("私は日本語を勉強します", "sentence", "私は日本語を勉強します", "", &v, &[]).unwrap();
         let pat = s.save_core("文法|〜てもいい", "grammar", "〜てもいい", "", &v, &[]).unwrap();
-        s.toggle_favorite(fav.id).unwrap();
+        s.toggle_favorite(fav.id, None).unwrap();
         let g = |p: &str, id: Option<i64>| Grammar {
             id: 0, pattern: p.into(), explain: String::new(), terms: serde_json::json!([]), example_ja: String::new(),
             example_reading: String::new(), example_zh: String::new(), example_tokens: serde_json::json!([]),
             jlpt: String::new(), entry_id: id, created_at: 0,
         };
-        s.grammar_toggle(&g("〜を勉強する", Some(sent.id))).unwrap();
-        s.grammar_toggle(&g("～てもいい", None)).unwrap();
+        s.grammar_toggle(&g("〜を勉強する", Some(sent.id)), None).unwrap();
+        s.grammar_toggle(&g("～てもいい", None), None).unwrap();
         assert!(!s.remove_from_history(fav.id).unwrap());
         assert!(!s.remove_from_history(sent.id).unwrap());
         assert!(!s.remove_from_history(pat.id).unwrap());
@@ -1369,6 +1451,93 @@ mod tests {
         assert_eq!(s.list(false, false, 50).unwrap().len(), 1);
     }
 
+    fn temp_store(tag: &str) -> (std::path::PathBuf, Store) {
+        let dir = std::env::temp_dir().join(format!("zako-{tag}-{}-{}", std::process::id(), now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::open(&dir.join("t.db")).unwrap();
+        (dir, s)
+    }
+
+    fn grammar(pattern: &str, example: &str, entry_id: Option<i64>) -> Grammar {
+        serde_json::from_value(serde_json::json!({ "pattern": pattern, "example_ja": example, "entry_id": entry_id })).unwrap()
+    }
+
+    /// 刪掉最後一筆再查新詞，不能拿到同一個編號（否則會接上舊詞的對話、背景生成也會寫錯詞條）
+    #[test]
+    fn ids_are_never_reused() {
+        let (dir, mut s) = temp_store("ids");
+        let v = serde_json::json!({});
+        let chat = |entry: i64| -> Chat { serde_json::from_value(serde_json::json!({ "title": "t", "entry_id": entry })).unwrap() };
+        let a = s.save_core("猫|ねこ", "word", "猫", "", &v, &["猫".into()]).unwrap();
+        let c = s.chat_save(&chat(a.id)).unwrap();
+        s.delete(a.id).unwrap();
+        let b = s.save_core("犬|いぬ", "word", "犬", "", &v, &[]).unwrap();
+        assert_ne!(a.id, b.id);
+        assert!(s.chat_for_entry(b.id).unwrap().is_none(), "新詞不能接上舊詞的對話");
+        s.save_detail(a.id, "舊詞的背景生成").unwrap();
+        assert!(s.get(b.id).unwrap().unwrap().detail.is_none());
+        s.chat_delete(c).unwrap();
+        assert_ne!(s.chat_save(&chat(b.id)).unwrap(), c);
+        // 全部清除、重開 App 之後也一樣；同一個詞重查仍是同一筆
+        s.clear(&ClearOptions { history: true, chats: true, ..Default::default() }).unwrap();
+        drop(s);
+        let mut s = Store::open(&dir.join("t.db")).unwrap();
+        let d = s.save_core("鳥|とり", "word", "鳥", "", &v, &[]).unwrap();
+        assert!(d.id > b.id);
+        assert_eq!(s.save_core("鳥|とり", "word", "鳥", "", &v, &[]).unwrap().id, d.id);
+        // 升級前的資料庫（沒有記錄最大編號）：打開後刪掉最後一筆也不重用
+        s.conn.execute("DELETE FROM kv", []).unwrap();
+        drop(s);
+        let mut s = Store::open(&dir.join("t.db")).unwrap();
+        s.delete(d.id).unwrap();
+        assert!(s.save_core("魚|さかな", "word", "魚", "", &v, &[]).unwrap().id > d.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 「～」「〜」「~」是同一個句型；指定目標狀態時不會因為畫面過時而刪掉已收藏的內容
+    #[test]
+    fn grammar_wave_dash_and_target_state() {
+        let (dir, s) = temp_store("wave");
+        assert!(s.grammar_toggle(&grammar("～てもいい", "見てもいい", Some(3)), None).unwrap());
+        assert_eq!(s.grammar_saved(&["〜てもいい".into(), "~てもいい".into()]).unwrap(), vec![true, true]);
+        assert!(s.grammar_toggle(&grammar("〜てもいい", "", None), Some(true)).unwrap());
+        let l = s.grammar_list().unwrap();
+        assert_eq!((l.len(), l[0].example_ja.as_str(), l[0].entry_id), (1, "見てもいい", Some(3)));
+        assert!(!s.grammar_toggle(&grammar("〜てもいい", "", None), None).unwrap());
+        assert!(!s.grammar_toggle(&grammar("〜てもいい", "", None), Some(false)).unwrap());
+        assert!(s.grammar_list().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn favorite_target_state_and_full_list() {
+        let (dir, mut s) = temp_store("favto");
+        let v = serde_json::json!({});
+        for i in 0..620 {
+            let e = s.save_core(&format!("詞{i}|し"), "word", &format!("詞{i}"), "", &v, &[]).unwrap();
+            assert!(s.toggle_favorite(e.id, Some(true)).unwrap());
+            assert!(s.toggle_favorite(e.id, Some(true)).unwrap(), "再按一次同樣的目標不會變成取消");
+            s.save_detail(e.id, "{}").unwrap();
+        }
+        let all = s.list(true, false, -1).unwrap();
+        assert_eq!(all.len(), 620);
+        assert!(all.iter().all(|e| e.detail.is_none()), "清單不帶詳細內容");
+        assert_eq!(s.list(true, false, 500).unwrap().len(), 500);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_gives_space_back() {
+        let (dir, mut s) = temp_store("vacuum");
+        let e = s.save_core("大|だい", "word", "大", "", &serde_json::json!({}), &[]).unwrap();
+        s.save_detail(e.id, &"x".repeat(3_000_000)).unwrap();
+        s.clear(&ClearOptions { details: true, ..Default::default() }).unwrap();
+        let used: u64 = std::fs::read_dir(&dir).unwrap().flatten().map(|f| f.metadata().unwrap().len()).sum();
+        assert!(used < 500_000, "清除後檔案要變小（{used}）");
+        assert!(s.get(e.id).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn sizes_track_each_item_and_clear() {
         let dir = std::env::temp_dir().join(format!("zako-size-{}", std::process::id()));
@@ -1378,7 +1547,7 @@ mod tests {
         let v = serde_json::json!({"meaning":"放入"});
         let a = s.save_core("入れる|いれる", "word", "入れる", "放入", &v, &["いれる".into()]).unwrap();
         s.save_core("本|ほん", "word", "本", "書", &v, &[]).unwrap();
-        s.toggle_favorite(a.id).unwrap();
+        s.toggle_favorite(a.id, None).unwrap();
         s.kv_set("reco", "[\"猫\"]").unwrap();
         let z = s.sizes().unwrap();
         assert_eq!((z.history.count, z.favorites.count, z.reco.count, z.details.count), (1, 1, 1, 0));
@@ -1399,8 +1568,8 @@ mod tests {
         let l = s.save_core("歌|42", "lyrics", "星の歌", "歌手", &core, &["歌|星之歌".into()]).unwrap();
         s.save_detail(w.id, "{}").unwrap();
         s.save_detail(l.id, "{\"type\":\"line\"}").unwrap();
-        s.toggle_favorite(w.id).unwrap();
-        s.toggle_favorite(l.id).unwrap();
+        s.toggle_favorite(w.id, None).unwrap();
+        s.toggle_favorite(l.id, None).unwrap();
         // 生字本不含歌詞；歌詞頁只有歌詞；紀錄兩者都有
         assert_eq!(s.list(true, false, 10).unwrap().iter().map(|e| e.id).collect::<Vec<_>>(), vec![w.id]);
         assert_eq!(s.list(false, true, 10).unwrap().iter().map(|e| e.id).collect::<Vec<_>>(), vec![l.id]);
@@ -1437,7 +1606,7 @@ mod tests {
         assert_eq!(s.find("放進去").unwrap().unwrap().id, a.id);
         assert_eq!(s.find(" いれる ").unwrap().unwrap().id, a.id);
         assert_eq!(s.list(false, false, 10).unwrap().len(), 1);
-        assert!(s.toggle_favorite(a.id).unwrap());
+        assert!(s.toggle_favorite(a.id, None).unwrap());
         assert_eq!(s.list(true, false, 10).unwrap().len(), 1);
 
         // 清除：詳細內容只清快取；紀錄不含生字本；生字本可單獨清
@@ -1465,15 +1634,15 @@ mod tests {
             "pattern": "〜てください", "explain": "請求對方做某事", "example_ja": "見てください"
         }))
         .unwrap();
-        assert!(s.grammar_toggle(&g).unwrap());
+        assert!(s.grammar_toggle(&g, None).unwrap());
         assert_eq!(s.grammar_saved(&[" 〜てください".into(), "〜たい".into()]).unwrap(), vec![true, false]);
         let list = s.grammar_list().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].example_ja, "見てください");
         // 同一個句型再按一次就是取消收藏
-        assert!(!s.grammar_toggle(&g).unwrap());
+        assert!(!s.grammar_toggle(&g, None).unwrap());
         assert!(s.grammar_list().unwrap().is_empty());
-        s.grammar_toggle(&g).unwrap();
+        s.grammar_toggle(&g, None).unwrap();
         s.clear(&ClearOptions { history: true, favorites: true, ..Default::default() }).unwrap();
         assert_eq!(s.grammar_list().unwrap().len(), 1);
         s.clear(&ClearOptions { grammar: true, ..Default::default() }).unwrap();
@@ -1853,7 +2022,7 @@ mod tests {
             .save_core("入れる|いれる", "word", "入れる", "放入", &serde_json::json!({"kind":"word","headword":"入れる","reading":"いれる","pos":"一段動詞","meaning":"放入"}), &["いれる".into(), "放進去".into()])
             .unwrap();
         s.save_detail(fav.id, "{\"type\":\"explanation\",\"text\":\"說明\"}").unwrap();
-        s.toggle_favorite(fav.id).unwrap();
+        s.toggle_favorite(fav.id, None).unwrap();
         // 移除出紀錄但保留在生字本：in_history = false 仍需匯出
         assert!(!s.remove_from_history(fav.id).unwrap());
 
@@ -1880,7 +2049,7 @@ mod tests {
             entry_id: Some(hist.id),
             created_at: 0,
         };
-        s.grammar_toggle(&g).unwrap();
+        s.grammar_toggle(&g, None).unwrap();
 
         let chat = Chat {
             id: 0,

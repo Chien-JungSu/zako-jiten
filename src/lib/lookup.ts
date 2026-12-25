@@ -272,9 +272,13 @@ export function lookupCore(
         if (core.tags?.includes("作品名稱") && !searched && core.title_source !== "literal") core.title_source = null;
       }
       const save = async (a: Parameters<typeof api.saveCore>[0]) => {
-        if (stale) await api.remove(stale.id);
+        if (stale) {
+          // 重讀一次收藏狀態：等 AI 的這段時間可能在生字本改過
+          stale.favorite = (await api.get(stale.id))?.favorite ?? false;
+          await api.remove(stale.id);
+        }
         const saved = (await api.saveCore(a)) as Entry<Core>;
-        if (stale?.favorite && !saved.favorite) saved.favorite = await api.toggleFavorite(saved.id);
+        if (stale?.favorite && !saved.favorite) saved.favorite = await api.toggleFavorite(saved.id, true);
         return saved;
       };
       if (core.kind === "word") {

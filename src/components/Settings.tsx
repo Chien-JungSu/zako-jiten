@@ -620,7 +620,7 @@ function ExportData({ sizes }: { sizes: DataSizes | null }) {
   const updatePrefs = (next: ExportPrefs) => {
     setStatus(null);
     setPrefs(next);
-    saveExportPrefs(next);
+    saveExportPrefs(next, sizes);
   };
 
   const toggleCat = (key: ExportCategory) => {
@@ -791,6 +791,8 @@ function ClearData({ sizes, onReload }: { sizes: DataSizes | null; onReload: () 
   const picked = CLEAR_ITEMS.filter((i) => sel[i.key]);
   const sum = (items: typeof CLEAR_ITEMS) => items.reduce((n, i) => n + (sizes?.[i.key]?.bytes ?? 0), 0);
   const toggle = (k: keyof ClearOptions) => {
+    if (busy) return;
+    setMsg(null);
     setAsking(false);
     setSel((s) => ({ ...s, [k]: !s[k] }));
   };
@@ -882,7 +884,7 @@ function ClearData({ sizes, onReload }: { sizes: DataSizes | null; onReload: () 
             <span>確定刪除：{picked.map((i) => i.label).join("、")}？</span>
             <div className="data-btns">
               <button className="btn danger" disabled={busy} onClick={run}>確定刪除</button>
-              <button className="btn" onClick={() => setAsking(false)}>取消</button>
+              <button className="btn" disabled={busy} onClick={() => setAsking(false)}>取消</button>
             </div>
           </div>
         ) : (

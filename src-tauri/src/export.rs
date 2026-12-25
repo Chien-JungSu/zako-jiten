@@ -182,7 +182,11 @@ pub fn save_to_dir(dir: &Path, req: ExportSaveRequest) -> Result<ExportSaved, St
         let stem = sanitize_segment(&req.single_name, "ZAKO辞典-匯出", 60);
         let path = unique_path_in_dir(dir, &stem, ext)?;
         let bytes = req.files[0].content.as_bytes();
-        std::fs::write(&path, bytes).map_err(|x| format!("存檔失敗：{x}"))?;
+        if let Err(x) = std::fs::write(&path, bytes) {
+            // 磁碟滿了之類寫到一半：不留下看起來正常、其實不完整的備份檔
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("存檔失敗：{x}"));
+        }
         let filename = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

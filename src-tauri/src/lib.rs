@@ -197,23 +197,23 @@ async fn ai_cli_status(app: tauri::AppHandle) -> R<Vec<cli::CliStatus>> {
 // ---------- 清除（測試用） ----------
 
 /// 依選項清除資料（設定頁「資料」）。朗讀音檔在 app cache，這裡處理。
-#[tauri::command]
+#[tauri::command(async)]
 fn data_clear(app: tauri::AppHandle, state: State<AppState>, options: store::ClearOptions) -> R<store::Cleared> {
     let mut r = state.store.lock().unwrap().clear(&options).map_err(e)?;
     if options.audio {
         if let Ok(dir) = app.path().app_cache_dir() {
             let tts = dir.join("tts");
-            r.audio_files = count_files(&tts);
-            if tts.exists() {
-                std::fs::remove_dir_all(&tts).map_err(e)?;
-            }
+            // 正在播放的音檔可能刪不掉：資料庫已經清好了，略過刪不掉的檔案，回報實際刪掉的數量
+            let before = count_files(&tts);
+            remove_files(&tts);
+            r.audio_files = before - count_files(&tts).min(before);
         }
     }
     Ok(r)
 }
 
-/// 設定頁「資料」：各清除項目佔用的空間。
-#[tauri::command]
+/// 設定頁「資料」（async：不在主執行緒跑，資料多時視窗才不會卡住）：各清除項目佔用的空間。
+#[tauri::command(async)]
 fn data_sizes(app: tauri::AppHandle, state: State<AppState>) -> R<store::DataSizes> {
     let mut s = state.store.lock().unwrap().sizes().map_err(e)?;
     if let Ok(dir) = app.path().app_cache_dir() {
@@ -242,7 +242,7 @@ fn attach_dict_accents(entries: &mut [store::ExportEntry]) {
 }
 
 /// 設定頁「資料」：依選項讀取完整匯出快照（單字補上重音辭典結果供外部格式使用）。
-#[tauri::command]
+#[tauri::command(async)]
 fn data_export_snapshot(state: State<AppState>, options: store::ExportSnapshotOptions) -> R<store::ExportSnapshot> {
     let mut snap = state.store.lock().unwrap().export_snapshot(&options).map_err(e)?;
     attach_dict_accents(&mut snap.favorites);
@@ -251,7 +251,7 @@ fn data_export_snapshot(state: State<AppState>, options: store::ExportSnapshotOp
 }
 
 /// 設定頁「資料」：把前端組好的匯出檔案存進「下載」（單檔直存、多檔自動包成 .zip）。
-#[tauri::command]
+#[tauri::command(async)]
 fn data_export_save(app: tauri::AppHandle, request: export::ExportSaveRequest) -> R<export::ExportSaved> {
     let dir = download_dir(&app)?;
     export::save_to_dir(&dir, request)
@@ -272,6 +272,19 @@ fn dir_size(dir: &std::path::Path) -> (u64, u64) {
             })
         })
         .unwrap_or((0, 0))
+}
+
+/// 逐一刪除資料夾內容，刪不掉的略過。
+fn remove_files(dir: &std::path::Path) {
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = f.path();
+        if p.is_dir() {
+            remove_files(&p);
+        } else {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
 }
 
 fn count_files(dir: &std::path::Path) -> usize {
@@ -453,8 +466,8 @@ fn chat_delete(state: State<AppState>, id: i64) -> R<()> {
 }
 
 #[tauri::command]
-fn grammar_toggle(state: State<AppState>, item: store::Grammar) -> R<bool> {
-    state.store.lock().unwrap().grammar_toggle(&item).map_err(e)
+fn grammar_toggle(state: State<AppState>, item: store::Grammar, to: Option<bool>) -> R<bool> {
+    state.store.lock().unwrap().grammar_toggle(&item, to).map_err(e)
 }
 
 #[tauri::command]
@@ -607,8 +620,8 @@ fn entry_touch(state: State<AppState>, id: i64) -> R<()> {
 }
 
 #[tauri::command]
-fn entry_toggle_favorite(state: State<AppState>, id: i64) -> R<bool> {
-    state.store.lock().unwrap().toggle_favorite(id).map_err(e)
+fn entry_toggle_favorite(state: State<AppState>, id: i64, to: Option<bool>) -> R<bool> {
+    state.store.lock().unwrap().toggle_favorite(id, to).map_err(e)
 }
 
 #[tauri::command]

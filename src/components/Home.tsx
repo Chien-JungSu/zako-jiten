@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, Entry, FormatError, isFormatError, notifyHistoryChanged, onDataChanged, onHistoryChanged, parseJson, streamAI } from "../lib/api";
+import { api, Entry, FormatError, isFormatError, notifyHistoryChanged, onDataChanged, onFavoritesChanged, onHistoryChanged, parseJson, streamAI } from "../lib/api";
 import { GenFailure } from "./Detail";
 import { Core, GrammarCore, lookupCore, patternKey, SEARCH_MODES, SearchMode } from "../lib/lookup";
 import { Dropdown } from "./Dropdown";
@@ -165,6 +165,8 @@ export function Home({
   useEffect(refreshHistory, [refreshHistory]);
   useEffect(() => onDataChanged(refreshHistory), [refreshHistory]);
   useEffect(() => onHistoryChanged(refreshHistory), [refreshHistory]);
+  // 在生字本、文法、歌詞或模擬考頁改了收藏：「最近查過」的愛心同步更新
+  useEffect(() => onFavoritesChanged(refreshHistory), [refreshHistory]);
   useEffect(() => {
     setInput("");
     setError(null);
@@ -416,7 +418,8 @@ export function EntryList({
   }, [gSig]);
   useEffect(() => {
     loadG();
-    return onDataChanged(loadG);
+    const off = [onDataChanged(loadG), onFavoritesChanged(loadG)];
+    return () => off.forEach((f) => f());
   }, [loadG]);
   if (!entries.length) return <p className="muted">{empty}</p>;
   return (
@@ -442,8 +445,9 @@ export function EntryList({
                 title={on ? "從文法取消收藏" : "收藏到文法"}
                 onClick={async (ev) => {
                   ev.stopPropagation();
-                  const saved = on ? (await api.grammarList()).find((g) => patternKey(g.pattern) === k) : null;
-                  const now = await toggleGrammarEntry(e as Entry<Core>, saved);
+                  // 清單不帶詳細內容，收藏時的例句要從完整的詞條拿
+                  const full = on ? null : await api.get(e.id);
+                  const now = await toggleGrammarEntry((full ?? e) as Entry<Core>, null, !on);
                   setGSaved((m) => ({ ...m, [k]: now }));
                   onChanged();
                 }}
@@ -457,7 +461,7 @@ export function EntryList({
             title={e.favorite ? "取消收藏" : "收藏"}
             onClick={async (ev) => {
               ev.stopPropagation();
-              await api.toggleFavorite(e.id);
+              await api.toggleFavorite(e.id, !e.favorite);
               onChanged();
             }}
           >
@@ -478,7 +482,7 @@ export function EntryList({
           )}
           {allowDelete && confirmId === e.id && (
             <span className="row-confirm" onClick={(ev) => ev.stopPropagation()}>
-              <span className="muted small">{e.favorite || e.kind === "grammar" ? "收藏會保留，只從紀錄移除" : "從紀錄刪除？"}</span>
+              <span className="muted small">{(e.kind === "grammar" ? gSaved[patternKey((e.core as GrammarCore).pattern ?? e.title)] : e.favorite) ? "收藏會保留，只從紀錄移除" : "從紀錄刪除？"}</span>
               <button className="btn small" onClick={() => setConfirmId(null)}>取消</button>
               <button
                 className="btn small danger"
