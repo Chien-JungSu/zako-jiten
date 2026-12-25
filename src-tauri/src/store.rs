@@ -1262,6 +1262,25 @@ impl Store {
         Ok(true)
     }
 
+    /// 收藏句型時例句還沒生成：之後補上。已經有例句、或從句子收藏的不動，回傳有沒有補到。
+    pub fn grammar_fill_example(
+        &self,
+        pattern: &str,
+        ja: &str,
+        reading: &str,
+        zh: &str,
+        tokens: &serde_json::Value,
+    ) -> rusqlite::Result<bool> {
+        let n = self.conn.execute(
+            &format!(
+                "UPDATE grammar SET example_ja = ?2, example_reading = ?3, example_zh = ?4, example_tokens = ?5
+                 WHERE {GRAMMAR_KEY_SQL} = ?1 AND example_ja = '' AND entry_id IS NULL"
+            ),
+            params![grammar_key(pattern), ja, reading, zh, tokens.to_string()],
+        )?;
+        Ok(n > 0)
+    }
+
     /// 這些句型各自是否已收藏。
     pub fn grammar_saved(&self, patterns: &[String]) -> rusqlite::Result<Vec<bool>> {
         let mut stmt = self.conn.prepare(&format!("SELECT 1 FROM grammar WHERE {GRAMMAR_KEY_SQL} = ?1"))?;
@@ -1512,6 +1531,21 @@ mod tests {
         assert!(!s.grammar_toggle(&grammar("〜てもいい", "", None), None).unwrap());
         assert!(!s.grammar_toggle(&grammar("〜てもいい", "", None), Some(false)).unwrap());
         assert!(s.grammar_list().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 例句還沒生成就收藏：之後補上，已有例句的不覆寫
+    #[test]
+    fn grammar_example_filled_later() {
+        let (dir, s) = temp_store("gfill");
+        let toks = serde_json::json!([{ "text": "食べて" }]);
+        let fill = |ja: &str| s.grammar_fill_example("～てもいい", ja, "たべてもいい", "可以吃", &toks).unwrap();
+        assert!(!fill("食べてもいい"), "沒收藏時不新增");
+        s.grammar_toggle(&grammar("〜てもいい", "", None), Some(true)).unwrap();
+        assert!(fill("食べてもいい"));
+        assert!(!fill("見てもいい"));
+        let l = s.grammar_list().unwrap();
+        assert_eq!((l.len(), l[0].example_ja.as_str(), &l[0].example_tokens), (1, "食べてもいい", &toks));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

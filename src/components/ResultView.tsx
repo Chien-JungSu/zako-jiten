@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, Entry, Grammar, onFavoritesChanged } from "../lib/api";
 import { isLinux, systemTtsName, useOs } from "../lib/platform";
 import {
+  completedSections,
   Core,
   GrammarCore,
   isDetailComplete,
@@ -61,7 +62,11 @@ function useDetail(entry: Entry<Core>) {
       return { text: entry.detail! };
     }
     // 只有核心、詳細未完成的條目：接著補
-    runJob(key, entry.title, entry.id, (onText, partial, signal) => streamDetail(entry, onText, partial, signal), usableDetail(entry.detail));
+    runJob(key, entry.title, entry.id, (onText, partial, signal) => {
+      const job = streamDetail(entry, onText, partial, signal);
+      // 中斷時例句可能已經寫好，所以成功或失敗都補
+      return entry.kind === "grammar" ? job.finally(() => fillGrammarExample(entry).catch(() => {})) : job;
+    }, usableDetail(entry.detail));
     return null;
   };
   const j = useJob(key, start);
@@ -310,18 +315,38 @@ export function SentenceCard({ entry, ...a }: { entry: Entry<Core> } & ResultAct
 /** 收藏或取消收藏句型條目到「文法」頁（句型卡與列表的愛心共用）；saved 是已收藏的那筆，保留出處句子。 */
 export async function toggleGrammarEntry(entry: Entry<Core>, saved?: Grammar | null, to?: boolean) {
   const c = entry.core as GrammarCore;
-  const ex = parseDetail(entry.detail ?? "").sections.get("examples")?.items?.[0];
+  // 畫面上的 entry 是開卡時的內容，剛生成的例句只在資料庫裡
+  const fresh = await api.get(entry.id).catch(() => null);
+  const ex = firstExample(entry, fresh?.detail ?? entry.detail);
   return api.grammarToggle({
     pattern: c.pattern,
     explain: clean(c.meaning),
     terms: knownTerms(c),
-    example_ja: saved?.example_ja ?? clean(ex?.ja ?? ""),
-    example_reading: saved?.example_reading ?? String(ex?.reading ?? ""),
-    example_zh: saved?.example_zh ?? clean(ex?.zh ?? ""),
-    example_tokens: saved?.example_tokens ?? (Array.isArray(ex?.tokens) ? ex.tokens : []),
+    example_ja: saved?.example_ja ?? ex.example_ja,
+    example_reading: saved?.example_reading ?? ex.example_reading,
+    example_zh: saved?.example_zh ?? ex.example_zh,
+    example_tokens: saved?.example_tokens ?? ex.example_tokens,
     jlpt: c.jlpt ?? "",
     entry_id: saved?.entry_id ?? null,
   }, to);
+}
+
+/** 詳細內容的第一個例句；例句那段還沒寫完時是空的。 */
+function firstExample(entry: Entry<Core>, detail: string | null) {
+  const done = completedSections(detail ?? "", entry.kind, entry.core).includes("examples");
+  const ex = done ? parseDetail(detail ?? "").sections.get("examples")?.items?.[0] : null;
+  return {
+    example_ja: clean(ex?.ja ?? ""),
+    example_reading: String(ex?.reading ?? ""),
+    example_zh: clean(ex?.zh ?? ""),
+    example_tokens: Array.isArray(ex?.tokens) ? ex.tokens : [],
+  };
+}
+
+/** 例句還沒生成就收藏的句型：例句寫好後補進文法頁（已經有例句的不動）。 */
+async function fillGrammarExample(entry: Entry<Core>) {
+  const ex = firstExample(entry, (await api.get(entry.id))?.detail ?? null);
+  if (ex.example_ja) await api.grammarFillExample((entry.core as GrammarCore).pattern, ex);
 }
 
 /** 句型卡：版面和單字卡一樣（標籤、句型本體、讀音與接續、核心意思、詳細內容）。 */
@@ -338,6 +363,8 @@ export function GrammarCard({ entry, ...a }: { entry: Entry<Core> } & ResultActi
         const g = l.find((g) => patternKey(g.pattern) === patternKey(c.pattern)) ?? null;
         setHasSource(!!g?.entry_id && !!(await api.get(g.entry_id).catch(() => null)));
         setSaved(g);
+        // 以前漏存例句的收藏，打開時補上（補好會送 favorites-changed 重新載入）
+        if (g && !g.example_ja) fillGrammarExample(entry).catch(() => {});
       })
       .catch(() => setSaved(null));
   useEffect(() => {

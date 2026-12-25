@@ -628,6 +628,11 @@ export const api = {
   /** 切換文法收藏；to 指定目標狀態，已收藏時再收藏不會蓋掉原本的說明與出處句子 */
   grammarToggle: (item: Omit<Grammar, "id" | "created_at">, to?: boolean) =>
     invoke<boolean>("grammar_toggle", { item, to: to ?? null }).then(notifyFavoritesChanged),
+  /** 只補還沒有例句的收藏；有補到才通知各頁重新載入。 */
+  grammarFillExample: (pattern: string, ex: Pick<Grammar, "example_ja" | "example_reading" | "example_zh" | "example_tokens">) =>
+    invoke<boolean>("grammar_fill_example", { pattern, ja: ex.example_ja, reading: ex.example_reading, zh: ex.example_zh, tokens: ex.example_tokens }).then(
+      (filled) => (filled ? notifyFavoritesChanged(filled) : filled),
+    ),
   grammarSaved: (patterns: string[]) => invoke<boolean[]>("grammar_saved", { patterns }),
   grammarList: () => invoke<Grammar[]>("grammar_list"),
   grammarDelete: (id: number) => invoke<void>("grammar_delete", { id }).then(notifyFavoritesChanged),

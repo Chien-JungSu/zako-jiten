@@ -476,6 +476,18 @@ fn grammar_toggle(state: State<AppState>, item: store::Grammar, to: Option<bool>
 }
 
 #[tauri::command]
+fn grammar_fill_example(
+    state: State<AppState>,
+    pattern: String,
+    ja: String,
+    reading: String,
+    zh: String,
+    tokens: serde_json::Value,
+) -> R<bool> {
+    state.store.lock().unwrap().grammar_fill_example(&pattern, &ja, &reading, &zh, &tokens).map_err(e)
+}
+
+#[tauri::command]
 fn grammar_saved(state: State<AppState>, patterns: Vec<String>) -> R<Vec<bool>> {
     state.store.lock().unwrap().grammar_saved(&patterns).map_err(e)
 }
@@ -1098,6 +1110,7 @@ pub fn run() {
             debug_log_tail,
             sys_info,
             grammar_toggle,
+            grammar_fill_example,
             grammar_saved,
             grammar_list,
             grammar_delete,
