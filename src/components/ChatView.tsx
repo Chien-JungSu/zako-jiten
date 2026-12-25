@@ -263,7 +263,8 @@ export function ChatView({
   }, [draft, draftId]);
   useEffect(() => {
     const el = scroller.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    // 還沒有訊息時停在最上面，矮視窗才看得到完整的頭像與範例
+    if (el && stick.current) el.scrollTop = messages.length || streaming !== null ? el.scrollHeight : 0;
   }, [messages.length, streaming, searching, error]);
   useEffect(() => {
     mounted.current = true;
