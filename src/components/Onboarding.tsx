@@ -31,7 +31,7 @@ const STEPS: { id: StepId; label: string }[] = [
 // 略過時的提示：沒設定會影響哪些功能
 const BASE_WARN: Partial<Record<StepId, string>> = {
   ai: "還沒有可用的 AI（沒有 API key，也沒找到本機 CLI）。查辭典、依紀錄推薦和問ZAKO先生都需要 AI，略過的話這些功能無法使用。",
-  chain: "使用順序裡還沒有可用的模型。查辭典、依紀錄推薦和問ZAKO先生會顯示「尚未設定模型」而無法使用。",
+  chain: "使用順序裡還沒有可用的模型。查辭典、依紀錄推薦和問ZAKO先生會顯示「尚未選擇模型」而無法使用。",
   search: "關掉網路搜尋後，AI 不會先上網查證。作品名稱、網路流行用法這類較新的內容可能過時或不正確，作品的中文名稱也會標成「未經查證」。",
 };
 
@@ -52,6 +52,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   const [vvInfo, setVvInfo] = useState<InstallInfo | null>(null);
   const [hasTavily, setHasTavily] = useState(false);
   const id = STEPS[step].id;
+  const modal = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     refreshEngine();
@@ -59,6 +60,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   }, []);
   useEffect(() => {
     setWarned(null);
+    modal.current?.scrollTo(0, 0); // 小視窗捲到下面後換步驟，從頭開始看
     if (id === "search" || id === "done") api.searchKeyStatus().then(setHasTavily).catch(() => {});
     if (id === "ai" || id === "chain" || id === "done") {
       pr.refreshKeys();
@@ -79,8 +81,9 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
     playClip("greeting");
   }, [id]);
   const anyReady = Object.values(pr.ready).some(Boolean);
-  const chainReady = s.chain.some((m) => m.model.trim() && pr.ready[m.provider]);
-  const voiceOk = st === "running" || st === "installed" || engine.busy || s.voicevoxConsent === "accepted";
+  const usable = s.chain.find((m) => m.model.trim() && pr.ready[m.provider]);
+  const chainReady = !!usable;
+  const voiceOk = st === "running" || st === "installed" || engine.busy;
   const ok: Record<StepId, boolean> = {
     welcome: true,
     theme: true,
@@ -93,10 +96,12 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
 
   const finish = async () => {
     // 朗讀沒裝也沒同意：記成「不要」，之後開 App 不再另外詢問
-    if (!voiceOk && s.voicevoxConsent === "unasked") await saveSettings({ voicevoxConsent: "declined" });
-    await saveSettings({ onboarded: true });
-    dismissInstalled(); // 導覽裡已經通知過
-    onClose();
+    try {
+      await saveSettings({ onboarded: true, ...(!voiceOk && s.voicevoxConsent === "unasked" ? { voicevoxConsent: "declined" as const } : {}) });
+    } finally {
+      dismissInstalled(); // 導覽裡已經通知過
+      onClose();
+    }
   };
   const next = () => {
     if (!ok[id] && WARN[id] && warned !== id) {
@@ -153,7 +158,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
           title="確認使用順序"
           desc="第一個是主要模型。它在開始回答前失敗（沒 key、額度用完、服務異常）時，會自動改用下一個，API 與本機 CLI 可以混著排。"
         />
-        <ChainList keys={pr.ready} />
+        <ChainList keys={pr.ready} empty="還沒有模型。按「上一步」選好模型後按「新增模型」。" />
       </>
     );
   } else if (id === "search") {
@@ -166,7 +171,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
         <Row label="查證" info="優先用供應商內建的搜尋（各家另收搜尋費用）。內建搜尋不能用時，改用 DuckDuckGo、Tavily、維基百科。">
           <Toggle checked={s.webSearch} onChange={(v) => saveSettings({ webSearch: v })} label="AI 沒把握時先上網查證" />
         </Row>
-        {s.webSearch && <TavilyRow />}
+        {s.webSearch && <TavilyRow onStatus={setHasTavily} />}
         {s.webSearch && !hasTavily && (
           <p className="ob-note">
             Tavily key 是選填。沒填時，內建搜尋不能用（例如 Gemini 免費方案）就只用 DuckDuckGo 和維基百科，冷門的作品或用語可能查不到。
@@ -188,9 +193,9 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
         />
         {st === "running" || st === "installed" ? (
           <p className="ob-ok"><Icon name="check" size={16} /> 已找到 VOICEVOX，不用另外安裝。</p>
-        ) : busy || s.voicevoxConsent === "accepted" ? (
+        ) : busy ? (
           <p className="ob-ok">
-            <Icon name="check" size={16} /> 正在背景安裝：{busy ? progressText(engine) : "準備中…"}。可以直接按「下一步」繼續設定，裝好會通知你；
+            <Icon name="check" size={16} /> 正在背景安裝：{progressText(engine)}。可以直接按「下一步」繼續設定，裝好會通知你；
             {linux
               ? `完成前會暫時改用${systemTtsName(os)}（多數 Linux 無內建日文語音）。`
               : "完成前會用 Windows 內建語音。"}
@@ -204,8 +209,9 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
         ) : (
           <>
             <VoicevoxSpace info={vvInfo} />
+            {engine.error && <p className="error-text">安裝沒有完成：{engine.error}</p>}
             <button className="btn primary" disabled={!vvInfo || spaceShort(vvInfo)} onClick={installVoice}>
-              安裝 VOICEVOX
+              {engine.error ? "重新安裝 VOICEVOX" : "安裝 VOICEVOX"}
             </button>
           </>
         )}
@@ -221,8 +227,8 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
       {
         label: "AI",
         ok: chainReady,
-        text: chainReady
-          ? `主要模型：${s.chain[0].model}（${providerName(s.chain[0].provider)}${isCli(s.chain[0].provider) ? "，本機 CLI" : ""}）`
+        text: usable
+          ? `${usable === s.chain[0] ? "主要模型" : "可用的模型"}：${usable.model}（${providerName(usable.provider)}${isCli(usable.provider) ? "，本機 CLI" : ""}）`
           : WARN.chain!,
       },
       { label: "網路搜尋", ok: s.webSearch, text: s.webSearch ? (hasTavily ? "開啟，備用搜尋含 Tavily。" : "開啟。") : WARN.search! },
@@ -258,7 +264,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   return (
     <div className="modal-back" role="dialog" aria-modal="true" aria-label="首次使用導覽">
       {id === "done" && <Confetti />}
-      <div className="modal onboard">
+      <div className="modal onboard" ref={modal}>
         <ol className="ob-steps" aria-label="步驟">
           {STEPS.map((x, i) => (
             <li key={x.id} className={i === step ? "on" : i < step ? "past" : undefined} aria-current={i === step ? "step" : undefined}>
@@ -268,7 +274,8 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
           ))}
         </ol>
         <div className="ob-body">{body}</div>
-        {warned === id && WARN[id] && (
+        <div className="ob-bottom">
+        {warned === id && skipping && (
           <div className="ob-warn" role="alert">
             <Icon name="alert" size={16} />
             <span>{WARN[id]}之後可以到「設定」補上。</span>
@@ -290,6 +297,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
               {step === 0 ? "開始設定" : skipping ? (warned === id ? "仍要略過" : "略過") : "下一步"}
             </button>
           )}
+        </div>
         </div>
       </div>
     </div>

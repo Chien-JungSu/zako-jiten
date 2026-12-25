@@ -553,7 +553,7 @@ b.kun { color: var(--kun); }
 
 
 /* ---------- 設定頁 ---------- */
-.set-title { font-size: 22px; margin: 4px 0 18px; }
+.set-title { font-size: 22px; margin: 0; }
 .set-card { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 18px 22px 8px; margin-bottom: 18px; }
 .set-head { display: flex; gap: 12px; align-items: flex-start; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .set-head h2 { font-size: 16px; margin: 2px 0 2px; }
@@ -905,6 +905,7 @@ b.kun { color: var(--kun); }
 
 /* 設定：診斷資訊 */
 .diag-box { margin: 0 0 8px; padding: 10px 12px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); font-family: inherit; }
+.set-line > .diag-box { flex: 1 1 100%; margin: 0; }
 .set-msg { margin: 8px 0 0; }
 
 /* 打開詞條時ZAKO先生的問候泡泡（浮動按鈕正上方） */
@@ -927,7 +928,7 @@ b.kun { color: var(--kun); }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------- 設定：標題列、外觀 ---------- */
-.set-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.set-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
 .set-title-row .btn { display: inline-flex; align-items: center; gap: 6px; }
 
 /* ---------- 首次啟動導覽 ---------- */
@@ -951,6 +952,8 @@ b.kun { color: var(--kun); }
 .ob-ok { display: flex; align-items: center; gap: 6px; color: var(--ok); font-weight: 600; }
 .ob-warn { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; padding: 10px 14px; border-radius: 12px; background: var(--special-bg); border: 1px solid var(--special-line); color: var(--text); font-size: 13.5px; line-height: 1.6; }
 .ob-warn svg { flex: none; margin-top: 2px; color: var(--special-line); }
+/* 視窗矮時內容可捲動，提示與「上一步／下一步」固定在下緣，不用捲到底才看得到 */
+.ob-bottom { position: sticky; bottom: -18px; z-index: 5; margin-bottom: -18px; padding-bottom: 18px; background: var(--panel); }
 .ob-foot { display: flex; align-items: center; gap: 8px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
 /* 上一步／下一步（略過、開始使用）同尺寸：同高、同字級、同最小寬度 */
 .ob-foot .btn { height: 42px; min-width: 112px; padding: 0 22px; font-size: 15px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
@@ -962,7 +965,8 @@ b.kun { color: var(--kun); }
 .modal.onboard .space { margin-bottom: 10px; }
 @media (max-width: 640px) {
   .ob-label { display: none; }
-  .ob-steps li.on .ob-label { display: block; }
+  .ob-steps li.on .ob-label { display: block; overflow: visible; max-width: none; }
+  .ob-bottom { bottom: -16px; margin-bottom: -16px; padding-bottom: 16px; }
   .modal.onboard { padding: 16px; }
   .ob-summary li { grid-template-columns: 24px 1fr; }
   .ob-summary li span:last-child { grid-column: 2; }

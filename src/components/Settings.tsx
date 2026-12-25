@@ -1,5 +1,5 @@
 import { ComboInput, Dropdown } from "./Dropdown";
-import { ReactNode, useEffect, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { diagnostics, issueUrl } from "../lib/feedback";
 import { useDevBuild } from "../lib/channel";
@@ -72,6 +72,41 @@ export function Link({ href, children }: { href: string; children: ReactNode }) 
   return <button className="link-btn" onClick={() => openUrl(href)}>{children}</button>;
 }
 
+/** 數字欄位：打字途中（清空、只打了一半）不存，範圍內的值才存；離開欄位時夾回範圍，空白則還原。 */
+function NumberInput({ value, min, max, step, className, ariaLabel, onChange }: {
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  className: string;
+  ariaLabel: string;
+  onChange: (n: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = (n: number) => n !== value && onChange(n);
+  return (
+    <input
+      className={className}
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={draft ?? value}
+      aria-label={ariaLabel}
+      onChange={(e) => {
+        setDraft(e.target.value);
+        const n = Number(e.target.value);
+        if (e.target.value && Number.isInteger(n) && n >= min && n <= max) save(n);
+      }}
+      onBlur={() => {
+        const n = Math.round(Number(draft));
+        if (draft && Number.isFinite(n)) save(Math.min(max, Math.max(min, n)));
+        setDraft(null);
+      }}
+    />
+  );
+}
+
 /** API key 欄位：狀態標籤＋輸入＋儲存／移除。key 存在 Windows 認證管理員或 Linux 系統鑰匙圈（Secret Service）。 */
 function KeyInput({ has, placeholder, onSave, onDelete, onError }: {
   has: boolean;
@@ -129,13 +164,15 @@ function KeyInput({ has, placeholder, onSave, onDelete, onError }: {
 
 // ---------- AI 供應商 ----------
 
-export function ProviderPanel({ id, keyUrl, hasKey, onKeyChanged, cli }: {
+export function ProviderPanel({ id, keyUrl, hasKey, onKeyChanged, cli, detecting = false }: {
   id: Provider;
   keyUrl: string;
   hasKey: boolean;
   onKeyChanged: () => void;
   /** 本機 CLI 的偵測結果（API 供應商為 undefined） */
   cli?: CliStatus;
+  /** 正在偵測本機 CLI */
+  detecting?: boolean;
 }) {
   const os = useOs();
   const linux = isLinux(os);
@@ -148,21 +185,21 @@ export function ProviderPanel({ id, keyUrl, hasKey, onKeyChanged, cli }: {
   const picked = s.models[id] ?? "";
   const [confirmInstall, setConfirmInstall] = useState(false);
   const [installMsg, setInstallMsg] = useState<string | null>(null);
-  useEffect(() => {
-    setConfirmInstall(false);
-    setInstallMsg(null);
-    setKeyErr(null);
-  }, [id]);
+  // 只採用最後一次讀取的結果（換 key、移除 key 時，較早的回應作廢）
+  const seq = useRef(0);
 
   const loadModels = async () => {
+    const my = ++seq.current;
     setMsg("讀取模型清單中…");
     try {
       const list = await api.listModels(id);
+      if (my !== seq.current) return;
       setModels(list);
       setMsg(list.length ? null : "沒有取得任何模型");
-      const model = picked || list[0];
+      const cur = getSettings();
+      // 讀設定裡最新的值：等清單時使用者可能已經自己輸入了模型
+      const model = cur.models[id] || list[0];
       if (model) {
-        const cur = getSettings();
         // 第一次設定時，自動把挑好的模型當主要模型
         await saveSettings({
           models: { ...cur.models, [id]: model },
@@ -170,11 +207,12 @@ export function ProviderPanel({ id, keyUrl, hasKey, onKeyChanged, cli }: {
         });
       }
     } catch (e) {
-      setMsg(String(e));
+      if (my === seq.current) setMsg(String(e));
     }
   };
 
   useEffect(() => {
+    seq.current++;
     setModels([]);
     setMsg(null);
     if (hasKey) loadModels();
@@ -196,7 +234,9 @@ export function ProviderPanel({ id, keyUrl, hasKey, onKeyChanged, cli }: {
           info={`在背景執行電腦上已登入的 ${meta.name}，用它自己的登入與額度，不需要 API key。第一次使用前請先在終端機執行一次「${meta.exe}」完成登入。${meta.note ? meta.note : ""}`}
           hint={cli?.path ? cli.path : undefined}
         >
-          {cli?.path ? (
+          {!cli && detecting ? (
+            <span className="cli-missing">偵測中…</span>
+          ) : cli?.path ? (
             <span className="cli-ok">已找到{cli.version ? `（${cli.version}）` : ""}</span>
           ) : (
             <>
@@ -209,7 +249,7 @@ export function ProviderPanel({ id, keyUrl, hasKey, onKeyChanged, cli }: {
               )}
             </>
           )}
-          <button className="btn ghost" onClick={onKeyChanged}>重新偵測</button>
+          <button className="btn ghost" disabled={detecting} onClick={onKeyChanged}>{cli && detecting ? "偵測中…" : "重新偵測"}</button>
         </Row>
       ) : null}
       {meta?.cli && confirmInstall && installCmd && !cli?.path && (
@@ -266,6 +306,7 @@ export function ProviderPanel({ id, keyUrl, hasKey, onKeyChanged, cli }: {
           onSave={async (k) => {
             await api.setKey(id, k);
             onKeyChanged();
+            if (hasKey) loadModels(); // 換成新的 key：用新 key 重讀清單，清掉舊 key 的錯誤訊息
           }}
           onDelete={async () => {
             await api.deleteKey(id);
@@ -303,7 +344,7 @@ export function ProviderPanel({ id, keyUrl, hasKey, onKeyChanged, cli }: {
 }
 
 /** 使用順序：第一個是主要模型，失敗時依序改用下一個（可跨供應商）。 */
-export function ChainList({ keys }: { keys: Record<string, boolean> }) {
+export function ChainList({ keys, empty = "還沒有模型。在上面選好模型後按「新增模型」。" }: { keys: Record<string, boolean>; empty?: string }) {
   const s = useSettings();
   const move = (i: number, d: number) => {
     const c = [...s.chain];
@@ -313,7 +354,7 @@ export function ChainList({ keys }: { keys: Record<string, boolean> }) {
   return (
     <Row label="使用順序" info="由上到下使用。上面的模型在開始回答前失敗（沒 key、額度用完、服務異常）就自動改用下一個，可以跨供應商。">
       {s.chain.length === 0 ? (
-        <span className="set-text muted">還沒有模型。在上面選好模型後按「新增模型」。</span>
+        <span className="set-text muted">{empty}</span>
       ) : (
         <ol className="chain-list">
           {s.chain.map((m, i) => (
@@ -321,7 +362,7 @@ export function ChainList({ keys }: { keys: Record<string, boolean> }) {
               <span className="chain-no">{i + 1}</span>
               <span className="chain-name">
                 <b>{m.model}</b>
-                <span className="muted">{providerName(m.provider)}{keys[m.provider] ? "" : isCli(m.provider) ? "・找不到 CLI" : "・未設定 key"}</span>
+                <span className="muted">{providerName(m.provider)}{/* 還在偵測時（undefined）先不下結論 */ keys[m.provider] !== false ? "" : isCli(m.provider) ? "・找不到 CLI" : "・未設定 key"}</span>
               </span>
               {i === 0 && <span className="badge ok">主要</span>}
               <button className="icon-btn" disabled={i === 0} onClick={() => move(i, -1)} title="往上移"><Icon name="up" size={16} /></button>
@@ -343,10 +384,17 @@ export function ChainList({ keys }: { keys: Record<string, boolean> }) {
 
 // ---------- 網路搜尋 ----------
 
-export function TavilyRow() {
+export function TavilyRow({ onStatus }: { onStatus?: (has: boolean) => void }) {
   const [has, setHas] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const refresh = () => api.searchKeyStatus().then(setHas).catch(() => setHas(false));
+  const refresh = () =>
+    api
+      .searchKeyStatus()
+      .catch(() => false)
+      .then((v) => {
+        setHas(v);
+        onStatus?.(v);
+      });
   useEffect(() => {
     refresh();
   }, []);
@@ -388,7 +436,14 @@ function EngineRow() {
     refreshEngine();
     api.voicevoxInstallInfo().then((i) => setOwned(i.owned)).catch(() => {});
   };
-  useEffect(refresh, [v.busy]);
+  useEffect(() => {
+    // 開始安裝或啟動：收起「已解除安裝」訊息與確認列
+    if (v.busy) {
+      setMsg(null);
+      setConfirm(false);
+    }
+    refresh();
+  }, [v.busy]);
   const st = v.status;
   const text = v.busy
     ? progressText(v)
@@ -437,6 +492,7 @@ function EngineRow() {
               className="btn danger"
               onClick={async () => {
                 setConfirm(false);
+                setMsg("解除安裝中…");
                 try {
                   await api.voicevoxUninstall();
                   await saveSettings({ voicevoxConsent: "declined" });
@@ -519,7 +575,7 @@ function UpdateRows() {
         </Row>
       )}
       {u.phase === "error" && u.error && <div className="error-box">{u.error}</div>}
-      <Row label="自動檢查" info="開 App 時檢查有沒有新版本（一天最多一次），有新版時視窗下方會出現提示，不會自動安裝。">
+      <Row label="自動檢查" info="開 App 時檢查有沒有新版本（一天最多一次），有新版時會跳出提示，不會自動安裝。">
         <Toggle checked={s.autoUpdate} onChange={(v) => saveSettings({ autoUpdate: v })} label="開啟時自動檢查更新" />
       </Row>
     </>
@@ -528,11 +584,12 @@ function UpdateRows() {
 
 function FeedbackRows() {
   const devBuild = useDevBuild();
+  const s = useSettings();
   const [diag, setDiag] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   useEffect(() => {
     diagnostics().then(setDiag);
-  }, []);
+  }, [s.chain, s.webSearch, s.voicevoxConsent, s.voicevoxStyle]);
   const copy = async (text: string, what: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -563,7 +620,7 @@ function FeedbackRows() {
       </Row>
       <Row label="除錯記錄" info="記錄每次網路搜尋用的關鍵字與結果筆數（debug.log），不含 API key 與對話內容。複製時會再遮罩 key、email 與使用者資料夾名稱；貼到回報前請再確認一次。">
         <div className="set-line">
-          <button className="btn ghost" onClick={() => api.debugLogTail(200).then((t) => (t.trim() ? copy(t, "最近 200 行除錯記錄（已遮罩）") : setMsg("目前沒有除錯記錄")))}>
+          <button className="btn ghost" onClick={() => api.debugLogTail(200).then((t) => (t.trim() ? copy(t, "最近 200 行除錯記錄（已遮罩）") : setMsg("目前沒有除錯記錄"))).catch((e) => setMsg(String(e)))}>
             <Icon name="copy" size={15} /> 複製除錯記錄
           </button>
           <button className="btn ghost" onClick={() => api.openDebugLog().then((d) => setMsg(`記錄資料夾：${d}`)).catch((e) => setMsg(String(e)))}>
@@ -791,6 +848,7 @@ function ClearData({ sizes, onReload }: { sizes: DataSizes | null; onReload: () 
   const sum = (items: typeof CLEAR_ITEMS) => items.reduce((n, i) => n + (sizes?.[i.key]?.bytes ?? 0), 0);
   const toggle = (k: keyof ClearOptions) => {
     setAsking(false);
+    setMsg(null);
     setSel((s) => ({ ...s, [k]: !s[k] }));
   };
   const run = async () => {
@@ -915,20 +973,35 @@ export function useProviderReady() {
   const [keys, setKeys] = useState<Record<string, boolean>>({});
   const [clis, setClis] = useState<CliStatus[]>([]);
   const refreshKeys = () => api.keyStatus().then(setKeys).catch(() => {});
-  const refreshCli = () => api.cliStatus().then(setClis).catch(() => setClis([]));
+  // 偵測要逐一執行各 CLI 的 --version，可能要好幾秒
+  const [detecting, setDetecting] = useState(true);
+  const running = useRef(false);
+  const refreshCli = () => {
+    if (running.current) return;
+    running.current = true;
+    setDetecting(true);
+    api
+      .cliStatus()
+      .then(setClis)
+      .catch(() => setClis([]))
+      .finally(() => {
+        running.current = false;
+        setDetecting(false);
+      });
+  };
   useEffect(() => {
     refreshKeys();
     refreshCli();
   }, []);
   const ready: Record<string, boolean> = { ...keys };
   for (const c of clis) ready[c.provider] = !!c.path;
-  return { ready, clis, refreshKeys, refreshCli };
+  return { ready, clis, detecting, refreshKeys, refreshCli };
 }
 
 /** AI 供應商：下拉選單（API／本機 CLI 分組）＋目前供應商的 key 與模型（設定頁與首次導覽共用）。 */
 export function ProviderSection({ pr }: { pr: ReturnType<typeof useProviderReady> }) {
   const s = useSettings();
-  const { ready, clis, refreshKeys, refreshCli } = pr;
+  const { ready, clis, detecting, refreshKeys, refreshCli } = pr;
   const current = PROVIDERS.find((p) => p.id === s.provider) ?? PROVIDERS[0];
   return (
     <>
@@ -950,12 +1023,15 @@ export function ProviderSection({ pr }: { pr: ReturnType<typeof useProviderReady
           }))}
         />
       </Row>
+      {/* key：換供應商就整塊重來，沒存的 API key、模型清單與錯誤訊息不會帶到另一家 */}
       <ProviderPanel
+        key={current.id}
         id={current.id}
         keyUrl={current.keyUrl}
         hasKey={!!ready[current.id]}
         onKeyChanged={current.cli ? refreshCli : refreshKeys}
         cli={clis.find((c) => c.provider === current.id)}
+        detecting={detecting}
       />
     </>
   );
@@ -968,8 +1044,10 @@ function LyricsModelRow() {
   const chain = s.chain.filter((m) => m.model.trim());
   if (!chain.length) return null;
   const fast = lyricsPrefer();
+  // 指定的模型已從使用順序移除時，和沒指定一樣走「自動」
+  const auto = s.lyricsModel !== "chain" && !chain.some((m) => `${m.provider}|${m.model}` === s.lyricsModel);
   const opts = [
-    { value: "fast", label: `自動（速度型優先${s.lyricsModel === "fast" || !s.lyricsModel ? `：${fast ? fast.model : "使用順序裡沒有，照順序"}` : ""}）` },
+    { value: "fast", label: `自動（速度型優先${auto ? `：${fast ? fast.model : "使用順序裡沒有，照順序"}` : ""}）` },
     { value: "chain", label: "照使用順序" },
     ...chain.map((m) => ({ value: `${m.provider}|${m.model}`, label: `${providerName(m.provider)}・${m.model}${FAST_MODEL.test(m.model) ? "（速度型）" : ""}` })),
   ];
@@ -1052,15 +1130,14 @@ function TokenLimitRows() {
         const hint = low ? `最少 ${fmt(TOKEN_MIN)}，太低時內容會被截斷。` : parts.length ? parts.join("；") : undefined;
         return (
           <Row key={f.id} label={f.label} info={f.info} hint={hint}>
-            <input
+            <NumberInput
               className="narrow tok-input"
-              type="number"
               min={TOKEN_MIN}
               max={TOKEN_MAX}
               step={500}
               value={v}
-              aria-label={`${f.label}輸出上限`}
-              onChange={(e) => saveSettings({ tokenLimits: { ...s.tokenLimits, [f.id]: Number(e.target.value) || 0 } })}
+              ariaLabel={`${f.label}輸出上限`}
+              onChange={(n) => saveSettings({ tokenLimits: { ...getSettings().tokenLimits, [f.id]: n } })}
             />
             <span className="muted small">tokens</span>
             {v !== DEFAULT_TOKEN_LIMITS[f.id] && (
@@ -1187,11 +1264,13 @@ export function SettingsPage() {
       <Card icon="volume" title="朗讀">
         <EngineRow />
         <Row label="聲音" info="style ID 5 是ずんだもん（セクシー）。" hint={vv}>
-          <input
+          <NumberInput
             className="narrow"
-            type="number"
+            min={0}
+            max={2147483647}
             value={s.voicevoxStyle}
-            onChange={(e) => saveSettings({ voicevoxStyle: Number(e.target.value) || 0 })}
+            ariaLabel="聲音 style ID"
+            onChange={(n) => saveSettings({ voicevoxStyle: n })}
           />
           <button className="btn ghost" onClick={() => speak("めいちょう", 0)}>
             <Icon name="volume" size={15} /> 試聽
