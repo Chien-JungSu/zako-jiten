@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   buildQuestionSegments,
   ensureQuestionToks,
@@ -14,7 +14,7 @@ const RATES = [0.8, 1.0, 1.2] as const;
 
 /**
  * 聽解音訊播放器：
- * - 實戰模式：限播 1 次（開始播就算 1 次，中途換題也不能重聽；沒有停止鈕，避免誤按）
+ * - 實戰模式：限播 1 次（開始出聲就算一次，中途停止或切題也不能重播；沒出聲不算）
  * - 練習模式：不限重播，支援 0.8x / 1.0x / 1.2x 語速調整與暫停
  * - 考中隱藏原文稿，只顯示目前說話角色標籤（旁白／男性／女性）與聲波指示
  */
@@ -34,24 +34,19 @@ export function ExamAudioPlayer({
   const [st, setSt] = useState<PlaybackState>({ status: "idle", role: null, turnIndex: -1, segmentIndex: -1, engine: null });
   const [rate, setRate] = useState<number>(1.0);
   const ctrlRef = useRef<ExamAudioController | null>(null);
-  const counted = useRef(true);
-  // 播放要好幾十秒，中間考生會作答：計次時要用最新的 onPlayed，不能用按下播放當時的
+  const playedThisRun = useRef(false);
+  // 播放途中會作答：播完時要用最新的 onPlayed，用開始播放時那個會把途中選的答案蓋掉
   const onPlayedRef = useRef(onPlayed);
   onPlayedRef.current = onPlayed;
-  const count = () => {
-    if (counted.current) return;
-    counted.current = true;
-    onPlayedRef.current();
-  };
-  const playable = !!(question.dialogue?.length || question.spoken_question?.text || question.situation || question.voice_options?.length);
+
+  const segments = useMemo(() => buildQuestionSegments(question), [question]);
 
   useEffect(() => {
     const ctrl = new ExamAudioController((next) => {
       setSt(next);
-      if (!practice && next.status === "playing") count();
       onTurnChange?.(next.turnIndex);
     });
-    ctrl.setRate(rate); // 換題會換新的控制器，語速要帶過去
+    ctrl.setRate(rate); // 切到下一題是新的播放器，要沿用選好的語速
     ctrlRef.current = ctrl;
     return () => {
       ctrl.stop();
@@ -70,17 +65,24 @@ export function ExamAudioPlayer({
   const startPlay = async () => {
     const ctrl = ctrlRef.current;
     if (locked || !ctrl) return;
-    const segments = buildQuestionSegments(await ensureQuestionToks(question));
+    // 情境說明和剛串流出來的題目還沒有分詞，播放前補上
+    const ready = buildQuestionSegments(await ensureQuestionToks(question));
     if (ctrlRef.current !== ctrl) return; // 分詞時已經換題
-    counted.current = false;
-    ctrl.playSegments(segments, count);
+    playedThisRun.current = false;
+    const count = () => {
+      if (playedThisRun.current) return;
+      playedThisRun.current = true;
+      onPlayedRef.current();
+    };
+    // 實戰：開始出聲就算；練習：聽完才加次數
+    ctrl.playSegments(ready, practice ? count : undefined, practice ? undefined : count);
   };
 
   return (
     <div className={`ex-audio${isBusy ? " playing" : ""}${locked ? " locked" : ""}`}>
       <div className="ex-audio-main">
         {st.status === "idle" ? (
-          <button type="button" className="btn primary ex-play-btn" disabled={locked || !playable} onClick={startPlay}>
+          <button type="button" className="btn primary ex-play-btn" disabled={locked || !segments.length} onClick={startPlay}>
             <Icon name={locked ? "check" : "play"} size={16} />
             {locked ? "已播放（實戰限播 1 次）" : playCount > 0 ? "再聽一次" : "播放聽解音檔"}
           </button>
@@ -95,11 +97,9 @@ export function ExamAudioPlayer({
                 <Icon name="pause" size={16} /> 暫停
               </button>
             )}
-            {practice && (
-              <button type="button" className="btn" onClick={() => ctrlRef.current?.stop()}>
-                <Icon name="stop" size={16} /> 停止
-              </button>
-            )}
+            <button type="button" className="btn" onClick={() => ctrlRef.current?.stop()}>
+              <Icon name="stop" size={16} /> 停止
+            </button>
           </div>
         )}
 
@@ -112,9 +112,10 @@ export function ExamAudioPlayer({
             </>
           )}
           {st.status === "paused" && <span className="muted small">已暫停</span>}
-          {st.status === "idle" && !locked && (
+          {st.status === "idle" && st.error && <span className="error-text small">{st.error}</span>}
+          {st.status === "idle" && !st.error && !locked && (
             <span className="muted small">
-              {practice ? `不限重播（已聽 ${playCount} 次）` : "實戰模式僅播放 1 次，播放中換題也不能重聽"}
+              {practice ? `不限重播（已聽 ${playCount} 次）` : "實戰模式只播放 1 次，中途停止也算，請專心聆聽"}
             </span>
           )}
         </div>

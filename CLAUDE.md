@@ -144,7 +144,7 @@
 - 等級與考科：支援 N5～N1 全等級與「文字・語彙」「文法」「讀解」「聽解」四大考科。四種模式：`full` 完整模擬考（38 題：語彙 12、文法 10、讀解 8、聽解 8；N5/N4 45 分、N3 50 分、N2/N1 55 分）、`section` 單科練習（8～12 題，12～15 分）、`quick` 快速測驗（12 題，15 分）、`mistakes` 錯題重練（直接讀本機 SQLite `exam_mistakes` 5～20 題立即開考）。
 - 考場換題列（使用者 2026-12-25 要求）：`ExamRunner` 的 `nextStep` 決定右側按鈕：同科還有題目或後面還有考科（含排隊中、出題中、失敗）＝「下一題」；這科還在出題、下一題沒好＝停用的「下一題出題中…」；整份考卷最後一題＝「交卷」，一律先跳確認視窗（和「下一題」同位置，防連點誤交）；右方向鍵不會交卷。
 - 出題來源與背景預產：後端 `jlpt.rs`（`jlpt_sample`、`jlpt_levels`）從內建 `data/jlpt.tsv`（8,039 詞）隨機抽種子詞彙給 AI；可勾選融入個人生字本／文法／錯題（約 30%）。各科獨立以 JSON Lines 逐題串流（`examGen.ts`、`examJobs.ts`），第一科開始即可進考場作答，其餘科目背景自動排隊預產並即時存進 SQLite；切頁不中斷，失敗科目保留已產題目並顯示 `GenFailure` 可單獨重試；重試規則和歌詞整理相同（`retriable`、最多自動重試 2 次、等 2／4 秒，期間顯示 `GenRetrying`），自動或手動重試都只補還沒出的題目（`remainingPlan`、`mergeExamParts`），已有題目的 id 與作答不變；正常結束但題數不足時自動補一次；題目用 `parseJsonLines` 容錯解析，一題都讀不到丟 `FormatError`，總評缺 summary 自動重問一次（回歸在 `check:json`）；背景完成／失敗／截斷時送出 `exam-job` 事件彈 `NoticeModal`。
-- 聽解配音與播放（`tts.rs` 的 `tts_speakers`、`examAudio.ts`、`ExamAudioPlayer.tsx`）：VOICEVOX 啟動時查詢 `/speakers` 自動指派「旁白／男性／女性／男性 2／女性 2」聲線，未開時退回 Web Speech API（微調 pitch）。所有送 VOICEVOX 的文字必經 `resolveLineKana`＋`speechKana` 驗證無漢字，絕不把漢字丟給引擎。考中隱藏原文稿；實戰限播 1 次，練習不限重播且支援 `0.8x / 1.0x / 1.2x` 語速。
+- 聽解配音與播放（`tts.rs` 的 `tts_speakers`、`examAudio.ts`、`ExamAudioPlayer.tsx`）：VOICEVOX 啟動時查詢 `/speakers` 自動指派「旁白／男性／女性／男性 2／女性 2」聲線，未開時退回 Web Speech API（微調 pitch）。所有送 VOICEVOX 的文字必經 `resolveLineKana`＋`speechKana` 驗證無漢字，絕不把漢字丟給引擎。考中隱藏原文稿；實戰限播 1 次（開始出聲就算一次，中途停止、切題也算；合成或播放失敗、還沒出聲不算），練習不限重播且支援 `0.8x / 1.0x / 1.2x` 語速。
 - 實戰與練習／振假名防雷（`ExamText.tsx`）：實戰倒數歸零自動交卷、交卷才看解析、N3～N1 不標振假名、N5/N4 僅對超出等級的非考點漢字標輔助讀音；練習不限時可暫停、可開「逐題即時對答案」、可開關非考點振假名。硬性防雷：`kanji_reading` 題型的 `【...】` 考點詞在任何模式皆絕不顯示 `<rt>`。
 - 計分與 ZAKO先生總評（`examScoring.ts`、`EXAM_REVIEW_SYSTEM`）：`full` 模式套用官方 JLPT 180 分制與各科門檻（N1/N2/N3 三大項各 60、門檻 19、總分 100/90/95；N4/N5 120＋60、門檻 38/19、總分 90/80），明標「模擬換算分（非官方 IRT 計分）」；合格播放 `Confetti`。交卷後由 AI 生成結構化 JSON「ZAKO先生總評與補強建議」（套用 8.1 角色語氣，低分認真鼓勵），存入資料庫不重算。
 - 檢討與資料聯動：逐題檢討使用 `TokenLine`（本機 `morph_tokenize`）可點字開小卡；每題附「問ZAKO先生這題」浮動對話（`ExamZakoPanel.tsx`，以 `chats.ref_key = "exam:<examId>:q:<qId>"` 透過 `chat_for_ref` 關聯續聊）；文法題可直接收藏到文法頁／開句型卡；聽解逐字稿支援逐句重聽；支援「分享成績圖片」（`ExamShare.tsx`，沿用 `ShareCard` 與 `share_image_save`）與「匯出考卷／解析 PDF」（`ExamPdf.tsx`，獨立 `html.print-exam`／`.exam-print` 與 `exam_pdf_save`，左勾選右第一頁即時預覽＋`paginate` 分頁）。
@@ -153,7 +153,7 @@
   - 題目解析：正解讀不出來（漏寫、超出範圍、文字）整題不採用，不可以預設成第一個；選項去重後正解用文字對回來；★ 位置以題幹為準；讀解／文章文法找不到文章就不採用；題目與文章 id 帶考科字首（`scopedId`），避免各科撞號。被丟掉的題目由補題補回。
   - 存檔：背景出題只用 `exam_save_sections` 寫題目（只限進行中的考卷），不可以先讀再整筆 `exam_save`；`exam_save` 更新不到（已刪除）時不新增；考卷 id 不重用（`exam_last_id`），錯題出處與對話 `ref_key` 都靠它。重試失敗科目時其他科還在出題就排隊。
   - 錯題鍵：讀解、聽解、文章文法的題幹常常相同，鍵加內容雜湊（`examMistakes.ts` 的 `mistakeKey`，交卷時計算）；重練組卷用 `buildDrillSections`（題目與文章 id 重複時換新的）。
-  - 聽解讀音以 AI 的 `reading` 為準，本機分詞只用來把助詞改念わ／え；分詞缺讀音的詞（2時、12月）不可以跳過不念。實戰「限播 1 次」從開始播放就計次，沒有停止鈕。
+  - 聽解讀音以 AI 的 `reading` 為準，本機分詞只用來把助詞改念わ／え；分詞缺讀音的詞（2時、12月）不可以跳過不念。
   - 總評用 `runExamReview`（同一份考卷只跑一次、自己存檔），離開成績頁後不可以寫進畫面上的另一份考卷。
 - 資料庫與設定：SQLite 新增 `exams` 與 `exam_mistakes` 表，`chats` 遷移加 `ref_key` 欄位；設定頁「AI 模型」新增「模擬考模型」（`examModel`，預設 `chain` 主力模型）、「AI 用量」新增「JLPT 模擬考」（`exam`，預設 16,000）、「資料」新增「模擬考紀錄與錯題本」（`ClearOptions.exams`）。
 
@@ -207,6 +207,8 @@
 - 停頓（使用者 2026-12-13 反映例句念起來沒停頓）：分詞的標點讀音是空的，`speechKana` 改用原文的標點當停頓（標點分詞、黏在詞前後的標點都算）；「：；，・…」換成「、」，「。？！」保留，括號引號不念，連續停頓合併（`normPauses`、`tidyPauses`）。
 - 句型的「〜」（～、~）朗讀時念「なになに」（使用者 2026-12-12 要求，`waveDash`，在 `speechKana` 與 `chatSpeechText` 裡處理，所有朗讀路徑都適用）：詞首或標點後、後面接假名的〜換成なになに，接在字後面的拉長音〜（だよ〜）拿掉；句型卡讀音沒寫〜時由 `patternReading` 依句型補上；含〜時不帶重音位置。畫面不變。
 - 不把漢字丟給引擎猜讀音：一律用條目的平假名讀音合成，並用 AquesTalk 風格假名記法（`/accent_phrases?is_kana=true`）帶入重音位置。例：「鳴潮」送めいちょう，不能變成なしお；「推し」維持平板型。
+- 同一時間只有一段聲音：`tts.ts` 的 `interrupt` 管理播放序號，`speak`、`speakAll`、`playClip` 開始時停掉前一段並通知它（`onDone`）；模擬考聽解自己管理播放，用 `claimPlayback`／`releasePlayback` 加入同一套規則。系統語音清單第一次查會是空的，一律用 `systemVoices()`。
+- 分詞有詞缺讀音時，不能照分詞念（那個詞會消失）：用整句讀音，`alignParticles` 只從分詞找助詞は／へ；聽解也以 AI 的 `reading` 為準。重音記法裡的「ー」要換成前一拍的母音（`expand_long_vowels`），引擎的假名記法不認得「ー」。
 - 音檔快取放在 app cache 的 `tts/voicevox-style{N}/`，換 style 自動換命名空間。
 - 引擎連不到時改用 Windows 內建日文語音（Web Speech API），不能無聲。
 - 官方沒有 Windows ARM64 版引擎；ARM 電腦用 Windows 內建 x64 模擬執行同一份引擎（較慢）。

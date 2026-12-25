@@ -6,7 +6,7 @@ import { api, TtsSpeaker } from "./api";
 import type { ExamQuestion, SpeakerRole } from "./examTypes";
 import { LocalTok, morphTokenize } from "./lyrics";
 import { getSettings } from "./settings";
-import { speechKana, stopSpeaking, voicevoxAvailable } from "./tts";
+import { alignParticles, claimPlayback, releasePlayback, speechKana, synth, systemVoices, voicevoxAvailable } from "./tts";
 
 export const ROLE_LABEL: Record<SpeakerRole, string> = {
   narrator: "旁白",
@@ -45,7 +45,7 @@ export async function getRoleSpeakers(): Promise<Record<SpeakerRole, number>> {
     list = speakerCache.list;
   } else {
     list = await api.ttsSpeakers(s.voicevoxUrl);
-    speakerCache = { at: Date.now(), list };
+    if (list.length) speakerCache = { at: Date.now(), list };
   }
 
   if (!list.length) {
@@ -76,52 +76,21 @@ export async function getRoleSpeakers(): Promise<Record<SpeakerRole, number>> {
   return map;
 }
 
-const LETTER = /[\p{L}\p{N}]/u;
-const toHira = (s: string) => s.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
-const kanaOnly = (s: string) => toHira(s).replace(/[^ぁ-ゖー]/g, "");
-/** 這個詞的假名讀音；分詞沒有給讀音、原文也不是假名時是空字串。 */
-const tokKana = (t: LocalTok) => t.r || (HAS_KANA.test(t.t) && !HAS_KANJI.test(t.t) && !/[\p{N}A-Za-zＡ-Ｚａ-ｚ]/u.test(t.t) ? t.t : "");
-
-/**
- * AI 的整句讀音沒有分詞，照著念助詞は／へ會念錯；分詞知道哪個是助詞，但有些詞沒有讀音（「十分」有兩種念法、未知詞）
- * 或念法和 AI 不同。這裡以 AI 的讀音為準，用分詞逐詞對位，只把助詞改成實際發音。
- */
-function withParticleSounds(reading: string, toks: LocalTok[]): string {
-  const src = reading.replace(/\s+/g, "");
-  const h = toHira(src);
-  const keys = toks.map((t) => kanaOnly(tokKana(t)));
-  let out = "";
-  let pos = 0;
-  toks.forEach((t, i) => {
-    const key = keys[i];
-    if (!key) return;
-    let at = pos;
-    while (at < h.length && !/[ぁ-ゖー]/.test(h[at])) at++;
-    if (!h.startsWith(key, at)) {
-      // 對不上（前面有詞的念法不同）：連同下一個詞一起往後找；太短又沒有下一個詞可確認的就不猜
-      const next = keys.slice(i + 1).find(Boolean) ?? "";
-      at = key.length + next.length >= 2 ? h.indexOf(key + next, pos) : -1;
-      if (at < 0) return;
-    }
-    const end = at + key.length;
-    out += src.slice(pos, at) + (t.l ? src.slice(at, end) : speechKana("", [{ text: key, lemma: null, reading: key }]));
-    pos = end;
-  });
-  return speechKana(out + src.slice(pos));
-}
-
 /** 取得送給 VOICEVOX 的安全純假名讀音；若含漢字則回傳空字串（絕不送漢字給 VOICEVOX）。 */
 export function resolveLineKana(text: string, reading?: string, toks?: LocalTok[]): string {
   // 1) 若 AI 給的 reading 是純假名且無漢字，先用它（通常已含數字正確念法）
   const r = String(reading ?? "").trim();
   if (r && HAS_KANA.test(r) && !HAS_KANJI.test(r) && !/[A-Za-z0-9]/.test(r)) {
-    return toks?.length ? withParticleSounds(r, toks) : speechKana(r);
+    // 分詞只用來找助詞は／へ：讀音以 AI 給的為準，不然分詞沒讀音的詞（人名、十分…）會整個沒念出來
+    const aligned = toks?.length ? alignParticles(r, toks.map((t) => ({ text: t.t, lemma: t.l, reading: t.r }))) : null;
+    return speechKana(aligned ?? r);
   }
-  // 2) 用本機 morph 分詞拼假名；有任何一個詞沒有讀音就不用（那個詞會整個被跳過不念），改由內建語音念原文
-  if (toks?.length && toks.every((t) => !LETTER.test(t.t) || tokKana(t))) {
+  // 2) 用本機 morph 分詞拼假名
+  // 有漢字、數字或英文的詞查不到讀音就不用這條路：少念一個詞比改用內建語音更糟
+  if (toks?.length && !toks.some((t) => /[\p{Script=Han}\p{N}A-Za-zＡ-Ｚａ-ｚ]/u.test(t.t) && !HAS_KANA.test(t.r))) {
     const joined = speechKana(
-      toks.map((t) => tokKana(t) || t.t).join(" "),
-      toks.map((t) => ({ text: t.t, lemma: t.l, reading: tokKana(t) })),
+      toks.map((t) => t.r || t.t).join(" "),
+      toks.map((t) => ({ text: t.t, lemma: t.l, reading: t.r })),
     );
     if (joined && HAS_KANA.test(joined) && !HAS_KANJI.test(joined)) return joined;
   }
@@ -207,7 +176,13 @@ export interface PlaybackState {
   turnIndex: number;
   segmentIndex: number;
   engine: "voicevox" | "webspeech" | null;
+  /** 沒有任何可用的語音，這次沒有播出來（不算播放過） */
+  error?: string;
 }
+
+const IDLE: PlaybackState = { status: "idle", role: null, turnIndex: -1, segmentIndex: -1, engine: null };
+export const NO_VOICE = "這台電腦沒有可用的日文語音，沒有播出聲音（不計入播放次數）。請到「設定 › 朗讀」安裝或啟動 VOICEVOX 後再播放。";
+const CUT_SHORT = "後面的句子無法合成，這台電腦也沒有日文語音可以代替，所以播到一半就停了。請到「設定 › 朗讀」確認 VOICEVOX。";
 
 const ROLE_PITCH: Record<SpeakerRole, number> = {
   narrator: 1.0,
@@ -217,20 +192,6 @@ const ROLE_PITCH: Record<SpeakerRole, number> = {
   female2: 1.24,
 };
 
-const synthCache = new Map<string, Promise<string>>();
-
-function synthWithSpeaker(speaker: number, kana: string): Promise<string> {
-  const s = getSettings();
-  const k = `${speaker}|${kana}`;
-  let p = synthCache.get(k);
-  if (!p) {
-    p = api.ttsSpeak(s.voicevoxUrl, speaker, kana, null);
-    synthCache.set(k, p);
-    p.catch(() => synthCache.delete(k));
-  }
-  return p;
-}
-
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export class ExamAudioController {
@@ -239,184 +200,230 @@ export class ExamAudioController {
   private rate = 1.0;
   private paused = false;
   private resumeFn: (() => void) | null = null;
+  private last: PlaybackState = IDLE;
   private onState: (st: PlaybackState) => void;
-  /** 目前播到哪一句（暫停後繼續時要還原畫面狀態） */
-  private last: PlaybackState | null = null;
 
   constructor(onState: (st: PlaybackState) => void) {
-    this.onState = (st) => {
-      if (st.status !== "paused") this.last = st;
-      onState(st);
-    };
+    this.onState = onState;
   }
 
+  /** 播放狀態；暫停中先記下來，繼續播放時才顯示。 */
+  private emit(st: PlaybackState) {
+    this.last = st;
+    if (!this.paused) this.onState(st);
+  }
+
+  private applyRate(a: HTMLAudioElement) {
+    a.playbackRate = this.rate;
+    try {
+      (a as any).preservesPitch = true;
+    } catch {
+      /* 忽略 */
+    }
+  }
+
+  setRate(r: number) {
+    this.rate = r;
+    if (this.audio) this.applyRate(this.audio);
+  }
+
+  /** 停掉自己的聲音，不動畫面狀態。 */
+  private silence() {
+    this.seq++;
+    if (this.paused) cancelWebSpeech();
+    this.paused = false;
+    this.audio?.pause();
+    this.audio = null;
+    const wake = this.resumeFn;
+    this.resumeFn = null;
+    wake?.();
+  }
+
+  /** 別的朗讀開始了（例如點單字小卡的喇叭）：讓出播放。 */
+  private interrupted = () => {
+    this.silence();
+    this.emit(IDLE);
+  };
+
+  stop() {
+    const active = this.last.status !== "idle" || this.paused;
+    this.silence();
+    releasePlayback(this.interrupted);
+    if (active) cancelWebSpeech();
+    this.emit(IDLE);
+  }
+
+  pause() {
+    if (this.paused || this.last.status === "idle") return;
+    this.paused = true;
+    this.audio?.pause();
+    try {
+      speechSynthesis.pause();
+    } catch {
+      /* 忽略 */
+    }
+    this.onState({ ...this.last, status: "paused" });
+  }
+
+  resume() {
+    if (!this.paused) return;
+    this.paused = false;
+    this.audio?.play().catch(() => {});
+    try {
+      speechSynthesis.resume();
+    } catch {
+      /* 忽略 */
+    }
+    this.onState(this.last);
+    const wake = this.resumeFn;
+    this.resumeFn = null;
+    wake?.();
+  }
+
+  /** 暫停中就等到繼續（或停止）。 */
   private async whilePaused(my: number) {
     while (this.paused && my === this.seq) {
       await new Promise<void>((res) => (this.resumeFn = res));
     }
   }
 
-  setRate(r: number) {
-    this.rate = r;
-    if (this.audio) {
-      this.audio.playbackRate = r;
-      try {
-        (this.audio as any).preservesPitch = true;
-      } catch {
-        /* 忽略 */
-      }
-    }
-  }
-
-  stop() {
-    this.seq++;
-    this.paused = false;
-    this.resumeFn = null;
-    if (this.audio) {
-      this.audio.pause();
-      this.audio = null;
-    }
-    stopSpeaking();
-    try {
-      speechSynthesis.resume(); // 暫停中直接停止時要解除暫停，不然下一次播放會沒有聲音
-    } catch {
-      /* 忽略 */
-    }
-    this.onState({ status: "idle", role: null, turnIndex: -1, segmentIndex: -1, engine: null });
-  }
-
-  pause() {
-    this.paused = true;
-    if (this.audio) this.audio.pause();
-    try {
-      speechSynthesis.pause();
-    } catch {
-      /* 忽略 */
-    }
-    this.onState({ status: "paused", role: null, turnIndex: -1, segmentIndex: -1, engine: null });
-  }
-
-  resume() {
-    if (!this.paused) return;
-    this.paused = false;
-    if (this.last) this.onState(this.last);
-    if (this.audio) {
-      this.audio.play().catch(() => {});
-    }
-    try {
-      speechSynthesis.resume();
-    } catch {
-      /* 忽略 */
-    }
-    this.resumeFn?.();
-    this.resumeFn = null;
-  }
-
-  async playSegments(segs: AudioSegment[], onComplete?: () => void) {
-    this.stop();
+  /** onStart 在第一次真的出聲時呼叫一次；合成或播放失敗、還沒出聲就停止都不會呼叫。 */
+  async playSegments(segs: AudioSegment[], onComplete?: () => void, onStart?: () => void) {
+    this.silence();
+    claimPlayback(this.interrupted);
     const my = this.seq;
+    let sounded = false;
+    const started = () => {
+      if (sounded || my !== this.seq) return;
+      sounded = true;
+      onStart?.();
+    };
     if (!segs.length) {
+      releasePlayback(this.interrupted);
+      this.emit(IDLE);
       onComplete?.();
       return;
     }
+    // 馬上顯示「合成中」：確認引擎要一點時間，不然看起來像沒按到
+    this.emit({ status: "loading", role: segs[0].role, turnIndex: segs[0].turnIndex, segmentIndex: 0, engine: null });
 
-    let vvOk = await voicevoxAvailable();
+    const vvOk = await voicevoxAvailable();
     if (my !== this.seq) return;
-    // 引擎剛關掉（可用狀態有 60 秒快取）：查不到聲線就改用內建語音，不能按了沒反應
-    const roles = vvOk ? await getRoleSpeakers().catch(() => null) : null;
-    if (!roles) vvOk = false;
+    const roles = vvOk ? await getRoleSpeakers() : null;
     if (my !== this.seq) return;
 
-    let usedAnyEngine: "voicevox" | "webspeech" = vvOk ? "voicevox" : "webspeech";
+    let engine: "voicevox" | "webspeech" = vvOk ? "voicevox" : "webspeech";
 
     for (let i = 0; i < segs.length; i++) {
-      if (my !== this.seq) return;
       await this.whilePaused(my);
       if (my !== this.seq) return;
 
       const seg = segs[i];
-      const spId = roles?.[seg.role] ?? getSettings().voicevoxStyle;
+      const at = { role: seg.role, turnIndex: seg.turnIndex, segmentIndex: i };
+      let b64: string | null = null;
 
       // 只有安全純假名才送 VOICEVOX
-      if (vvOk && seg.kana) {
-        this.onState({ status: "loading", role: seg.role, turnIndex: seg.turnIndex, segmentIndex: i, engine: "voicevox" });
-        try {
-          const b64 = await synthWithSpeaker(spId, seg.kana);
-          // 合成途中按了暫停：等繼續再播
-          await this.whilePaused(my);
-          if (my !== this.seq) return;
-          // 預合成下一句
-          const nxt = segs[i + 1];
-          if (nxt?.kana && roles) synthWithSpeaker(roles[nxt.role], nxt.kana).catch(() => {});
+      if (roles && seg.kana) {
+        this.emit({ status: "loading", ...at, engine: "voicevox" });
+        b64 = await synth(seg.kana, null, roles[seg.role]).catch(() => null);
+        if (my !== this.seq) return;
+        // 預合成下一句
+        const nxt = segs[i + 1];
+        if (b64 !== null && nxt?.kana) synth(nxt.kana, null, roles[nxt.role]).catch(() => {});
+        // 合成途中按了暫停：等按「繼續播放」才出聲
+        await this.whilePaused(my);
+        if (my !== this.seq) return;
+      }
 
-          usedAnyEngine = "voicevox";
-          const a = new Audio(`data:audio/wav;base64,${b64}`);
-          a.playbackRate = this.rate;
-          try {
-            (a as any).preservesPitch = true;
-          } catch {
-            /* 忽略 */
-          }
-          this.audio = a;
-          this.onState({ status: "playing", role: seg.role, turnIndex: seg.turnIndex, segmentIndex: i, engine: "voicevox" });
-
-          await new Promise<void>((resolve) => {
-            a.onended = () => resolve();
-            a.onerror = () => resolve();
-            // 剛開始播就按暫停也會讓 play() 失敗，這時等「繼續」再播，不能跳過這一句
-            a.play().catch(() => {
-              if (!this.paused) resolve();
-            });
+      if (b64 !== null) {
+        engine = "voicevox";
+        const a = new Audio(`data:audio/wav;base64,${b64}`);
+        this.applyRate(a);
+        this.audio = a;
+        this.emit({ status: "playing", ...at, engine });
+        await new Promise<void>((resolve) => {
+          a.onplaying = started;
+          a.onended = () => resolve();
+          a.onerror = () => resolve();
+          // 剛開始播就按暫停也會走到這裡，那時要留著等「繼續播放」
+          a.play().catch(() => {
+            if (!this.paused) resolve();
           });
-          if (my !== this.seq) return;
-          this.audio = null;
-        } catch {
-          usedAnyEngine = "webspeech";
-          await this.playWebSpeech(seg, i, my);
-        }
+        });
+        if (my !== this.seq) return;
+        this.audio = null;
       } else {
-        usedAnyEngine = "webspeech";
-        await this.playWebSpeech(seg, i, my);
+        engine = "webspeech";
+        const ok = await this.playWebSpeech(seg, i, my, started);
+        if (my !== this.seq) return;
+        if (!ok) {
+          releasePlayback(this.interrupted);
+          this.silence();
+          this.emit({ ...IDLE, error: sounded ? CUT_SHORT : NO_VOICE });
+          return;
+        }
       }
 
-      if (i < segs.length - 1 && my === this.seq) {
+      if (i < segs.length - 1) {
         await sleep(380);
+        if (my !== this.seq) return;
       }
     }
 
-    if (my === this.seq) {
-      this.onState({ status: "idle", role: null, turnIndex: -1, segmentIndex: -1, engine: usedAnyEngine });
-      onComplete?.();
-    }
+    releasePlayback(this.interrupted);
+    this.paused = false;
+    this.emit({ ...IDLE, engine });
+    onComplete?.();
   }
 
-  private async playWebSpeech(seg: AudioSegment, idx: number, my: number) {
-    if (my !== this.seq) return;
-    this.onState({ status: "playing", role: seg.role, turnIndex: seg.turnIndex, segmentIndex: idx, engine: "webspeech" });
+  /** 用系統內建語音念一句；沒有日文語音時回傳 false。 */
+  private async playWebSpeech(seg: AudioSegment, idx: number, my: number, started: () => void): Promise<boolean> {
+    const voices = (await systemVoices()).filter((v) => v.lang.startsWith("ja"));
+    await this.whilePaused(my);
+    if (my !== this.seq) return true;
+    if (!voices.length) return false;
+    this.emit({ status: "playing", role: seg.role, turnIndex: seg.turnIndex, segmentIndex: idx, engine: "webspeech" });
     await new Promise<void>((resolve) => {
       try {
         const u = new SpeechSynthesisUtterance(seg.kana || seg.text);
         u.lang = "ja-JP";
         u.rate = this.rate;
         u.pitch = ROLE_PITCH[seg.role] ?? 1.0;
-        const voices = speechSynthesis.getVoices().filter((v) => v.lang.startsWith("ja"));
-        if (voices.length) {
-          const vIdx = seg.role === "male" || seg.role === "male2" ? 0 : Math.min(1, voices.length - 1);
-          u.voice = voices[vIdx];
-        }
-        const timer = setTimeout(resolve, Math.max(2500, (seg.text.length + 6) * 280));
-        u.onend = () => {
-          clearTimeout(timer);
+        const vIdx = seg.role === "male" || seg.role === "male2" ? 0 : Math.min(1, voices.length - 1);
+        u.voice = voices[vIdx];
+        // 有些語音念完不會通知：估一個寬鬆的上限（漢字一字約兩拍），暫停的時間不算
+        let left = Math.max(4000, ((Math.max(seg.kana.length, seg.text.length * 2) + 8) * 280) / this.rate);
+        const finish = () => {
+          clearInterval(timer);
           resolve();
         };
-        u.onerror = () => {
-          clearTimeout(timer);
-          resolve();
-        };
+        const timer = setInterval(() => {
+          if (my !== this.seq) return finish();
+          if (this.paused) return;
+          left -= 250;
+          if (left <= 0) {
+            cancelWebSpeech();
+            finish();
+          }
+        }, 250);
+        u.onstart = started;
+        u.onend = finish;
+        u.onerror = finish;
         speechSynthesis.speak(u);
       } catch {
         resolve();
       }
     });
+    return true;
+  }
+}
+
+function cancelWebSpeech() {
+  try {
+    // 暫停中的佇列要先恢復，否則之後的朗讀也會停著不出聲
+    speechSynthesis.cancel();
+    speechSynthesis.resume();
+  } catch {
+    /* 忽略 */
   }
 }

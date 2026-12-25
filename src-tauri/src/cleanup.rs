@@ -47,7 +47,7 @@ fn hand_over_engine(roaming: &Path, identifier: &str) -> Option<PathBuf> {
 
 /// App 被強制關掉時，它啟動的引擎可能還在跑，執行檔被占用就搬不動。只關掉從這個資料夾啟動的引擎。
 #[cfg(windows)]
-fn stop_engine_in(dir: &Path) {
+pub fn stop_engine_in(dir: &Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let prefix = dir.display().to_string().replace('\'', "''");
@@ -59,7 +59,7 @@ fn stop_engine_in(dir: &Path) {
 }
 
 #[cfg(not(windows))]
-fn stop_engine_in(_dir: &Path) {}
+pub fn stop_engine_in(_dir: &Path) {}
 
 #[cfg(test)]
 mod tests {

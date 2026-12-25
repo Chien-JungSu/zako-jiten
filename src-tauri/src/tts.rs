@@ -6,6 +6,19 @@
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+/// 連本機引擎用的 client：不走系統代理（開著代理軟體時，連 127.0.0.1 也可能被送去代理而連不上）。
+fn client() -> &'static reqwest::Client {
+    static C: OnceLock<reqwest::Client> = OnceLock::new();
+    C.get_or_init(|| reqwest::Client::builder().no_proxy().build().unwrap_or_default())
+}
+
+/// 引擎卡住時不要一直等：第一次用某個聲音要載入模型，留寬一點。
+const QUERY_TIMEOUT: Duration = Duration::from_secs(60);
+const SYNTH_TIMEOUT: Duration = Duration::from_secs(180);
 
 const SMALL: &[char] = &[
     'ャ', 'ュ', 'ョ', 'ァ', 'ィ', 'ゥ', 'ェ', 'ォ', 'ヮ',
@@ -39,10 +52,30 @@ pub fn morae(kana: &str) -> Vec<String> {
     out
 }
 
+/// 長音「ー」換成前一拍的母音（コーヒー → コオヒイ）：引擎的假名記法不認得「ー」，
+/// 整句會解析失敗、改用引擎自己猜的重音。發音和引擎自己處理「ー」的結果相同。
+fn expand_long_vowels(morae: &mut [String]) {
+    for i in 1..morae.len() {
+        if morae[i] != "ー" {
+            continue;
+        }
+        let v = match morae[i - 1].chars().last() {
+            Some(c) if "アァカガサザタダナハバパマヤャラワヮ".contains(c) => "ア",
+            Some(c) if "イィキギシジチヂニヒビピミリ".contains(c) => "イ",
+            Some(c) if "ウゥクグスズツヅヌフブプムユュルヴ".contains(c) => "ウ",
+            Some(c) if "エェケゲセゼテデネヘベペメレ".contains(c) => "エ",
+            Some(c) if "オォコゴソゾトドノホボポモヨョロヲ".contains(c) => "オ",
+            _ => continue,
+        };
+        morae[i] = v.to_string();
+    }
+}
+
 /// 產生 VOICEVOX 的 AquesTalk 風格假名記法：在重音核所在的拍後面加 '。
 /// 平板型（0）在單獨念時與尾高型聽起來相同，標在最後一拍。
 pub fn kana_notation(kana: &str, accent: u32) -> String {
-    let m = morae(kana);
+    let mut m = morae(kana);
+    expand_long_vowels(&mut m);
     if m.is_empty() {
         return String::new();
     }
@@ -61,14 +94,35 @@ fn cache_path(cache_dir: &Path, speaker: u32, kana: &str, accent: Option<u32>) -
     let mut h = Sha256::new();
     h.update(kana.as_bytes());
     h.update(format!("|{accent:?}").as_bytes());
+    // 以前「ー」的詞重音沒有套用成功，舊音檔不要再用
+    if accent.is_some() && kana.contains('ー') {
+        h.update(b"|long2");
+    }
     let name = hex::encode(&h.finalize()[..16]);
     cache_dir.join("tts").join(format!("voicevox-style{speaker}")).join(format!("{name}.wav"))
 }
 
+/// 完整的 wav（開頭是 RIFF，長度和標頭寫的一致）；寫到一半的快取檔不能用。
+fn is_wav(b: &[u8]) -> bool {
+    b.len() > 44 && &b[..4] == b"RIFF" && &b[8..12] == b"WAVE" && u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize + 8 <= b.len()
+}
+
+/// 先寫暫存檔再改名，別的朗讀不會讀到寫一半的檔案。
+fn save_cache(path: &Path, wav: &[u8]) {
+    static N: AtomicU32 = AtomicU32::new(0);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension(format!("{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    if std::fs::write(&tmp, wav).is_err() || std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 pub async fn version(base: &str) -> Option<String> {
-    let resp = reqwest::Client::new()
+    let resp = client()
         .get(format!("{base}/version"))
-        .timeout(std::time::Duration::from_secs(2))
+        .timeout(Duration::from_secs(2))
         .send()
         .await
         .ok()?;
@@ -92,9 +146,9 @@ pub struct Speaker {
 
 /// 查詢本機 VOICEVOX ENGINE 可用的角色與 style 清單（聽解多角色配音用）。
 pub async fn speakers(base: &str) -> Vec<Speaker> {
-    let Ok(resp) = reqwest::Client::new()
+    let Ok(resp) = client()
         .get(format!("{base}/speakers"))
-        .timeout(std::time::Duration::from_secs(2))
+        .timeout(Duration::from_secs(2))
         .send()
         .await
     else {
@@ -111,10 +165,10 @@ pub async fn speakers(base: &str) -> Vec<Speaker> {
 pub async fn estimate_accent(base: &str, speaker: u32, kana: &str) -> Option<u32> {
     let kata = to_katakana(kana);
     let n = morae(kana).len();
-    let v: serde_json::Value = reqwest::Client::new()
+    let v: serde_json::Value = client()
         .post(format!("{base}/accent_phrases"))
         .query(&[("text", kata.as_str()), ("speaker", &speaker.to_string())])
-        .timeout(std::time::Duration::from_secs(5))
+        .timeout(Duration::from_secs(5))
         .send()
         .await
         .ok()?
@@ -145,14 +199,15 @@ pub async fn speak(
     accent: Option<u32>,
 ) -> Result<String, String> {
     let path = cache_path(cache_dir, speaker, kana, accent);
-    if let Ok(bytes) = std::fs::read(&path) {
+    if let Some(bytes) = std::fs::read(&path).ok().filter(|b| is_wav(b)) {
         return Ok(base64::engine::general_purpose::STANDARD.encode(bytes));
     }
-    let c = reqwest::Client::new();
+    let c = client();
     let kata = to_katakana(kana);
     let mut query: serde_json::Value = c
         .post(format!("{base}/audio_query"))
         .query(&[("text", kata.as_str()), ("speaker", &speaker.to_string())])
+        .timeout(QUERY_TIMEOUT)
         .send()
         .await
         .map_err(|e| e.to_string())?
@@ -171,6 +226,7 @@ pub async fn speak(
                     ("speaker", &speaker.to_string()),
                     ("is_kana", "true"),
                 ])
+                .timeout(QUERY_TIMEOUT)
                 .send()
                 .await
                 .map_err(|e| e.to_string())?
@@ -191,6 +247,7 @@ pub async fn speak(
         .post(format!("{base}/synthesis"))
         .query(&[("speaker", speaker.to_string())])
         .json(&query)
+        .timeout(SYNTH_TIMEOUT)
         .send()
         .await
         .map_err(|e| e.to_string())?
@@ -199,10 +256,10 @@ pub async fn speak(
         .bytes()
         .await
         .map_err(|e| e.to_string())?;
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    if !is_wav(&wav) {
+        return Err("VOICEVOX 回傳的音檔不完整".into());
     }
-    let _ = std::fs::write(&path, &wav);
+    save_cache(&path, &wav);
     Ok(base64::engine::general_purpose::STANDARD.encode(&wav))
 }
 
@@ -217,5 +274,66 @@ mod tests {
         assert_eq!(kana_notation("おし", 0), "オシ'");
         assert_eq!(kana_notation("やくそく", 0), "ヤクソク'");
         assert_eq!(kana_notation("いのち", 1), "イ'ノチ");
+        // 引擎的假名記法不認得「ー」
+        assert_eq!(kana_notation("コーヒー", 3), "コオヒ'イ");
+        assert_eq!(kana_notation("コンピューター", 3), "コンピュ'ウタア");
+        assert_eq!(kana_notation("パーティー", 1), "パ'アティイ");
+    }
+
+    fn wav(n: usize) -> Vec<u8> {
+        let mut b = b"RIFF".to_vec();
+        b.extend(((36 + n) as u32).to_le_bytes());
+        b.extend(b"WAVE");
+        b.resize(44 + n, 0);
+        b
+    }
+
+    /// 假的引擎：記下收到的請求，照路徑回應。
+    fn fake_engine() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log2 = log.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let mut s = s.unwrap();
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string();
+                let body = if head.contains("/synthesis") {
+                    wav(100)
+                } else if head.contains("/audio_query") {
+                    br#"{"accent_phrases":[]}"#.to_vec()
+                } else {
+                    b"[]".to_vec()
+                };
+                log2.lock().unwrap().push(head);
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(&body);
+            }
+        });
+        (base, log)
+    }
+
+    #[test]
+    fn replaces_broken_cache_and_reuses_good_one() {
+        let dir = std::env::temp_dir().join(format!("zako-tts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = cache_path(&dir, 5, "コーヒー", Some(3));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // 上次寫到一半的檔案
+        std::fs::write(&path, &wav(100)[..60]).unwrap();
+        let (base, log) = fake_engine();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            speak(&base, &dir, 5, "コーヒー", Some(3)).await.unwrap();
+            assert_eq!(log.lock().unwrap().len(), 3);
+            speak(&base, &dir, 5, "コーヒー", Some(3)).await.unwrap();
+        });
+        assert_eq!(log.lock().unwrap().len(), 3, "第二次用快取，不再呼叫引擎");
+        assert!(is_wav(&std::fs::read(&path).unwrap()));
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "不留暫存檔");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

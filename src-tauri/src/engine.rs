@@ -9,6 +9,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::AsyncWriteExt;
 
@@ -94,12 +95,16 @@ fn manifest_command(dir: &Path) -> Option<String> {
     cmd.split_whitespace().next().map(str::to_string)
 }
 
+fn is_alive(c: &mut Child) -> bool {
+    matches!(c.try_wait(), Ok(None))
+}
+
 pub async fn status(app: &AppHandle) -> Status {
     let base = format!("http://{HOST}:{PORT}");
     if let Some(v) = crate::tts::version(&base).await {
         let managed = app
             .try_state::<EngineState>()
-            .map(|s| s.child.lock().unwrap().is_some())
+            .map(|s| s.child.lock().unwrap().as_mut().is_some_and(is_alive))
             .unwrap_or(false);
         return Status::Running { version: v, managed };
     }
@@ -117,7 +122,7 @@ pub fn start(app: &AppHandle, exe: &Path) -> Result<(), String> {
     let st = app.state::<EngineState>();
     let mut guard = st.child.lock().unwrap();
     if let Some(child) = guard.as_mut() {
-        if child.try_wait().ok().flatten().is_none() {
+        if is_alive(child) {
             return Ok(());
         }
     }
@@ -160,16 +165,32 @@ pub fn stop(app: &AppHandle) {
     }
 }
 
+/// 引擎程序自己結束後再等幾秒就放棄（另一版 App 可能同時在啟動引擎，連接埠被它拿走，所以不立刻算失敗）。
+const EXIT_GRACE: Duration = Duration::from_secs(20);
+
 /// 等引擎就緒（首次啟動要載入字典，可能需要十幾秒）。
-pub async fn wait_ready(timeout_secs: u64) -> Option<String> {
+async fn wait_ready(app: &AppHandle, timeout: Duration) -> Result<String, String> {
     let base = format!("http://{HOST}:{PORT}");
-    for _ in 0..timeout_secs {
-        if let Some(v) = crate::tts::version(&base).await {
-            return Some(v);
+    let exited = || app.state::<EngineState>().child.lock().unwrap().as_mut().is_none_or(|c| !is_alive(c));
+    wait_until_ready(&base, timeout, EXIT_GRACE, exited).await
+}
+
+async fn wait_until_ready(base: &str, timeout: Duration, grace: Duration, exited: impl Fn() -> bool) -> Result<String, String> {
+    let start = Instant::now();
+    let mut gone: Option<Instant> = None;
+    while start.elapsed() < timeout {
+        if let Some(v) = crate::tts::version(base).await {
+            return Ok(v);
         }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        if gone.is_none() && exited() {
+            gone = Some(Instant::now());
+        }
+        if gone.is_some_and(|t| t.elapsed() >= grace) {
+            return Err("VOICEVOX 引擎啟動後自己結束了，可以重試；一直失敗就到「設定 › 朗讀」解除安裝後重新安裝".into());
+        }
+        tokio::time::sleep(Duration::from_secs(1).min(grace)).await;
     }
-    None
+    Err("VOICEVOX 引擎啟動逾時".into())
 }
 
 fn emit(app: &AppHandle, phase: &str, done: u64, total: u64) {
@@ -225,11 +246,22 @@ pub fn pick_assets(assets: &[serde_json::Value], os: &str, arch: &str) -> Result
     Err(format!("找不到 {label} 版 VOICEVOX 引擎的下載檔"))
 }
 
+/// 下載用的 client：連不上或中途斷線沒有回應時要報錯，不能停在「下載中」不動。總時間不限（檔案約 2 GB）。
+fn download_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent("zako-jiten")
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
 /// 找出最新版對應平台 CPU 引擎的 .vvpp（或分段 .vvppp）下載網址清單。
 async fn latest_assets() -> Result<(String, Vec<(String, u64)>), String> {
-    let c = reqwest::Client::builder().user_agent("zako-jiten").build().map_err(|e| e.to_string())?;
+    let c = download_client()?;
     let v: serde_json::Value = c
         .get("https://api.github.com/repos/VOICEVOX/voicevox_engine/releases/latest")
+        .timeout(Duration::from_secs(20))
         .send()
         .await
         .map_err(|e| format!("無法取得 VOICEVOX 版本資訊：{e}"))?
@@ -300,6 +332,8 @@ pub fn uninstall(app: &AppHandle) -> Result<(), String> {
     let dir = engine_dir(app).ok_or("找不到 App 資料夾")?;
     stop(app);
     if dir.is_dir() {
+        // 上次 App 被強制關掉時留下的引擎不是這次的子程序，檔案被它占用就刪不掉
+        crate::cleanup::stop_engine_in(&dir);
         // 引擎剛結束時檔案可能還被鎖住，稍等重試
         let mut last = None;
         for _ in 0..10 {
@@ -310,7 +344,7 @@ pub fn uninstall(app: &AppHandle) -> Result<(), String> {
                 }
                 Err(e) => {
                     last = Some(e);
-                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    std::thread::sleep(Duration::from_millis(300));
                 }
             }
         }
@@ -319,14 +353,28 @@ pub fn uninstall(app: &AppHandle) -> Result<(), String> {
         }
     }
     if let Some(parent) = dir.parent() {
-        let _ = std::fs::remove_dir_all(parent.join("voicevox-engine.staging"));
-        let _ = std::fs::remove_file(parent.join("voicevox-engine.vvpp.part"));
+        remove_temp(parent);
     }
     Ok(())
 }
 
-/// 下載並解壓引擎，完成後回傳執行檔路徑。
+/// 下載並解壓引擎，完成後回傳執行檔路徑。失敗時刪掉下載到一半與解壓到一半的檔案（最多約 4 GB）。
 pub async fn install(app: &AppHandle) -> Result<PathBuf, String> {
+    let r = download_and_extract(app).await;
+    if r.is_err() {
+        if let Some(parent) = engine_dir(app).as_deref().and_then(Path::parent) {
+            remove_temp(parent);
+        }
+    }
+    r
+}
+
+fn remove_temp(parent: &Path) {
+    let _ = std::fs::remove_dir_all(parent.join("voicevox-engine.staging"));
+    let _ = std::fs::remove_file(parent.join("voicevox-engine.vvpp.part"));
+}
+
+async fn download_and_extract(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = engine_dir(app).ok_or("找不到 App 資料夾")?;
     let parent = dir.parent().ok_or("找不到 App 資料夾")?.to_path_buf();
     tokio::fs::create_dir_all(&parent).await.map_err(|e| e.to_string())?;
@@ -334,7 +382,7 @@ pub async fn install(app: &AppHandle) -> Result<PathBuf, String> {
     emit(app, "查詢最新版本", 0, 0);
     let (_tag, parts) = latest_assets().await?;
     let tmp = parent.join("voicevox-engine.vvpp.part");
-    let c = reqwest::Client::builder().user_agent("zako-jiten").build().map_err(|e| e.to_string())?;
+    let c = download_client()?;
     let mut total: u64 = parts.iter().map(|(_, sz)| *sz).sum();
     let mut file = tokio::fs::File::create(&tmp).await.map_err(|e| e.to_string())?;
     let mut done: u64 = 0;
@@ -533,14 +581,14 @@ pub async fn ensure(app: &AppHandle, auto_download: bool) -> Result<Status, Stri
             Status::Installed { path } => {
                 start(app, Path::new(&path))?;
                 emit(app, "啟動中", 0, 0);
-                let v = wait_ready(90).await.ok_or("VOICEVOX 引擎啟動逾時")?;
+                let v = wait_ready(app, Duration::from_secs(90)).await?;
                 Ok(Status::Running { version: v, managed: true })
             }
             Status::NotInstalled if auto_download => {
                 let exe = install(app).await?;
                 start(app, &exe)?;
                 emit(app, "啟動中", 0, 0);
-                let v = wait_ready(120).await.ok_or("VOICEVOX 引擎啟動逾時")?;
+                let v = wait_ready(app, Duration::from_secs(120)).await?;
                 Ok(Status::Running { version: v, managed: true })
             }
             s => Ok(s),
@@ -556,6 +604,24 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn stops_waiting_when_engine_exits() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        // 沒有人在聽的連接埠
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        let t = Instant::now();
+        let e = rt
+            .block_on(wait_until_ready(&base, Duration::from_secs(30), Duration::from_millis(200), || true))
+            .unwrap_err();
+        assert!(e.contains("自己結束"), "{e}");
+        assert!(t.elapsed() < Duration::from_secs(10));
+        let e = rt
+            .block_on(wait_until_ready(&base, Duration::from_millis(300), Duration::from_millis(200), || false))
+            .unwrap_err();
+        assert!(e.contains("逾時"), "{e}");
+    }
 
     #[test]
     fn extracts_vvpp_and_finds_engine() {
