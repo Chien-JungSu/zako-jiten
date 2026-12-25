@@ -43,6 +43,11 @@ const P = {
   list: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
   left: "m15 18-6-6 6-6",
   right: "m9 18 6-6-6-6",
+  prev: "m19 20-10-8 10-8zM5 19V5",
+  next: "m5 4 10 8-10 8zM19 5v14",
+  repeat: "m17 2 4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3",
+  follow: "M4 5h16M4 11h8M4 17h6M17 10v10M13.5 16.5 17 20l3.5-3.5",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
 };
 
 export type IconName = keyof typeof P;

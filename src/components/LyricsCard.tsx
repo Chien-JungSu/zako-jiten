@@ -43,7 +43,6 @@ import { Ruby } from "./Ruby";
 import { TokenLine } from "./TokenLine";
 import { Dropdown } from "./Dropdown";
 import { Icon } from "./Icons";
-import { Dots } from "./Markdown";
 import type { ResultActions } from "./ResultView";
 import { LyricsPlayer, NO_FOLLOW, PlayerHandle } from "./LyricsPlayer";
 
@@ -371,11 +370,11 @@ function LyricRow({
   const shown = hover != null && (part || row?.tokens[hover]?.lemma) ? hover : null;
   const canAlign = !!(onAlign && row && !row.ai && line?.zh && !zhOf);
   return (
-    <div className={`ly-row${cue ? " cue" : ""}${cue?.now ? " now" : ""}`} data-line={index} aria-current={cue?.now || undefined}>
+    <div className={`ly-row${cue ? " cue" : ""}${cue?.now ? " now" : ""}${cue?.loop ? " loop" : ""}`} data-line={index} aria-current={cue?.now || undefined}>
       {cue && (
         <div className="ly-cue">
           <button className="icon-btn" title="從這句開始播放" aria-label="從這句開始播放" onClick={cue.onPlay}><Icon name="play" size={15} filled /></button>
-          <button className={`icon-btn${cue.loop ? " on" : ""}`} title={cue.loop ? "取消重複" : "重複這句"} aria-label="重複這句" aria-pressed={cue.loop} onClick={cue.onLoop}><Icon name="refresh" size={15} /></button>
+          <button className={`icon-btn${cue.loop ? " on" : ""}`} title={cue.loop ? "取消重複" : "重複這句"} aria-label="重複這句" aria-pressed={cue.loop} onClick={cue.onLoop}><Icon name="repeat" size={15} /></button>
         </div>
       )}
       {row ? (
@@ -455,37 +454,51 @@ function Listen({ core }: { core: LyricsCore }) {
   const player = useRef<HTMLAudioElement>(null);
   const [interrupted] = useState(() => () => player.current?.pause());
   useEffect(() => () => releasePlayback(interrupted), [interrupted]);
+  const [on, setOn] = useState(false);
+  const [heard, setHeard] = useState(false);
+  const bar = useRef<HTMLSpanElement>(null);
   const q = encodeURIComponent(`${core.title} ${core.artist}`.trim());
   return (
     <section className="ly-listen">
-      <div className="d-label"><Icon name="volume" size={15} /> 聽這首歌</div>
-      {p === undefined ? (
-        <Dots />
-      ) : p ? (
-        <div className="ly-player">
-          {p.artwork && <img className="ly-art" src={p.artwork} alt="" width={64} height={64} />}
-          <div className="ly-player-main">
-            <div className="ly-player-title">{p.track}<span className="muted">　{p.artist}</span></div>
-            <audio
-              ref={player}
-              controls
-              preload="none"
-              src={p.preview_url}
-              className="ly-audio"
-              onPlay={() => claimPlayback(interrupted)}
-              onPause={() => releasePlayback(interrupted)}
-            />
-            <div className="muted small">30 秒試聽由 iTunes 提供（provided courtesy of iTunes）</div>
-          </div>
-        </div>
-      ) : (
-        <p className="muted small">{err ? `暫時無法取得試聽：${err}` : "iTunes 上找不到這首歌的試聽。"}</p>
+      {p && (
+        <>
+          {p.artwork && <img className="ly-art" src={p.artwork} alt="" width={52} height={52} />}
+          <button
+            className="ly-sample"
+            title={on ? "暫停試聽" : "播放 30 秒試聽"}
+            aria-label={on ? "暫停試聽" : "播放 30 秒試聽"}
+            onClick={() => (on ? player.current?.pause() : player.current?.play().catch(() => setErr("試聽播不出來，請稍後再試。")))}
+          >
+            <Icon name={on ? "pause" : "play"} size={16} filled />
+          </button>
+          <audio
+            ref={player}
+            preload="none"
+            src={p.preview_url}
+            onPlay={() => {
+              setErr(null);
+              setOn(true);
+              setHeard(true);
+              claimPlayback(interrupted);
+            }}
+            onPause={() => {
+              setOn(false);
+              releasePlayback(interrupted);
+            }}
+            onTimeUpdate={(e) => bar.current?.style.setProperty("width", `${(e.currentTarget.currentTime / (e.currentTarget.duration || 30)) * 100}%`)}
+          />
+        </>
       )}
-      <div className="ly-links">
-        {p?.store_url && (
-          <button className="btn small" onClick={() => openUrl(p.store_url)}><Icon name="external" size={14} /> 在 Apple Music 聽完整版</button>
-        )}
-        <button className="btn small" onClick={() => openUrl(`https://open.spotify.com/search/${q}`)}><Icon name="external" size={14} /> 在 Spotify 搜尋</button>
+      <div className="ly-listen-main">
+        <div className="ly-listen-title">{p ? "試聽 30 秒" : "聽這首歌"}</div>
+        <div className="muted small">
+          {p === undefined ? "正在找試聽…" : err ? (p ? err : `暫時無法取得試聽：${err}`) : p ? "由 iTunes 提供（provided courtesy of iTunes）" : "iTunes 上找不到這首歌的試聽"}
+        </div>
+        {heard && <div className="ly-sample-bar" aria-hidden><span ref={bar} /></div>}
+      </div>
+      <div className="ly-listen-links">
+        {p?.store_url && <button onClick={() => openUrl(p.store_url)}>Apple Music <Icon name="external" size={13} /></button>}
+        <button title="在 Spotify 搜尋" onClick={() => openUrl(`https://open.spotify.com/search/${q}`)}>Spotify <Icon name="external" size={13} /></button>
       </div>
     </section>
   );
@@ -1198,7 +1211,7 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
             <span><span className="yomi-user-text">綠色</span>＝你改過的</span>
           </span>
         </p>
-        <div className="ly-lines" ref={rowsBox}>
+        <div className={`ly-lines${follow.playing && follow.now >= 0 ? " singing" : ""}`} ref={rowsBox}>
           {c.lines.map((l, i) =>
             l ? (
               <LyricRow

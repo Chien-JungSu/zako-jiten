@@ -128,3 +128,7 @@ export function stepLine(times: LineTimes, i: number, dir: 1 | -1): number {
 /** 影片時間＝歌詞時間＋offset；一次最多平移 10 分鐘，記到 0.1 秒 */
 export const clampOffset = (s: number) => Math.round(Math.max(-600, Math.min(600, s)) * 10) / 10;
 export const offsetText = (s: number) => (s ? `${s > 0 ? "延後" : "提早"} ${Math.abs(s).toFixed(1)} 秒` : "沒有調整");
+/** t 秒落在哪一句裡；間奏、前奏回 -1。 */
+export const timeToLine = (times: LineTimes, t: number) => times.findIndex((x) => x && t >= x[0] && t < x[1]);
+/** 秒數 → 1:05 */
+export const clockText = (s: number) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, "0")}`;

@@ -1,13 +1,13 @@
-import { forwardRef, RefObject, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, ReactNode, RefObject, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Entry } from "../lib/api";
 import { LyricsCore, lyricsTimelines, patchCore } from "../lib/lyrics";
-import { clampOffset, fitTimelines, lineAt, offsetText, stepLine, youTubeId } from "../lib/lyricsSync";
+import { clampOffset, clockText, fitTimelines, lineAt, offsetText, stepLine, timeToLine, youTubeId } from "../lib/lyricsSync";
 import { claimPlayback, releasePlayback } from "../lib/tts";
+import { useDismiss } from "./Dropdown";
 import { Icon } from "./Icons";
-import { Info } from "./Info";
 
 /**
  * 跟著 YouTube 影片看歌詞（使用者 2026-12-25 要求，互動方式參考 MARUMARU）：影片在上、歌詞在下，標出正在唱的那句。
@@ -30,8 +30,9 @@ interface Follow {
   loop: number | null;
   /** 可以逐句播放（有影片、有時間軸、播放器準備好了） */
   ready: boolean;
+  playing: boolean;
 }
-export const NO_FOLLOW: Follow = { now: -1, loop: null, ready: false };
+export const NO_FOLLOW: Follow = { now: -1, loop: null, ready: false, playing: false };
 
 type ErrCode = number | "api" | "timeout" | "start";
 const errText = (c: ErrCode): string =>
@@ -84,9 +85,9 @@ function LinkForm({ core: c, onSave, onCancel }: { core: LyricsCore; onSave: (id
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const q = encodeURIComponent(`${c.title} ${c.artist}`.trim());
-  const submit = async () => {
-    if (!val.trim() || busy) return;
-    const id = youTubeId(val);
+  const submit = async (text = val) => {
+    if (!text.trim() || busy) return;
+    const id = youTubeId(text);
     if (!id) return setErr("這不是 YouTube 影片的連結。請貼上單一影片的網址，例如 https://www.youtube.com/watch?v=…（播放清單、頻道的網址不行）。");
     setBusy(true);
     try {
@@ -97,33 +98,59 @@ function LinkForm({ core: c, onSave, onCancel }: { core: LyricsCore; onSave: (id
     }
   };
   return (
-    <div className="ly-yt-form">
-      <div className="d-label">
-        <Icon name="play" size={15} /> 跟著 YouTube 影片看歌詞
-        <Info>在 YouTube 找到這首歌的影片，把網址貼回來，就能在這裡播放，歌詞會跟著標出正在唱的那句。App 會記住這首歌的影片，下次打開直接播。</Info>
-      </div>
+    <section className="ly-yt-form">
+      <h3 className="ly-yt-title">跟著 YouTube 影片看歌詞</h3>
+      <p className="ly-yt-lead">找到這首歌的影片，把網址貼回來。播放時會標出正在唱的那句，下次打開也記得這部影片。</p>
       <div className="ly-yt-steps">
-        <button className="btn" onClick={() => openUrl(`https://www.youtube.com/results?search_query=${q}`)}><Icon name="external" size={15} /> 在 YouTube 找影片</button>
-        <input
-          className="ly-yt-input"
-          value={val}
-          disabled={busy}
-          placeholder="把影片網址貼在這裡"
-          aria-label="YouTube 影片網址"
-          spellCheck={false}
-          onChange={(e) => {
-            setVal(e.target.value);
-            setErr(null);
-          }}
-          onKeyDown={(e) => !e.nativeEvent.isComposing && e.key === "Enter" && submit()}
-        />
-        <button className="btn ly-yt-ok" disabled={!val.trim() || busy} onClick={submit}>使用這部影片</button>
-        {onCancel && <button className="btn" disabled={busy} onClick={onCancel}>取消</button>}
+        <button className="btn ly-yt-find" onClick={() => openUrl(`https://www.youtube.com/results?search_query=${q}`)}>在 YouTube 找影片 <Icon name="external" size={14} /></button>
+        <div className={`ly-yt-paste${err ? " bad" : ""}`}>
+          <input
+            className="ly-yt-input"
+            value={val}
+            disabled={busy}
+            placeholder="貼上影片網址"
+            aria-label="YouTube 影片網址"
+            aria-invalid={!!err}
+            spellCheck={false}
+            onChange={(e) => {
+              setVal(e.target.value);
+              setErr(null);
+            }}
+            // 貼上的就是影片網址：直接使用，不用再按一次
+            onPaste={(e) => {
+              const text = e.clipboardData.getData("text");
+              if (!youTubeId(text)) return;
+              e.preventDefault();
+              setVal(text.trim());
+              setErr(null);
+              submit(text);
+            }}
+            onKeyDown={(e) => !e.nativeEvent.isComposing && e.key === "Enter" && submit()}
+          />
+          <button className="ly-yt-ok" disabled={!val.trim() || busy} title="使用這部影片" aria-label="使用這部影片" onClick={() => submit()}>
+            {busy ? <span className="spin-dot" /> : <Icon name="play" size={15} filled />}
+          </button>
+        </div>
+        {onCancel && <button className="btn ghost" disabled={busy} onClick={onCancel}>取消</button>}
       </div>
-      <div className="muted ly-yt-terms">
-        影片由 YouTube 提供，適用 <button className="link-btn" onClick={() => openUrl("https://www.youtube.com/t/terms")}>YouTube 服務條款</button>與 <button className="link-btn" onClick={() => openUrl("https://policies.google.com/privacy")}>Google 隱私權政策</button>。
-      </div>
-      {err && <div className="ja-fail small" role="alert"><Icon name="alert" size={13} /> {err}</div>}
+      {err && <p className="ly-yt-err" role="alert">{err}</p>}
+      <p className="ly-yt-terms">
+        影片由 YouTube 提供，適用 <button onClick={() => openUrl("https://www.youtube.com/t/terms")}>YouTube 服務條款</button>與 <button onClick={() => openUrl("https://policies.google.com/privacy")}>Google 隱私權政策</button>。
+      </p>
+    </section>
+  );
+}
+
+/** 按鈕下方的小視窗。一律往播放區下方展開，不能蓋到影片（YouTube 規定）。 */
+function Pop({ label, className, trigger, children }: { label: string; className: string; trigger: ReactNode; children: (close: () => void) => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(open, close, root);
+  return (
+    <div className="ly-pop-root" ref={root}>
+      <button className={`ly-tool ${className}${open ? " open" : ""}`} aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen(!open)}>{trigger}</button>
+      {open && <div className="ly-pop" role="group" aria-label={label}>{children(close)}</div>}
     </div>
   );
 }
@@ -151,12 +178,25 @@ const Player = forwardRef<PlayerHandle, PlayerProps>(function Player({ entry, co
   const [loop, setLoop] = useState<number | null>(null);
   const [offset, setOffset] = useState(video.offset);
   const [auto, setAuto] = useState(loadFollow);
-  const [more, setMore] = useState(false);
   const [tl, setTl] = useState<"" | "loading" | "none" | string>("");
   const times = c.times?.length === c.lines.length ? c.times : null;
 
   // 影片每 0.1 秒回報一次時間：放在 ref，只有換行時才重畫
   const at = useRef(0);
+  // 播放頭與時間每 0.1 秒動一次：直接改畫面，不重畫整個元件
+  const track = useRef<HTMLDivElement>(null);
+  const clock = useRef<HTMLSpanElement>(null);
+  const total = duration || c.duration || 0;
+  const paint = useCallback(() => {
+    const t = Math.min(at.current, total || at.current);
+    track.current?.style.setProperty("--at", `${total ? (t / total) * 100 : 0}%`);
+    track.current?.setAttribute("aria-valuenow", String(Math.round(t)));
+    track.current?.setAttribute("aria-valuetext", clockText(t));
+    if (clock.current) clock.current.textContent = clockText(t);
+  }, [total]);
+  const painter = useRef(paint);
+  painter.current = paint;
+  useEffect(paint);
   /** 剛要求跳到的位置：影片還沒跳過去之前回報的舊時間不能拿來判斷 */
   const seeking = useRef<{ t: number; until: number } | null>(null);
   const live = useRef({ times, offset, loop, playing, covered, appReferer, ready });
@@ -193,6 +233,7 @@ const Player = forwardRef<PlayerHandle, PlayerProps>(function Player({ entry, co
     (t: number, play: boolean) => {
       seeking.current = { t, until: Date.now() + 3000 };
       at.current = t;
+      painter.current();
       post({ cmd: "seek", t, play });
     },
     [post],
@@ -250,6 +291,7 @@ const Player = forwardRef<PlayerHandle, PlayerProps>(function Player({ entry, co
           seeking.current = null;
         }
         at.current = d.t;
+        painter.current();
         follow();
       }
       // 重複最後一句而影片已經播完
@@ -373,6 +415,14 @@ const Player = forwardRef<PlayerHandle, PlayerProps>(function Player({ entry, co
     setLoop(i);
     goto(i);
   };
+  /** 在進度條上點一下：點到有歌詞的地方就從那句的開頭播，間奏就從點的位置播 */
+  const scrub = (t: number) => {
+    const i = times ? timeToLine(times, t - offset) : -1;
+    if (loop != null) setLoop(null);
+    if (i >= 0) return goto(i);
+    show();
+    seek(t, playing);
+  };
   useImperativeHandle(ref, () => ({
     playLine: (i) => {
       setLoop(null);
@@ -382,7 +432,7 @@ const Player = forwardRef<PlayerHandle, PlayerProps>(function Player({ entry, co
   }));
 
   const canStep = ready && !err && !!times;
-  useEffect(() => onFollow({ now: canStep ? pos.now : -1, loop, ready: canStep }), [canStep, pos.now, loop, onFollow]);
+  useEffect(() => onFollow({ now: canStep ? pos.now : -1, loop, ready: canStep, playing }), [canStep, pos.now, loop, playing, onFollow]);
   useEffect(() => () => onFollow(NO_FOLLOW), [onFollow]);
 
   // 自動捲動：把正在唱的那句放到影片下方。使用者自己捲動後 5 秒內、正在看小卡或改讀音時不搶
@@ -421,109 +471,169 @@ const Player = forwardRef<PlayerHandle, PlayerProps>(function Player({ entry, co
   const first = times?.find((x) => x);
   if (err != null)
     return (
-      <div className="ly-yt-form">
-        <div className="d-label"><Icon name="play" size={15} /> YouTube 影片</div>
-        <div className="error-box">{err === "start" ? startErr : errText(err)}{err === 101 || err === 150 ? "\n也可以聽上面的 30 秒試聽，或直接在 YouTube 開啟。" : ""}</div>
-        <div className="ly-links">
-          <button className="btn small" onClick={() => openUrl(watch)}><Icon name="external" size={14} /> 在 YouTube 開啟</button>
-          <button className="btn small" onClick={onChange}>換一部影片</button>
-          <button className="btn small" onClick={() => setAttempt((n) => n + 1)}><Icon name="refresh" size={14} /> 重試</button>
+      <section className="ly-yt-form">
+        <h3 className="ly-yt-title">這部影片不能在這裡播放</h3>
+        <p className="ly-yt-lead" role="alert">{err === "start" ? startErr : errText(err)}{err === 101 || err === 150 ? "也可以聽上面的試聽，或直接在 YouTube 開啟。" : ""}</p>
+        <div className="ly-yt-steps">
+          <button className="btn ly-yt-find" onClick={onChange}>換一部影片</button>
+          <button className="btn ghost" onClick={() => openUrl(watch)}>在 YouTube 開啟 <Icon name="external" size={14} /></button>
+          <button className="btn ghost" onClick={() => setAttempt((n) => n + 1)}>重試</button>
         </div>
-      </div>
+      </section>
     );
+  // 影片和音源長度差很多又還沒調整過：多半有片頭，提醒可以調時間
+  const mismatch = Math.abs(longer) >= 8 && offset === 0;
+  const off = !ready || covered;
+  const note = covered
+    ? "有視窗擋住影片，已先暫停。"
+    : !ready
+      ? "正在載入影片…"
+      : times
+        ? null
+        : tl === "loading"
+          ? "正在找歌詞時間…"
+          : tl === "none"
+            ? "這首歌沒有歌詞時間，只能播放，不會標出唱到哪一句。"
+            : null;
+  const pct = (t: number) => `${Math.max(0, Math.min(100, (t / total) * 100))}%`;
   return (
-    <div className={`ly-yt${more ? " more" : ""}`} ref={box}>
-      <div className="ly-yt-video" ref={holder}>
-        {src && (
-          <iframe
-            key={`${attempt}:${appReferer}:${src}`}
-            ref={frame}
-            src={src}
-            title={`YouTube：${c.title}`}
-            style={covered ? { visibility: "hidden" } : undefined}
-            allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
-            referrerPolicy="strict-origin-when-cross-origin"
-          />
-        )}
-      </div>
-      <div className="ly-yt-side">
-        <div className="ly-yt-btns">
-          {times && <button className="round-btn" disabled={!canStep || covered || stepLine(times, loop ?? pos.last, -1) < 0} title="上一句" aria-label="上一句" onClick={() => jump(-1)}><Icon name="left" size={18} /></button>}
-          <button
-            className="round-btn on"
-            disabled={!ready || covered}
-            title={playing ? "暫停" : "播放"}
-            aria-label={playing ? "暫停" : "播放"}
-            onClick={() => {
-              if (!playing) show();
-              post({ cmd: playing ? "pause" : "play" });
-            }}
-          >
-            <Icon name={playing ? "pause" : "play"} size={18} filled />
-          </button>
-          {times && <button className="round-btn" disabled={!canStep || covered || stepLine(times, loop ?? pos.last, 1) < 0} title="下一句" aria-label="下一句" onClick={() => jump(1)}><Icon name="right" size={18} /></button>}
-          {times && (
-            <button
-              className={`btn small ly-yt-toggle${loop != null ? " on" : ""}`}
-              aria-pressed={loop != null}
-              disabled={!canStep || covered || (loop == null && pos.last < 0)}
-              onClick={() => toggleLoop(loop ?? pos.last)}
-            >
-              <Icon name="refresh" size={14} /> 重複這句
-            </button>
+    <div className="ly-yt" ref={box}>
+      <div className="ly-deck">
+        <div className="ly-yt-video" ref={holder}>
+          {src && (
+            <iframe
+              key={`${attempt}:${appReferer}:${src}`}
+              ref={frame}
+              src={src}
+              title={`YouTube：${c.title}`}
+              style={covered ? { visibility: "hidden" } : undefined}
+              allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+              referrerPolicy="strict-origin-when-cross-origin"
+            />
           )}
-          <button className="btn small ly-yt-more" aria-expanded={more} onClick={() => setMore(!more)}>{more ? "收起" : "更多"}</button>
         </div>
-        <div className="ly-yt-extra">
-          {times ? (
-            <>
-              <button
-                className={`ly-yomi-all small${auto ? " on" : ""}`}
-                role="checkbox"
-                aria-checked={auto}
-                onClick={() => {
-                  localStorage.setItem("lyricsAutoScroll", auto ? "off" : "on");
-                  setAuto(!auto);
-                }}
-              >
-                <span className="pick-box" aria-hidden>{auto && <Icon name="check" size={11} />}</span> 歌詞自動捲動
-              </button>
-              <div className="ly-yt-offset">
-                <span className="small">
-                  歌詞時間
-                  <Info>歌詞的時間是照音源版做的，MV 前面有劇情或片頭時會對不上。唱第一句的瞬間按「第一句是現在」，再用 ±0.5 秒微調。App 會記住這部影片的調整。</Info>
-                </span>
-                <div className="ly-yt-shift">
-                  <button className="btn small" onClick={() => shift(-0.5)} title="歌詞提早 0.5 秒">提早 0.5</button>
-                  <span className="small" role="status">{offsetText(offset)}</span>
-                  <button className="btn small" onClick={() => shift(0.5)} title="歌詞延後 0.5 秒">延後 0.5</button>
-                </div>
-                <div className="ly-yt-shift">
-                  <button className="btn small" disabled={!ready || !first} onClick={() => setOffset(clampOffset(at.current - first![0]))}>第一句是現在</button>
-                  {offset !== 0 && <button className="btn small" onClick={() => setOffset(0)}>還原</button>}
-                </div>
-              </div>
-              {Math.abs(longer) >= 8 && offset === 0 && (
-                <div className="muted small">影片比音源{longer > 0 ? "長" : "短"} {Math.abs(longer)} 秒，歌詞可能對不上，可以用上面的按鈕調整。</div>
-              )}
-            </>
-          ) : tl === "loading" ? (
-            <div className="muted small"><span className="spin-dot" /> 正在找歌詞時間…</div>
-          ) : tl === "none" ? (
-            <div className="muted small">LRCLIB 沒有這首歌的歌詞時間，所以只能播放，不能標出唱到哪一句。</div>
-          ) : tl ? (
-            <div className="small">
-              <span className="ja-fail"><Icon name="alert" size={13} /> 沒有取得歌詞時間：{tl}</span>{" "}
-              <button className="link-btn" onClick={loadTimes}>重試</button>
-            </div>
-          ) : null}
-          <div className="ly-yt-links small">
-            <button className="link-btn" onClick={() => openUrl(watch)}>在 YouTube 開啟</button>
-            <button className="link-btn" onClick={onChange}>換影片</button>
-            <button className="link-btn" onClick={onRemove}>移除</button>
+        <div className="ly-yt-side">
+          <div className="ly-now">
+            <div className="ly-now-title jp">{c.title}</div>
+            <div className="ly-now-artist">{c.artist}</div>
           </div>
+          <div className="ly-seek">
+            {/* 每一段是一句歌詞，空白是前奏、間奏 */}
+            <div
+              className={`ly-track${times ? "" : " plain"}`}
+              ref={track}
+              role="slider"
+              aria-label="播放位置"
+              aria-valuemin={0}
+              aria-valuemax={Math.round(total)}
+              aria-valuenow={0}
+              aria-disabled={off || !total}
+              tabIndex={off || !total ? -1 : 0}
+              onClick={(e) => {
+                if (off || !total) return;
+                const r = e.currentTarget.getBoundingClientRect();
+                scrub(((e.clientX - r.left) / r.width) * total);
+              }}
+              onKeyDown={(e) => {
+                const d = e.key === "ArrowRight" ? 5 : e.key === "ArrowLeft" ? -5 : 0;
+                if (!d || off || !total) return;
+                e.preventDefault();
+                seek(Math.max(0, Math.min(total, at.current + d)), playing);
+              }}
+            >
+              {total > 0 &&
+                times?.map((x, i) =>
+                  x ? (
+                    <i
+                      key={i}
+                      className={i === loop ? "loop" : i === pos.now ? "now" : i <= pos.last ? "past" : undefined}
+                      style={{ left: pct(x[0] + offset), width: `calc(${pct(x[1] - x[0])} - 2px)` }}
+                    />
+                  ) : null,
+                )}
+            </div>
+            <div className="ly-time"><span ref={clock}>0:00</span><span>{total ? clockText(total) : ""}</span></div>
+          </div>
+          <div className="ly-yt-btns">
+            {times && <button className="ly-step" disabled={!canStep || covered || stepLine(times, loop ?? pos.last, -1) < 0} title="上一句" aria-label="上一句" onClick={() => jump(-1)}><Icon name="prev" size={20} filled /></button>}
+            <button
+              className="ly-play"
+              disabled={off}
+              title={playing ? "暫停" : "播放"}
+              aria-label={playing ? "暫停" : "播放"}
+              onClick={() => {
+                if (!playing) show();
+                post({ cmd: playing ? "pause" : "play" });
+              }}
+            >
+              <Icon name={playing ? "pause" : "play"} size={22} filled />
+            </button>
+            {times && <button className="ly-step" disabled={!canStep || covered || stepLine(times, loop ?? pos.last, 1) < 0} title="下一句" aria-label="下一句" onClick={() => jump(1)}><Icon name="next" size={20} filled /></button>}
+          </div>
+          <div className="ly-tools">
+            {times && (
+              <>
+                <button
+                  className={`ly-tool ly-yt-toggle${loop != null ? " on" : ""}`}
+                  aria-pressed={loop != null}
+                  aria-label="重複這句"
+                  title={loop != null ? "取消重複" : "一直重複正在唱的這句"}
+                  disabled={!canStep || covered || (loop == null && pos.last < 0)}
+                  onClick={() => toggleLoop(loop ?? pos.last)}
+                >
+                  <Icon name="repeat" size={16} /> <span>重複</span>
+                </button>
+                <button
+                  className={`ly-tool${auto ? " on" : ""}`}
+                  aria-pressed={auto}
+                  aria-label="歌詞自動捲動"
+                  title={auto ? "歌詞會自動捲到正在唱的那句" : "歌詞不會自動捲動"}
+                  onClick={() => {
+                    localStorage.setItem("lyricsAutoScroll", auto ? "off" : "on");
+                    setAuto(!auto);
+                  }}
+                >
+                  <Icon name="follow" size={16} /> <span>捲動</span>
+                </button>
+                <Pop
+                  label="調整歌詞時間"
+                  className={`ly-shift-btn${offset !== 0 ? " on" : mismatch ? " hint-dot" : ""}`}
+                  trigger={<><Icon name="clock" size={16} /> <span>{offset ? `${offset > 0 ? "+" : "−"}${Math.abs(offset).toFixed(1)} 秒` : "時間"}</span></>}
+                >
+                  {() => (
+                    <>
+                      <p className="ly-pop-text">
+                        {mismatch ? `影片比音源${longer > 0 ? "長" : "短"} ${Math.abs(longer)} 秒，歌詞可能對不上。` : ""}
+                        唱到第一句的瞬間，按：
+                      </p>
+                      <button className="btn ly-first" disabled={!ready || !first} onClick={() => setOffset(clampOffset(at.current - first![0]))}>第一句是現在</button>
+                      <div className="ly-shift">
+                        <button onClick={() => shift(-0.5)} title="歌詞提早 0.5 秒">提早 0.5</button>
+                        <span role="status">{offsetText(offset)}</span>
+                        <button onClick={() => shift(0.5)} title="歌詞延後 0.5 秒">延後 0.5</button>
+                      </div>
+                      {offset !== 0 && <button className="ly-reset" onClick={() => setOffset(0)}>還原成沒有調整</button>}
+                    </>
+                  )}
+                </Pop>
+              </>
+            )}
+            <Pop label="更多" className="ly-more" trigger={<Icon name="more" size={18} />}>
+              {(close) => (
+                <div className="ly-menu">
+                  <button onClick={() => (close(), openUrl(watch))}>在 YouTube 開啟</button>
+                  <button onClick={onChange}>換一部影片</button>
+                  <button onClick={onRemove}>移除影片</button>
+                </div>
+              )}
+            </Pop>
+          </div>
+          {note ? (
+            <p className="ly-status" role="status">{note}</p>
+          ) : !times && tl && tl !== "loading" && tl !== "none" ? (
+            <p className="ly-status bad" role="alert">沒有取得歌詞時間：{tl} <button className="link-btn" onClick={loadTimes}>重試</button></p>
+          ) : null}
         </div>
-        {(covered || (!ready && src)) && <div className="muted small" role="status">{covered ? "有視窗擋住影片，已先暫停。" : "正在載入 YouTube 播放器…"}</div>}
       </div>
     </div>
   );
