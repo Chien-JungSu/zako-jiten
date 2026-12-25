@@ -95,9 +95,12 @@ export function ExamPage({
   useEffect(() => {
     const id = getActiveExamId();
     if (id != null) {
-      api.examGet(id).then((ex) => {
-        if (ex) setActive(ex);
-      });
+      api
+        .examGet(id)
+        .then((ex) => {
+          if (ex) setActive(ex);
+        })
+        .catch((e: any) => setErr(`考卷打不開：${String(e?.message ?? e)}`));
     }
     return onDataChanged(() => {
       setActive(null);
@@ -109,7 +112,11 @@ export function ExamPage({
   }, []);
 
   const openExam = async (id: number, targetQno: number | null = null) => {
-    const ex = await api.examGet(id);
+    setErr(null);
+    const ex = await api.examGet(id).catch((e: any) => {
+      setErr(`考卷打不開：${String(e?.message ?? e)}`);
+      return null;
+    });
     if (ex) {
       setJumpQno(targetQno);
       setActive(ex);
@@ -164,6 +171,20 @@ export function ExamPage({
     () => (activeExamSeq ? mistakes.filter((m) => String(m.exam_seq) === activeExamSeq) : mistakes),
     [mistakes, activeExamSeq],
   );
+
+  // 開考：連點只算一次（每多建一份就多一輪出題費用），失敗時顯示原因
+  const startingRef = useRef(false);
+  const begin = async (start: () => Promise<void>) => {
+    if (startingRef.current) return;
+    startingRef.current = true;
+    try {
+      await start();
+    } catch (e: any) {
+      setErr(String(e?.message ?? e));
+    } finally {
+      startingRef.current = false;
+    }
+  };
 
   const startNewExam = async (override?: { level?: JlptLevel; mode?: ExamMode; singleSec?: ExamSectionId }) => {
     setErr(null);
@@ -344,12 +365,11 @@ export function ExamPage({
     return (
       <ExamRunner
         exam={active}
-        onExit={(latest) => {
+        onExit={() => {
           setActive(null);
           setActiveExamId(null);
           setJumpQno(null);
           loadLobby();
-          if (latest.id) api.examSave(latest).catch(() => {});
         }}
         onSubmit={handleSubmit}
         onOpenEntry={onOpenEntry}
@@ -389,7 +409,7 @@ export function ExamPage({
           setActive(null);
           setActiveExamId(null);
           setJumpQno(null);
-          startMistakeDrill(qs, activePassages);
+          begin(() => startMistakeDrill(qs, activePassages));
         }}
         onOpenEntry={onOpenEntry}
         onOpenGrammar={onOpenGrammar}
@@ -526,7 +546,7 @@ export function ExamPage({
             預計 <b>{estCount}</b> 題・{practice ? `建議約 ${estMin} 分鐘（不限時）` : `倒數 ${estMin} 分鐘`}
             {mode === "full" && "・採 180 分模擬換算制"}
           </div>
-          <button className="btn primary ex-start-btn" onClick={() => startNewExam()}>
+          <button className="btn primary ex-start-btn" onClick={() => begin(() => startNewExam())}>
             <Icon name="exam" size={17} /> 開始模擬考
           </button>
         </footer>
@@ -544,7 +564,7 @@ export function ExamPage({
             </button>
           </div>
           {lobbyTab === "mistakes" && visibleMistakes.some((m) => !m.mastered) && (
-            <button className="btn primary small" onClick={() => startMistakeDrill()}>
+            <button className="btn primary small" onClick={() => begin(() => startMistakeDrill())}>
               <Icon name="refresh" size={14} /> 開始錯題重練
             </button>
           )}
