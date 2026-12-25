@@ -88,7 +88,7 @@ function readableUrl(u: string) {
 }
 
 // **粗體**、`程式碼`、[文字](網址)、裸網址
-const INLINE_RE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s<>「」『』（）、。，]+)/g;
+const INLINE_RE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]\n]+\]\(https?:\/\/(?:[^()\s]|\([^()\s]*\))+\)|https?:\/\/[^\s<>「」『』（）〖〗、。，；：！？]+)/g;
 
 function Inline({ text }: { text: string }) {
   const out: ReactNode[] = [];
@@ -97,7 +97,7 @@ function Inline({ text }: { text: string }) {
     if (seg.startsWith("**") && seg.endsWith("**")) out.push(<strong key={i}><Inline text={seg.slice(2, -2)} /></strong>);
     else if (seg.startsWith("`") && seg.endsWith("`")) out.push(<Furi key={i} text={seg.slice(1, -1)} />);
     else if (seg.startsWith("[")) {
-      const m = seg.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+      const m = seg.match(/^\[([^\]]+)\]\((https?:\/\/\S+)\)$/);
       if (m) out.push(<Link key={i} href={m[2]}><Furi text={m[1]} /></Link>);
       else out.push(<Furi key={i} text={seg} />);
     } else if (/^https?:\/\//.test(seg)) {
@@ -119,13 +119,14 @@ const cells = (line: string) =>
     .split("|")
     .map((c) => c.trim());
 
-const isSeparator = (line: string) => /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(line);
+const isSeparator = (line: string) => /^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/.test(line);
 
 function Table({ rows }: { rows: string[] }) {
   const [head, ...rest] = rows;
-  const body = rest.filter((r) => !isSeparator(r));
   const hasHead = rows.length > 1 && isSeparator(rows[1]);
-  const n = Math.max(...rows.filter((r) => !isSeparator(r)).map((r) => cells(r).length));
+  // 只有第二列是分隔線；其他列只放「-」是「沒有」的意思，照樣顯示
+  const body = rest.slice(1);
+  const n = Math.max(...rows.map((r) => cells(r).length));
   const pad = (r: string[]) => [...r, ...Array(Math.max(0, n - r.length)).fill("")];
   return (
     <div className="md-table-wrap">
@@ -136,7 +137,7 @@ function Table({ rows }: { rows: string[] }) {
           </thead>
         )}
         <tbody>
-          {(hasHead ? body : rows.filter((r) => !isSeparator(r))).map((r, i) => (
+          {(hasHead ? body : rows).map((r, i) => (
             <tr key={i}>{pad(cells(r)).map((c, j) => <td key={j}><Inline text={c} /></td>)}</tr>
           ))}
         </tbody>
@@ -167,6 +168,20 @@ function Lines({ body }: { body: string }) {
       return;
     }
     if (table.length) flush();
+    // 程式碼圍欄不顯示（裡面的文字照常顯示）；「---」是分隔線
+    if (/^```\w*$/.test(line)) return flush();
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(line)) {
+      flush();
+      blocks.push(<hr key={i} className="md-hr" />);
+      return;
+    }
+    // 一般引用（沒有「‖」讀音）：不放朗讀鈕，否則會把漢字或中文直接念出來
+    if (line.startsWith(">") && !line.includes("‖")) {
+      flush();
+      const q = line.replace(/^(>\s*)+/, "");
+      if (q) blocks.push(<p key={i} className="md-quote"><Inline text={q} /></p>);
+      return;
+    }
     if (line.startsWith(">")) {
       flush();
       const [ja = "", kana = "", zh = ""] = line.replace(/^>\s*/, "").split("‖").map((s) => s.trim());
@@ -208,7 +223,7 @@ function Lines({ body }: { body: string }) {
       blocks.push(<h4 key={i}><Inline text={boldOnly[1]} /></h4>);
       return;
     }
-    const h3 = line.match(/^#{3,}\s+(.*)$/);
+    const h3 = line.match(/^(?:#|#{3,})\s+(.*)$/);
     if (h3) blocks.push(<h4 key={i}><Inline text={h3[1]} /></h4>);
     else blocks.push(<p key={i}><Inline text={line} /></p>);
   });
@@ -219,7 +234,8 @@ function Lines({ body }: { body: string }) {
 /** 一般 Markdown（問ZAKO先生回覆用）。 */
 export function Markdown({ text, jaTerms }: { text: string; /** 日文版回覆：整則是日文，用這份讀音標振假名 */ jaTerms?: Term[] }) {
   const split = splitTerms(text);
-  const body = split.body;
+  // 〖**食べる**〗：粗體會把標記切開，移到粗體裡面才標得到振假名
+  const body = split.body.replace(/〖\*\*([^*〖〗\n]+)\*\*〗/g, "**〖$1〗**");
   const terms = jaTerms ?? split.terms;
   const marked = body.includes(JA_OPEN);
   return (

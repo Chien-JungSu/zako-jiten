@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, Chat, onDataChanged } from "../lib/api";
 import { findSnippet, searchChats } from "../lib/chatSearch";
 import { normalizeSearch } from "../lib/search";
-import { AskSamples, ChatView } from "./ChatView";
+import { AskSamples, ChatView, notifyChatChanged, onChatChanged } from "./ChatView";
 import { Icon } from "./Icons";
 import { Zako } from "./Zako";
 
@@ -48,7 +48,9 @@ const HELLO_SAMPLES = ["「入る」和「入れる」差在哪？", "「〜て�
 
 export function Assistant({ goSettings }: { goSettings: () => void }) {
   const [list, setList] = useState<Chat[]>([]);
-  const [current, setCurrent] = useState<number | null>(() => Number(localStorage.getItem(CURRENT)) || null);
+  /** n：換到另一段對話時加一（重新建立聊天區）；新對話存檔後拿到 id 時不變，錯誤提示與草稿才不會不見 */
+  const [view, setView] = useState(() => ({ id: Number(localStorage.getItem(CURRENT)) || null, n: 0 }));
+  const current = view.id;
   const [confirm, setConfirm] = useState<number | null>(null);
   const [showList, setShowList] = useState(false);
   const [fill, setFill] = useState<{ text: string; n: number } | null>(null);
@@ -57,14 +59,18 @@ export function Assistant({ goSettings }: { goSettings: () => void }) {
   const [full, setFull] = useState<Chat[] | null>(null);
   const [renaming, setRenaming] = useState<{ id: number; text: string } | null>(null);
 
+  const searching = normalizeSearch(query) !== "";
+  const searchingRef = useRef(searching);
+  searchingRef.current = searching;
   const refresh = useCallback(() => {
-    setFull(null);
+    // 搜尋中先留著舊結果，新的載入好才換，清單不會閃一下空白
+    if (searchingRef.current) api.chatAll().then(setFull);
+    else setFull(null);
     api.chatList().then((l) => {
       setList(l);
-      setCurrent((c) => (c != null && !l.some((x) => x.id === c) ? null : c));
+      setView((v) => (v.id != null && !l.some((x) => x.id === v.id) ? { id: null, n: v.n + 1 } : v));
     });
   }, []);
-  const searching = normalizeSearch(query) !== "";
   useEffect(() => {
     if (searching && full == null) api.chatAll().then(setFull);
   }, [searching, full]);
@@ -86,13 +92,14 @@ export function Assistant({ goSettings }: { goSettings: () => void }) {
     migrateOldChat().then(refresh);
   }, [refresh]);
   useEffect(() => onDataChanged(refresh), [refresh]);
+  useEffect(() => onChatChanged(refresh), [refresh]);
   useEffect(() => {
     if (current) localStorage.setItem(CURRENT, String(current));
     else localStorage.removeItem(CURRENT);
   }, [current]);
 
   const open = (id: number | null) => {
-    setCurrent(id);
+    setView((v) => (id != null && v.id === id ? v : { id, n: v.n + 1 }));
     setShowList(false);
     setConfirm(null);
   };
@@ -106,7 +113,13 @@ export function Assistant({ goSettings }: { goSettings: () => void }) {
         <Zako size={40} />
         <h2>問ZAKO先生</h2>
       </div>
-      <div className="assistant-body">
+      <div
+        className="assistant-body"
+        onMouseDown={(e) => {
+          // 窄視窗的對話清單蓋在聊天上面：點清單外面就收起
+          if (showList && !(e.target as HTMLElement).closest(".chat-list")) setShowList(false);
+        }}
+      >
         <aside className={`chat-list${showList ? " open" : ""}`}>
           <button className="btn new-chat" onClick={() => open(null)}>
             <Icon name="plus" size={16} /> 新對話
@@ -138,9 +151,9 @@ export function Assistant({ goSettings }: { goSettings: () => void }) {
                       className="btn small danger"
                       onClick={async () => {
                         await api.chatDelete(c.id);
-                        if (current === c.id) setCurrent(null);
+                        localStorage.removeItem(`draft:chat-${c.id}`);
                         setConfirm(null);
-                        refresh();
+                        notifyChatChanged({ id: c.id, deleted: true });
                       }}
                     >
                       刪除
@@ -159,7 +172,7 @@ export function Assistant({ goSettings }: { goSettings: () => void }) {
                       onFocus={(e) => e.currentTarget.select()}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.nativeEvent.isComposing) saveRename();
-                        if (e.key === "Escape") setRenaming(null);
+                        if (e.key === "Escape" && !e.nativeEvent.isComposing) setRenaming(null);
                       }}
                       onBlur={saveRename}
                     />
@@ -208,16 +221,19 @@ export function Assistant({ goSettings }: { goSettings: () => void }) {
           </ul>
         </aside>
         <ChatView
-          key={current ?? "new"}
+          key={view.n}
           chatId={current}
           draftId={current ? `chat-${current}` : "new"}
           onManageModels={goSettings}
           onSaved={(id) => {
             if (id !== current) {
+              // 等回覆時先打好的下一題，跟著搬到這段對話
+              const d = localStorage.getItem("draft:new");
+              if (d) localStorage.setItem(`draft:chat-${id}`, d);
+              else localStorage.removeItem(`draft:chat-${id}`);
               localStorage.removeItem("draft:new");
-              setCurrent(id);
+              setView((v) => ({ ...v, id }));
             }
-            refresh();
           }}
           prefill={fill}
           empty={

@@ -873,6 +873,11 @@ b.kun { color: var(--kun); }
 .md-table th, .md-table td { text-align: left; padding: 0 12px; line-height: 2.35; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .md-table th { color: var(--muted); font-weight: 600; font-size: 13px; }
 .md-table tr:last-child td { border-bottom: 0; }
+/* 窄視窗：欄位不要被擠成一個字一行，放不下就在框內左右捲動 */
+.md-table th { white-space: nowrap; }
+.md-table td { min-width: 6em; }
+.md-hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+.md .md-quote { padding-left: 10px; border-left: 3px solid var(--line); color: var(--text-2); }
 
 /* 單字卡：形態變化表 */
 .forms-table { width: 100%; border-collapse: collapse; }
