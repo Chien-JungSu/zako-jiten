@@ -34,6 +34,9 @@ export function ExamAudioPlayer({
   const [rate, setRate] = useState<number>(1.0);
   const ctrlRef = useRef<ExamAudioController | null>(null);
   const playedThisRun = useRef(false);
+  // 播放途中會作答：播完時要用最新的 onPlayed，用開始播放時那個會把途中選的答案蓋掉
+  const onPlayedRef = useRef(onPlayed);
+  onPlayedRef.current = onPlayed;
 
   const segments = useMemo(() => buildQuestionSegments(question), [question]);
 
@@ -42,6 +45,7 @@ export function ExamAudioPlayer({
       setSt(next);
       onTurnChange?.(next.turnIndex);
     });
+    ctrl.setRate(rate); // 切到下一題是新的播放器，要沿用選好的語速
     ctrlRef.current = ctrl;
     return () => {
       ctrl.stop();
@@ -63,7 +67,7 @@ export function ExamAudioPlayer({
     ctrlRef.current?.playSegments(segments, () => {
       if (!playedThisRun.current) {
         playedThisRun.current = true;
-        onPlayed();
+        onPlayedRef.current();
       }
     });
   };
@@ -102,7 +106,8 @@ export function ExamAudioPlayer({
             </>
           )}
           {st.status === "paused" && <span className="muted small">已暫停</span>}
-          {st.status === "idle" && !locked && (
+          {st.status === "idle" && st.error && <span className="error-text small">{st.error}</span>}
+          {st.status === "idle" && !st.error && !locked && (
             <span className="muted small">
               {practice ? `不限重播（已聽 ${playCount} 次）` : "實戰模式僅播放 1 次，請專心聆聽"}
             </span>

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
+import { resetVoicevoxCheck } from "./tts";
 
 export type EngineStatus =
   | { state: "running"; version: string; managed: boolean }
@@ -23,6 +24,8 @@ let view: EngineView = { status: null, busy: false, phase: null, done: 0, total:
 let downloading = false;
 const subs = new Set<(v: EngineView) => void>();
 const set = (p: Partial<EngineView>) => {
+  // 引擎剛啟動或剛移除：朗讀不要再沿用一分鐘內的舊連線結果
+  if (p.status && p.status.state !== view.status?.state) resetVoicevoxCheck();
   view = { ...view, ...p };
   subs.forEach((f) => f(view));
 };
@@ -65,6 +68,11 @@ export async function ensureEngine(autoDownload: boolean) {
   } finally {
     set({ busy: false, phase: null });
   }
+}
+
+/** 解除安裝後：之前的啟動錯誤不再有意義，收掉提示。 */
+export function clearEngineError() {
+  set({ error: null });
 }
 
 export function dismissInstalled() {
