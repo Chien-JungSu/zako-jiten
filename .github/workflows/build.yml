@@ -48,6 +48,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run check:furigana
+      - run: npm run check:sync
       - run: cargo test --lib
         working-directory: src-tauri
 

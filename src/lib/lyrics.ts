@@ -14,6 +14,7 @@ import { dropJob } from "./jobs";
 import { dropNotes } from "./lyricsNotes";
 import { toJaGlyphs, toTrad } from "./zh";
 import type { Section } from "./lookup";
+import type { LineTimes, Timeline } from "./lyricsSync";
 
 export interface LyricsToken {
   /** 原文片段 */
@@ -97,6 +98,10 @@ export interface LyricsCore {
   /** 歌詞原文，一行一項；空字串是段落間隔 */
   lines: string[];
   synced?: boolean;
+  /** 使用者貼的 YouTube 影片；offset＝影片時間比 LRCLIB 時間軸晚幾秒（負數＝早） */
+  video?: { id: string; offset: number } | null;
+  /** 每一行的時間（和 lines 同樣長度）；沒有＝還沒查到時間軸 */
+  times?: LineTimes | null;
   searched?: boolean;
   tags: string[];
   special_note: null;
@@ -236,6 +241,25 @@ async function aiIdentify(q: string, onSearch: (s: string) => void, signal?: Abo
   );
 }
 
+/** 改歌詞條目的核心（背景補齊、影片與時間軸）：排隊、每次讀最新內容再改，才不會互相蓋掉。條目已經換成別的歌就不寫。 */
+let corePatching: Promise<unknown> = Promise.resolve();
+export function patchCore(entry: Entry, fn: (cur: LyricsCore) => LyricsCore): Promise<void> {
+  const next = corePatching
+    .catch(() => {})
+    .then(async () => {
+      const fresh = await api.get(entry.id);
+      if (!sameEntry(entry, fresh)) return;
+      const core = fn(fresh!.core as unknown as LyricsCore);
+      await invoke("entry_update_core", { id: entry.id, summary: `${core.artist}${core.title_zh ? `　${core.title_zh}` : ""}`, core });
+      window.dispatchEvent(new CustomEvent("lyrics-core-updated", { detail: { id: entry.id, core } }));
+    });
+  corePatching = next;
+  return next;
+}
+/** 這首歌在 LRCLIB 上的同步歌詞（跟唱用） */
+export const lyricsTimelines = (c: LyricsCore) =>
+  invoke<Timeline[]>("lyrics_timelines", { id: c.lrclib_id, track: c.title, artist: c.artist, duration: c.duration ?? 0 });
+
 /** 背景補齊（不擋畫面）：不經 AI 找到歌時，中文歌名、介紹與歌名讀音由 AI 上網查好再寫回條目。 */
 async function fillInfo(entry: Entry) {
   const c = entry.core as LyricsCore;
@@ -244,20 +268,14 @@ async function fillInfo(entry: Entry) {
     const id = await aiIdentify(`${c.title} ${c.artist}`.trim(), () => (searched = true));
     // 查到的是別首歌就不採用
     if (!id.title || id.found === false || normTitle(id.title) !== normTitle(c.title)) return;
-    const fresh = await api.get(entry.id);
-    if (!fresh) return;
-    const cur = fresh.core as LyricsCore;
-    const next: LyricsCore = {
+    await patchCore(entry, (cur) => ({
       ...cur,
       title_reading: cur.title_reading || id.title_reading || "",
       title_zh: cur.title_zh ?? (id.title_zh ? toTrad(id.title_zh) : null),
       title_source: cur.title_source ?? (searched || id.title_source === "literal" ? id.title_source ?? null : null),
       note: cur.note ?? id.note ?? null,
       searched: cur.searched || searched,
-    };
-    const summary = `${next.artist}${next.title_zh ? `　${next.title_zh}` : ""}`;
-    await invoke("entry_update_core", { id: entry.id, summary, core: next });
-    window.dispatchEvent(new CustomEvent("lyrics-core-updated", { detail: { id: entry.id, core: next } }));
+    }));
   } catch {
     /* 背景補齊失敗不影響歌詞 */
   }
@@ -445,7 +463,7 @@ export async function fixRomajiEntry(entry: Entry): Promise<{ entry: Entry } | {
       error: `這份歌詞是${script === "romaji" || script === "mixed" ? "羅馬拼音" : "英文或其他語言"}版本（之前查詢時存下的）。LRCLIB 目前找不到「${c.title}」的日文原文歌詞，羅馬拼音沒辦法標振假名、分詞與查單字，所以不顯示。`,
     };
   }
-  const next: LyricsCore = { ...c, lines: splitLyrics(lyr.plain), lrclib_id: lyr.id, synced: lyr.synced, album: c.album || lyr.album };
+  const next: LyricsCore = { ...c, times: null, lines: splitLyrics(lyr.plain), lrclib_id: lyr.id, synced: lyr.synced, album: c.album || lyr.album };
   await invoke("entry_update_core", { id: entry.id, summary: entry.summary, core: next });
   await api.saveDetail(entry.id, "");
   forget(entry.id);

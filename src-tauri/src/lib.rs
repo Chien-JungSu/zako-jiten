@@ -19,6 +19,7 @@ mod store;
 mod tts;
 mod updater;
 mod websearch;
+mod ytplayer;
 
 use ai::{ChatRequest, Provider};
 use serde::Serialize;
@@ -548,6 +549,20 @@ async fn lyrics_quick(inputs: Vec<String>) -> R<Option<music::Lyrics>> {
     r
 }
 
+/// 歌詞的時間軸（YouTube 跟唱用）：這首歌在 LRCLIB 上的同步歌詞，前端挑和目前歌詞對得上的。
+#[tauri::command]
+async fn lyrics_timelines(id: i64, track: String, artist: String, duration: f64) -> R<Vec<music::Timeline>> {
+    let r = music::timelines(id, &track, &artist, duration).await;
+    debuglog::log(&format!("lyrics-timelines[{track} / {artist}] {}", match &r { Ok(v) => format!("{} 份", v.len()), Err(e) => e.clone() }));
+    r
+}
+
+/// YouTube 播放器外框頁的網址（ytplayer.rs）。
+#[tauri::command]
+fn yt_player_url(app: tauri::AppHandle, app_referer: bool) -> R<String> {
+    ytplayer::url(&app.config().identifier, app_referer)
+}
+
 /// 歌詞文字系統（ja／mixed／romaji／other）：打開舊歌詞條目時檢查是不是羅馬拼音版。
 #[tauri::command]
 fn lyrics_script(text: String) -> music::Script {
@@ -1016,7 +1031,10 @@ async fn update_install(app: tauri::AppHandle) -> R<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.register_uri_scheme_protocol(ytplayer::SCHEME, |ctx, _req| ytplayer::respond(&ctx.app_handle().config().identifier));
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1034,6 +1052,8 @@ pub fn run() {
             // 自訂標題列：視窗先隱藏，照設定的外觀設好底色與外框，等前端畫好第一個畫面（window_show）才顯示
             if let Some(w) = app.get_webview_window("main") {
                 frame::configure_webview(&w);
+                #[cfg(windows)]
+                ytplayer::install_referer(&w, &app.config().identifier);
                 let pref = store_theme(app.state::<AppState>().inner());
                 let system_dark = matches!(w.theme(), Ok(tauri::Theme::Dark));
                 frame::apply(&w, frame::resolve_dark(pref.as_deref(), system_dark));
@@ -1076,6 +1096,8 @@ pub fn run() {
             music_preview,
             lyrics_quick,
             lyrics_script,
+            lyrics_timelines,
+            yt_player_url,
             music_identify,
             morph_tokenize,
             word_local,

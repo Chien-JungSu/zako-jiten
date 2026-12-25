@@ -207,7 +207,8 @@ VOICEVOX 引擎（選用，從官方 GitHub 下載；量測時的最新版是 0.
 - 翻完後在背景分段整理寓意、學習重點、重點單字與文法，好一段顯示一段；某段失敗可以只重試那段。
 - 離開歌詞卡也會繼續翻，完成時會跳出提示。
 - 「匯出 PDF」可以選亮色或暗色、振假名、羅馬拼音、中文翻譯與要印的整理段落，右邊即時預覽第一頁並顯示總頁數，存到「下載」資料夾。
-- 「聽這首歌」播放 iTunes 的 30 秒試聽，或到 Apple Music、YouTube、Spotify 聽完整版。
+- 「聽這首歌」播放 iTunes 的 30 秒試聽，或到 Apple Music、Spotify 聽完整版。
+- 「跟著 YouTube 影片看歌詞」：把這首歌的 YouTube 影片網址貼進來，就能在 App 裡播放，歌詞會標出正在唱的那句；每句可以單獨播放或重複，時間對不上時可以整首提早或延後。App 會記住每首歌的影片。影片由 YouTube 提供（適用 [YouTube 服務條款](https://www.youtube.com/t/terms)與 [Google 隱私權政策](https://policies.google.com/privacy)），看得到影片時才會播放。
 
 ### 生字本、文法、歌詞、紀錄
 

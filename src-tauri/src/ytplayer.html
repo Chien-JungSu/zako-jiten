@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>ZAKO辞典 YouTube 播放器</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #player, iframe { display: block; width: 100%; height: 100%; border: 0; }
+</style>
+</head>
+<body>
+<div id="player"></div>
+<script>
+// YouTube 官方 IFrame Player API 的外框頁（見 ytplayer.rs）。和 App 主畫面不同來源，YouTube 的程式碰不到 App。
+// 只用 postMessage 和 App 說話：收 {zako:"yt", cmd, …}，送 {zako:"yt", ev, …}。
+(function () {
+  var APP = __APP_ORIGINS__;
+  var q = new URLSearchParams(location.search);
+  var video = q.get("v") || "";
+  var app = q.get("app") || "";
+  if (!/^[A-Za-z0-9_-]{11}$/.test(video) || APP.indexOf(app) < 0 || window.parent === window) return;
+  var send = function (o) { o.zako = "yt"; window.parent.postMessage(o, app); };
+  var player = null, ready = false;
+  var tick = function () {
+    if (ready) send({ ev: "time", t: player.getCurrentTime() || 0, state: player.getPlayerState(), d: player.getDuration() || 0 });
+  };
+  window.onYouTubeIframeAPIReady = function () {
+    player = new YT.Player("player", {
+      width: "100%", height: "100%", videoId: video,
+      playerVars: { playsinline: 1, rel: 0, origin: location.origin, widget_referrer: "__APP_ID__" },
+      events: {
+        onReady: function () { ready = true; send({ ev: "ready" }); tick(); },
+        onStateChange: function (e) { tick(); send({ ev: "state", state: e.data }); },
+        onError: function (e) { send({ ev: "error", code: e.data }); }
+      }
+    });
+  };
+  window.addEventListener("message", function (e) {
+    if (e.source !== window.parent || e.origin !== app || !e.data || e.data.zako !== "yt" || !ready) return;
+    var d = e.data;
+    if (d.cmd === "play") player.playVideo();
+    else if (d.cmd === "pause") player.pauseVideo();
+    else if (d.cmd === "seek" && isFinite(d.t)) { player.seekTo(Math.max(0, d.t), true); if (d.play) player.playVideo(); }
+    tick();
+  });
+  setInterval(function () { if (ready && player.getPlayerState() === 1) tick(); }, 100);
+  var s = document.createElement("script");
+  s.src = "https://www.youtube.com/iframe_api";
+  s.onerror = function () { send({ ev: "error", code: "api" }); };
+  document.head.appendChild(s);
+})();
+</script>
+</body>
+</html>

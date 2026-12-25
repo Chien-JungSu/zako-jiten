@@ -45,6 +45,7 @@ import { Dropdown } from "./Dropdown";
 import { Icon } from "./Icons";
 import { Dots } from "./Markdown";
 import type { ResultActions } from "./ResultView";
+import { LyricsPlayer, NO_FOLLOW, PlayerHandle } from "./LyricsPlayer";
 
 /**
  * 逐行翻譯＋整理的串流狀態（和單字卡的詳細內容一樣：中斷時保留已翻好的行，重試接著補）。
@@ -323,10 +324,15 @@ function LyricRow({
   onAlign,
   user,
   onSaveYomi,
+  index,
+  cue,
 }: {
   raw: string;
   line?: LyricsLine;
   local?: LocalTok[];
+  index: number;
+  /** 有影片而且這行有時間：正在唱、正在重複、單句播放與重複 */
+  cue?: { now: boolean; loop: boolean; onPlay: () => void; onLoop: () => void };
   /** 使用者改的讀音（整首歌） */
   user?: UserYomi[];
   onSaveYomi?: (list: UserYomi[]) => Promise<void>;
@@ -365,7 +371,13 @@ function LyricRow({
   const shown = hover != null && (part || row?.tokens[hover]?.lemma) ? hover : null;
   const canAlign = !!(onAlign && row && !row.ai && line?.zh && !zhOf);
   return (
-    <div className="ly-row">
+    <div className={`ly-row${cue ? " cue" : ""}${cue?.now ? " now" : ""}`} data-line={index} aria-current={cue?.now || undefined}>
+      {cue && (
+        <div className="ly-cue">
+          <button className="icon-btn" title="從這句開始播放" aria-label="從這句開始播放" onClick={cue.onPlay}><Icon name="play" size={15} filled /></button>
+          <button className={`icon-btn${cue.loop ? " on" : ""}`} title={cue.loop ? "取消重複" : "重複這句"} aria-label="重複這句" aria-pressed={cue.loop} onClick={cue.onLoop}><Icon name="refresh" size={15} /></button>
+        </div>
+      )}
       {row ? (
         <TokenLine
           tokens={row.tokens}
@@ -473,7 +485,6 @@ function Listen({ core }: { core: LyricsCore }) {
         {p?.store_url && (
           <button className="btn small" onClick={() => openUrl(p.store_url)}><Icon name="external" size={14} /> 在 Apple Music 聽完整版</button>
         )}
-        <button className="btn small" onClick={() => openUrl(`https://www.youtube.com/results?search_query=${q}`)}><Icon name="external" size={14} /> 在 YouTube 搜尋</button>
         <button className="btn small" onClick={() => openUrl(`https://open.spotify.com/search/${q}`)}><Icon name="external" size={14} /> 在 Spotify 搜尋</button>
       </div>
     </section>
@@ -999,7 +1010,16 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
       if (d?.id === entry.id) setCore(d.core);
     };
     window.addEventListener("lyrics-core-updated", f);
-    return () => window.removeEventListener("lyrics-core-updated", f);
+    // 切到別頁再回來時，外面傳進來的可能是舊的（沒有剛貼的影片、剛補的中文歌名）
+    let alive = true;
+    api
+      .get(entry.id)
+      .then((e) => alive && e && (e.core as unknown as LyricsCore).lrclib_id === (entry.core as LyricsCore).lrclib_id && setCore(e.core as unknown as LyricsCore))
+      .catch(() => {});
+    return () => {
+      alive = false;
+      window.removeEventListener("lyrics-core-updated", f);
+    };
   }, [entry.id, entry.core]);
   const d = useLyricsDetail(entry);
   const parsed = parseLyrics(d.text);
@@ -1082,6 +1102,10 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
   const src = c.title_source;
   const srcLabel = src === "literal" ? "直譯" : !c.searched || !src ? "未經查證" : src === "official" ? "官方譯名" : "中文圈通稱";
   const pdf = usePdfExport(c);
+  // 跟著 YouTube 影片：正在唱的行、單句播放與重複
+  const player = useRef<PlayerHandle>(null);
+  const rowsBox = useRef<HTMLDivElement>(null);
+  const [follow, setFollow] = useState(NO_FOLLOW);
   // 本機分詞還沒回來（undefined）時先不給匯出，不然印出來的振假名與換頁會不對
   const canExport = translated && lines.size > 0 && local !== undefined;
   const [pdfDlg, setPdfDlg] = useState(false);
@@ -1156,6 +1180,8 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
 
       <Listen core={c} />
 
+      <div className="ly-sing">
+      <LyricsPlayer ref={player} entry={entry} core={c} rows={rowsBox} onFollow={setFollow} />
       <section className="d-block">
         <div className="d-label">歌詞與翻譯</div>
         {d.streaming && <LyricsProgressBar core={c} text={d.text} t0={d.t0} />}
@@ -1172,11 +1198,13 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
             <span><span className="yomi-user-text">綠色</span>＝你改過的</span>
           </span>
         </p>
-        <div className="ly-lines">
+        <div className="ly-lines" ref={rowsBox}>
           {c.lines.map((l, i) =>
             l ? (
               <LyricRow
                 key={i}
+                index={i}
+                cue={follow.ready && c.times?.[i] ? { now: follow.now === i, loop: follow.loop === i, onPlay: () => player.current?.playLine(i), onLoop: () => player.current?.toggleLoop(i) } : undefined}
                 raw={l}
                 line={lines.get(i)}
                 local={local?.[i]}
@@ -1195,6 +1223,7 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
         </div>
         <p className="muted small ly-credit">歌詞來源：LRCLIB（lrclib.net）</p>
       </section>
+      </div>
 
       <div className="ly-notes-head">
         <span className="muted small">{translated ? "整理在背景產生，好一段顯示一段；離開這首歌也會繼續。" : "翻譯完成後開始整理寓意與重點。"}</span>

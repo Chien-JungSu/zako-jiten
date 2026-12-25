@@ -14,6 +14,7 @@
     "check:json": "rolldown scripts/check-json.ts --file node_modules/.cache/check-json.mjs --platform node && node node_modules/.cache/check-json.mjs",
     "check:fallback": "rolldown scripts/check-fallback.ts --dir node_modules/.cache/check-fallback --platform node && node node_modules/.cache/check-fallback/check-fallback.js",
     "check:exam": "rolldown scripts/check-exam.ts --dir node_modules/.cache/check-exam --platform node && node node_modules/.cache/check-exam/check-exam.js",
+    "check:sync": "rolldown scripts/check-sync.ts --file node_modules/.cache/check-sync.mjs --platform node && node node_modules/.cache/check-sync.mjs",
     "check:furigana": "rolldown scripts/check-furigana.ts --file node_modules/.cache/check-furigana.mjs --platform node && node node_modules/.cache/check-furigana.mjs",
     "check:export": "rolldown scripts/check-export.ts --file node_modules/.cache/check-export.mjs --platform node && node node_modules/.cache/check-export.mjs",
     "measure:lyrics": "node scripts/measure-lyrics.mjs",

@@ -1131,6 +1131,43 @@ b.kun { color: var(--kun); }
 .ly-audio { width: 100%; max-width: 420px; height: 36px; }
 .ly-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .ly-links .btn { display: inline-flex; align-items: center; gap: 6px; }
+/* 跟著 YouTube 影片（使用者 2026-12-25 要求）：影片固定在歌詞上方，前面不能疊任何東西（YouTube 規定） */
+.ly-yt-form { margin: 10px 0 8px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel-2); }
+.ly-yt-form .d-label { display: flex; align-items: center; gap: 6px; }
+.ly-yt-steps { display: flex; flex-wrap: wrap; gap: 8px; }
+.ly-yt-steps .btn { display: inline-flex; align-items: center; gap: 6px; }
+.ly-yt-input { flex: 1 1 220px; min-width: 0; }
+.ly-yt {
+  position: sticky; top: calc(-1 * var(--content-pt)); z-index: 35; display: flex; gap: 16px; align-items: flex-start;
+  margin: 10px -30px 0; padding: 12px 30px; background: var(--panel); border-bottom: 1px solid var(--line);
+}
+/* 至少 200px 高、356px 寬（YouTube 規定至少 200×200）；高度不超過視窗四成，下面才看得到歌詞 */
+.ly-yt-video { flex: none; width: clamp(356px, 71vh, 480px); max-width: 100%; aspect-ratio: 16 / 9; min-height: 200px; background: #000; }
+.ly-yt-video iframe { display: block; width: 100%; height: 100%; border: 0; }
+.ly-yt-side { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.ly-yt-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ly-yt-btns .btn { display: inline-flex; align-items: center; gap: 6px; }
+.ly-yt-toggle.on { border-color: var(--accent); color: var(--accent-ink); background: var(--accent-soft); }
+.ly-yt-btns .ly-yt-more { display: none; }
+.ly-yt-extra { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.ly-yt-offset { display: flex; flex-direction: column; gap: 6px; }
+.ly-yt-shift { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ly-yt-links { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.ly-yt-terms, .ly-yt-terms .link-btn { font-size: 11.5px; }
+.ly-row.cue { position: relative; margin-inline: -12px; padding: 10px 84px 12px 12px; border-radius: 12px; transition: background .2s; }
+.ly-row.now { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.ly-row.now .ly-ja .hl, .ly-row.now .ly-ja .tok.hl .tok-text { background: var(--panel); }
+.ly-cue { position: absolute; top: 14px; right: 8px; display: flex; gap: 2px; }
+.ly-cue .icon-btn { color: var(--muted); }
+.ly-cue .icon-btn:hover, .ly-cue .icon-btn.on { color: var(--accent-ink); }
+@media (max-width: 860px), (max-height: 620px) {
+  .ly-yt { flex-direction: column; gap: 8px; }
+  .ly-yt-video { width: min(100%, 356px); }
+  .ly-yt-btns .ly-yt-more { display: inline-flex; }
+  .ly-yt-extra { display: none; }
+  .ly-yt.more .ly-yt-extra { display: flex; }
+}
+@media (max-width: 640px) { .ly-yt { top: -16px; margin-inline: -16px; padding-inline: 16px; } }
 .ly-lines { display: flex; flex-direction: column; }
 /* 句跟句之間的行距寬一點；段落之間再空一些 */
 .ly-row { padding: 10px 0 12px; }

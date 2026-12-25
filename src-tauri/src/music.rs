@@ -426,6 +426,91 @@ pub async fn lyrics(track: &str, artist: &str) -> Result<Option<Lyrics>, String>
     Ok(got)
 }
 
+/// 同步歌詞的一句：開始時間（秒）與文字；空字串是間奏（上一句到這裡結束）。
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Cue {
+    pub t: f64,
+    pub text: String,
+}
+
+/// 一份時間軸（YouTube 跟唱用）
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Timeline {
+    pub id: i64,
+    pub duration: f64,
+    pub cues: Vec<Cue>,
+}
+
+/// 「01:23.45」→ 83.45；[ti:…]、[offset:…] 這類標籤不是時間，回傳 None
+fn lrc_time(tag: &str) -> Option<f64> {
+    let (m, s) = tag.split_once(':')?;
+    let (m, s): (f64, f64) = (m.trim().parse::<u32>().ok()?.into(), s.trim().replace(':', ".").parse().ok()?);
+    (0.0..60.0).contains(&s).then_some(m * 60.0 + s)
+}
+
+/// LRC 同步歌詞 → 依時間排序的句子；一行有好幾個時間（重複的副歌）就拆成好幾句。
+pub fn parse_lrc(s: &str) -> Vec<Cue> {
+    let mut out = Vec::new();
+    for l in s.lines() {
+        let mut rest = l.trim();
+        let mut times = Vec::new();
+        while let Some((tag, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+            let Some(t) = lrc_time(tag) else { break };
+            times.push(t);
+            rest = after.trim_start();
+        }
+        out.extend(times.into_iter().map(|t| Cue { t, text: rest.trim().to_string() }));
+    }
+    out.sort_by(|a, b| a.t.total_cmp(&b.t));
+    out
+}
+
+fn to_timeline(v: &Value) -> Option<Timeline> {
+    let synced = v.get("syncedLyrics").and_then(Value::as_str)?;
+    if !matches!(classify(&strip_lrc(synced)), Script::Ja | Script::Mixed) {
+        return None;
+    }
+    let cues = parse_lrc(synced);
+    (!cues.is_empty()).then(|| Timeline {
+        id: v.get("id").and_then(Value::as_i64).unwrap_or(0),
+        duration: v.get("duration").and_then(Value::as_f64).unwrap_or(0.0),
+        cues,
+    })
+}
+
+/// 這首歌的同步歌詞：原本採用的那筆排最前面，其他是歌名與演唱者都對得上的，依長度接近的順序，最多 5 份。
+/// 同一首歌不同版本（TV size、現場版）的時間不同，長度差 5 秒以上的不用。
+pub fn pick_timelines(own: Option<&Value>, results: &[Value], id: i64, track: &str, artist: &str, duration: f64) -> Vec<Timeline> {
+    let mut out: Vec<Timeline> = own.and_then(to_timeline).into_iter().collect();
+    let mut rest: Vec<Timeline> = results
+        .iter()
+        .filter(|v| {
+            let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
+            v.get("id").and_then(Value::as_i64) != Some(id) && norm(s("trackName")) == norm(track) && (norm(artist).is_empty() || artist_matches(s("artistName"), artist))
+        })
+        .filter_map(to_timeline)
+        .filter(|t| duration <= 0.0 || (t.duration - duration).abs() < 5.0)
+        .collect();
+    rest.sort_by(|a, b| (a.duration - duration).abs().total_cmp(&(b.duration - duration).abs()));
+    out.extend(rest);
+    out.truncate(5);
+    out
+}
+
+pub async fn timelines(id: i64, track: &str, artist: &str, duration: f64) -> Result<Vec<Timeline>, String> {
+    let own = get_json(&format!("https://lrclib.net/api/get/{id}"), &[]).await;
+    let found = get_json("https://lrclib.net/api/search", &[("track_name", track), ("artist_name", artist)]).await;
+    // 兩個都失敗才算連不上
+    if let (Err(e), Err(_)) = (&own, &found) {
+        return Err(e.clone());
+    }
+    let list = match found {
+        Ok(Some(Value::Array(a))) => a,
+        _ => Vec::new(),
+    };
+    Ok(pick_timelines(own.ok().flatten().as_ref(), &list, id, track, artist, duration))
+}
+
 /// 使用者輸入就是「歌名」或「歌名 演唱者」（含反過來）時，對得上的才採用。
 pub fn input_matches(input: &str, track: &str, artist: &str) -> bool {
     let (q, t, a) = (norm(input), norm(track), norm(artist));
@@ -726,5 +811,26 @@ mod tests {
         assert_eq!(strip_lrc("[Chorus]\n[00:01.00]君"), "[Chorus]\n君");
     }
 
-}
+    #[test]
+    fn lrc_to_cues() {
+        let c = parse_lrc("[ti:歌]\n[offset:+100]\n[00:12.34] 君の\n[00:15.00][01:20.50]声\n[00:18.00]\n[Chorus]\n[00:99.00]壞掉");
+        let got: Vec<(f64, &str)> = c.iter().map(|c| (c.t, c.text.as_str())).collect();
+        assert_eq!(got, vec![(12.34, "君の"), (15.0, "声"), (18.0, ""), (80.5, "声")]);
+    }
 
+    #[test]
+    fn timelines_from_same_song_only() {
+        let e = |id: i64, d: f64, artist: &str, synced: &str| {
+            let mut v = entry(id, KAIJU_JA, synced);
+            v["duration"] = json!(d);
+            v["artistName"] = json!(artist);
+            v
+        };
+        let own = e(1, 200.0, "Vaundy", "");
+        let r = vec![e(1, 200.0, "Vaundy", ""), e(2, 203.0, "Vaundy", KAIJU_JA), e(3, 201.0, "Vaundy", KAIJU_JA), e(4, 90.0, "Vaundy", KAIJU_JA), e(5, 200.0, "別人", KAIJU_JA), e(6, 200.0, "Vaundy", KAIJU_RO)];
+        let ids: Vec<i64> = pick_timelines(Some(&own), &r, 1, "怪獣の花唄", "Vaundy", 200.0).iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![3, 2]);
+        let own = e(1, 200.0, "Vaundy", KAIJU_JA);
+        assert_eq!(pick_timelines(Some(&own), &r, 1, "怪獣の花唄", "Vaundy", 200.0)[0].id, 1);
+    }
+}
