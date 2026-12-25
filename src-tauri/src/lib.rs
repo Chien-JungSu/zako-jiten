@@ -1,6 +1,7 @@
 mod ai;
 mod accent;
 mod debuglog;
+mod proctree;
 mod errmsg;
 mod export;
 mod frame;
@@ -116,6 +117,8 @@ fn ai_stream(app: tauri::AppHandle, state: State<AppState>, id: String, req: Cha
     let work = cli_work_dir(&app);
     let app2 = app.clone();
     let id2 = id.clone();
+    // 先鎖住再開始：很快就失敗的工作（例如找不到 CLI）才不會在登記前就結束，留下清不掉的紀錄
+    let mut tasks = state.tasks.lock().unwrap();
     let handle = tauri::async_runtime::spawn(async move {
         let search_key = if req.search { secrets::get("tavily").ok().flatten() } else { None };
         let (req_provider, req_model) = (req.provider, req.model.clone());
@@ -171,7 +174,7 @@ fn ai_stream(app: tauri::AppHandle, state: State<AppState>, id: String, req: Cha
             st.tasks.lock().unwrap().remove(&id2);
         }
     });
-    state.tasks.lock().unwrap().insert(id, handle);
+    tasks.insert(id, handle);
     Ok(())
 }
 

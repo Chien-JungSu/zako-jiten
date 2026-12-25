@@ -23,7 +23,8 @@ pub fn log(msg: &str) {
     }
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "[{secs}] {msg}");
+        // 寫進檔案前就先遮罩：使用者可能直接打開資料夾把檔案傳給別人
+        let _ = writeln!(f, "[{secs}] {}", mask(msg));
     }
 }
 
@@ -38,6 +39,7 @@ pub fn tail_masked(lines: usize) -> String {
 
 /// 遮罩一行文字裡的敏感資訊。
 pub fn mask(line: &str) -> String {
+    let line = &mask_user_dirs(line);
     let mut out = String::with_capacity(line.len());
     let mut word = String::new();
     let flush = |w: &mut String, out: &mut String| {
@@ -47,7 +49,7 @@ pub fn mask(line: &str) -> String {
         }
     };
     for ch in line.chars() {
-        if ch.is_whitespace() || "\"'(),;<>[]{}「」（）、，。".contains(ch) {
+        if ch.is_whitespace() || "\"'(),;<>[]{}「」（）、，。=&?:".contains(ch) {
             flush(&mut word, &mut out);
             out.push(ch);
         } else {
@@ -58,10 +60,34 @@ pub fn mask(line: &str) -> String {
     out
 }
 
+/// 使用者資料夾名稱：C:\Users\名字\… 或 /home/名字/…（名字可能有空格，所以在切成單字前處理）
+fn mask_user_dirs(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    loop {
+        let hit = ["\\Users\\", "\\\\Users\\\\", "/Users/", "/home/"].iter().filter_map(|k| rest.find(k).map(|i| (i, *k))).min_by_key(|x| x.0);
+        let Some((i, key)) = hit else { break };
+        let after = i + key.len();
+        out.push_str(&rest[..after]);
+        rest = &rest[after..];
+        // 名字到下一個分隔線為止；後面沒有分隔線時到空白或引號為止
+        let stop = |c: char| "\"'<>|:*?\n「」（），。".contains(c);
+        let end = match rest.find(['\\', '/']) {
+            Some(e) if !rest[..e].contains(stop) => e,
+            _ => rest.find(|c: char| c.is_whitespace() || stop(c)).unwrap_or(rest.len()),
+        };
+        if end > 0 {
+            out.push_str("<user>");
+        }
+        rest = &rest[end..];
+    }
+    out + rest
+}
+
 fn mask_word(w: &str) -> String {
     let lower = w.to_ascii_lowercase();
     // 常見的 key／token 前綴
-    if ["sk-", "sk_", "aiza", "tvly-", "ghp_", "gho_", "github_pat_", "xox", "bearer"].iter().any(|p| lower.starts_with(p)) && w.len() > 8 {
+    if ["sk-", "sk_", "aiza", "tvly-", "ghp_", "gho_", "github_pat_", "xox", "aq."].iter().any(|p| lower.starts_with(p)) && w.len() > 8 {
         return "[已遮罩]".into();
     }
     // 很長的英數字串（像 key 或 token）
@@ -73,14 +99,6 @@ fn mask_word(w: &str) -> String {
     if let Some(at) = w.find('@') {
         if at > 0 && w[at + 1..].contains('.') {
             return "[email]".into();
-        }
-    }
-    // 使用者資料夾名稱：C:\Users\名字\… 或 /home/名字/…
-    for key in ["\\Users\\", "/Users/", "/home/"] {
-        if let Some(i) = w.find(key) {
-            let rest = &w[i + key.len()..];
-            let end = rest.find(['\\', '/']).unwrap_or(rest.len());
-            return format!("{}{}<user>{}", &w[..i], key, &rest[end..]);
         }
     }
     w.to_string()
@@ -96,6 +114,12 @@ mod tests {
         assert_eq!(mask("AIzaSyA1234567890abcdefg"), "[已遮罩]");
         assert_eq!(mask("mail me@example.com ok"), "mail [email] ok");
         assert_eq!(mask(r"C:\Users\Su\AppData\x.log"), r"C:\Users\<user>\AppData\x.log");
+        assert_eq!(mask(r"C:\Users\John Doe\AppData\x.log 找不到"), r"C:\Users\<user>\AppData\x.log 找不到");
+        assert_eq!(mask(r#""C:\\Users\\Su\\x""#), r#""C:\\Users\\<user>\\x""#);
+        assert_eq!(mask("/home/su/a /home/li"), "/home/<user>/a /home/<user>");
+        assert_eq!(mask("https://x.test/v1?key=AIzaSyA1234567890abcdefg&a=1"), "https://x.test/v1?key=[已遮罩]&a=1");
+        assert_eq!(mask("x-goog-api-key:AQ.Ab8RN6abcdefg"), "x-goog-api-key:[已遮罩]");
+        assert_eq!(mask("usage[core Openai gpt-5.2] in=1200 out=300"), "usage[core Openai gpt-5.2] in=1200 out=300");
         assert_eq!(mask("search[DDG] 晩餐歌 → 10 筆"), "search[DDG] 晩餐歌 → 10 筆");
     }
 }

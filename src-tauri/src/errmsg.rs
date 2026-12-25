@@ -33,6 +33,16 @@ fn split_status(raw: &str) -> (Option<u16>, &str) {
     (None, raw.trim())
 }
 
+/// 讀出「retry in 34.07s」的秒數（無條件進位）；沒寫或不是單純秒數（例如 3h12m5s）就回傳 None。
+fn retry_secs(low: &str) -> Option<u64> {
+    let rest = low.split_once("retry in ")?.1;
+    let end = rest.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    if !rest[end..].starts_with('s') {
+        return rest[end..].starts_with("ms").then_some(1);
+    }
+    rest[..end].parse::<f64>().ok().map(|s| s.ceil() as u64)
+}
+
 /// 錯誤分類，回傳（說明, 是否附原始訊息）。
 fn classify(p: Provider, model: &str, status: Option<u16>, msg: &str) -> String {
     let name = provider_name(p);
@@ -41,10 +51,23 @@ fn classify(p: Provider, model: &str, status: Option<u16>, msg: &str) -> String 
     let st = status.unwrap_or(0);
     let model_txt = if model.is_empty() || model == "default" { "這個模型".to_string() } else { format!("模型「{model}」") };
 
+    // 安全機制擋下（ai.rs 依供應商回報的結束原因加上這個開頭，後面可能是模型的拒答文字）
+    if msg.starts_with("content_filter") {
+        return format!("{name} 的安全機制擋下了這次請求或回覆（可能是敏感內容，或和有版權的文字太像）：請換個說法，或改用其他模型。");
+    }
+    if let Some(e) = msg.strip_prefix("串流中斷：") {
+        return if any(&e.to_lowercase(), &["timed out", "timeout", "deadline"]) {
+            format!("{name} 回應逾時：等了很久都沒有新的內容，請再試一次；常發生時可換較快的模型。")
+        } else {
+            format!("{name} 的回覆寫到一半連線就中斷了：請再試一次；常發生時請檢查網路，或改用其他模型。")
+        };
+    }
     // 連線層（還沒拿到 HTTP 回應）
     if let Some(e) = msg.strip_prefix("連線失敗：") {
         let e = e.to_lowercase();
-        return if any(&e, &["timed out", "timeout", "deadline"]) {
+        return if any(&e, &["builder error", "invalid header", "header value"]) {
+            format!("{name} 的 API key 含有不該有的字元（例如中文或換行）：請到「設定 › AI 模型」重新貼上正確的 key。")
+        } else if any(&e, &["timed out", "timeout", "deadline"]) {
             format!("連線到 {name} 逾時：網路太慢或服務沒有回應，請稍後再試。")
         } else if any(&e, &["dns", "resolve", "no such host", "name or service", "lookup"]) {
             format!("找不到 {name} 的伺服器：請確認電腦有連上網路（或 DNS／代理設定正常）。")
@@ -59,7 +82,7 @@ fn classify(p: Provider, model: &str, status: Option<u16>, msg: &str) -> String 
     }
     // 登入／金鑰
     if st == 401
-        || any(&low, &["invalid api key", "invalid x-api-key", "incorrect api key", "api_key_invalid", "api key not valid",
+        || any(&low, &["invalid api key", "invalid x-api-key", "incorrect api key", "api_key_invalid", "api key not valid", "api key not found", "api key expired", "reported as leaked",
             "invalid_api_key", "authentication", "unauthorized", "unauthenticated", "not logged in", "please run /login", "login required", "credential"])
     {
         return if cli {
@@ -68,9 +91,19 @@ fn classify(p: Provider, model: &str, status: Option<u16>, msg: &str) -> String 
             format!("{name} 的 API key 無效或已被撤銷：請到「設定 › AI 模型」重新貼上正確的 key。")
         };
     }
+    // Gemini 免費額度用完的訊息也寫「check your plan and billing details」，不是餘額不足；
+    // OpenAI 的速率限制訊息可能附上帳單頁網址，也不是餘額問題
+    let gemini_quota = p == Provider::Gemini && low.contains("quota") && !any(&low, &["prepay", "depleted"]);
+    let not_balance = gemini_quota || low.contains("rate limit reached");
+    if gemini_quota {
+        // 「Please retry in 34.1s」：很快就能再用的是每分鐘上限（寫「速率限制」，呼叫端才會自動等一下重試）
+        if let Some(s) = retry_secs(&low).filter(|s| *s <= 120) {
+            return format!("{name} 回報請求太頻繁（速率限制，免費方案有每分鐘上限）：請等約 {s} 秒再試；等過仍失敗，可能是今天的配額用完了，請明天再試或改用其他模型。");
+        }
+    }
     // 餘額
-    if st == 402 || any(&low, &["insufficient_quota", "insufficient balance", "insufficient_balance", "credit balance is too low",
-        "billing", "payment required", "exceeded your current quota", "out of credits"])
+    if !not_balance && (st == 402 || any(&low, &["insufficient_quota", "insufficient balance", "insufficient_balance", "credit balance is too low",
+        "billing", "payment required", "exceeded your current quota", "out of credits", "depleted"]))
     {
         return format!("{name} 帳戶的餘額或額度不足：請到 {name} 的帳單頁面儲值或確認付款方式；也可以在使用順序加入其他模型當備援。");
     }
@@ -132,11 +165,12 @@ fn classify(p: Provider, model: &str, status: Option<u16>, msg: &str) -> String 
 /// 送到前端的錯誤說明。已經是 App 自己寫好的中文說明（不是 HTTP／連線錯誤）就原樣回傳。
 pub fn explain(p: Provider, model: &str, raw: &str) -> String {
     let (status, msg) = split_status(raw);
-    if status.is_none() && has_cjk(raw) && !raw.starts_with("連線失敗：") && !raw.starts_with("無法啟動：") && !raw.contains("沒有輸出") {
+    if status.is_none() && has_cjk(raw) && !raw.starts_with("連線失敗：") && !raw.starts_with("串流中斷：") && !raw.starts_with("content_filter") && !raw.starts_with("無法啟動：") && !raw.contains("沒有輸出") {
         return raw.to_string();
     }
     let text = classify(p, model, status, msg);
-    let detail: String = crate::debuglog::mask(msg).chars().take(160).collect();
+    let orig = ["連線失敗：", "串流中斷：", "content_filter: "].iter().find_map(|x| msg.strip_prefix(x)).unwrap_or(msg);
+    let detail: String = crate::debuglog::mask(orig).chars().take(160).collect();
     let detail = detail.trim();
     if detail.is_empty() || has_cjk(detail) && !detail.starts_with("無法啟動") {
         text
@@ -173,6 +207,21 @@ mod tests {
         let busy = "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.";
         assert!(e(Provider::Gemini, busy).contains("忙不過來"));
         assert!(e(Provider::Gemini, &format!("HTTP 503：{busy}")).contains("忙不過來"));
+        // Gemini 免費方案的 429 雖然提到 billing，不是餘額不足；幾十秒後能再用的當速率限制（會自動重試）
+        let g = "HTTP 429：You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://ai.google.dev/gemini-api/docs/rate-limits.\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 10";
+        assert!(e(Provider::Gemini, g).contains("配額用完"));
+        let g2 = format!("{g}\nPlease retry in 34.074824224s.");
+        assert!(e(Provider::Gemini, &g2).contains("速率限制") && e(Provider::Gemini, &g2).contains("35 秒"));
+        assert!(e(Provider::Gemini, &format!("{g}\nPlease retry in 7h12m3s.")).contains("配額用完"));
+        assert!(e(Provider::Gemini, "HTTP 429：Your prepayment credits are depleted.").contains("餘額"));
+        assert!(e(Provider::Openai, "HTTP 429：Rate limit reached for gpt-x on requests per min. Add a payment method at https://platform.openai.com/account/billing").contains("速率限制"));
+        assert!(e(Provider::Gemini, "HTTP 403：Your API key was reported as leaked. Please use another API key.").contains("API key 無效"));
+        // 串流中斷、安全機制：說明原因並附原始訊息
+        let cut = e(Provider::Gemini, "串流中斷：error decoding response body: connection reset");
+        assert!(cut.contains("寫到一半") && cut.contains("connection reset"));
+        assert!(e(Provider::Gemini, "content_filter: RECITATION").contains("安全機制"));
+        assert!(e(Provider::Openai, "content_filter: 抱歉，我不能回答").contains("安全機制"));
+        assert!(e(Provider::Openai, "連線失敗：builder error: failed to parse header value").contains("API key 含有"));
         // App 自己的中文訊息不動
         assert_eq!(e(Provider::Openai, "網路搜尋花太久，請再試一次。"), "網路搜尋花太久，請再試一次。");
         // 不明錯誤仍附原始訊息

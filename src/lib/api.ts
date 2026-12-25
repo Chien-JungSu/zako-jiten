@@ -368,8 +368,7 @@ function recordUsage(label: string, u: Usage) {
   s.maxOut = Math.max(s.maxOut, u.output + u.thinking);
   if (u.truncated) s.truncated++;
   all[label] = s;
-  localStorage.setItem(USAGE_KEY, JSON.stringify(all));
-  window.dispatchEvent(new Event("ai-usage-changed"));
+  saveUsage(all);
   // 被輸出上限截斷：通知畫面提示到設定調高
   if (u.truncated) window.dispatchEvent(new CustomEvent("ai-truncated", { detail: { label } }));
 }
@@ -384,7 +383,15 @@ export function recordTiming(key: string, totalMs: number, firstMs?: number) {
   s.totalMs = (s.totalMs ?? 0) + totalMs;
   s.firstMs = (s.firstMs ?? 0) + (firstMs ?? totalMs);
   all[key] = s;
-  localStorage.setItem(USAGE_KEY, JSON.stringify(all));
+  saveUsage(all);
+}
+/** 寫入用量統計；存不進去（空間滿）只是少了統計，不能讓正在跑的回覆跟著中斷。 */
+function saveUsage(all: Record<string, UsageStat>) {
+  try {
+    localStorage.setItem(USAGE_KEY, JSON.stringify(all));
+  } catch {
+    /* 略過 */
+  }
   window.dispatchEvent(new Event("ai-usage-changed"));
 }
 let listening: Promise<UnlistenFn[]> | null = null;
@@ -419,6 +426,8 @@ function ensureListeners() {
         else h.resolve(e.payload.text);
       }),
     ]);
+    // 註冊失敗時下次再試，不要一直沿用失敗的結果
+    listening.catch(() => (listening = null));
   }
   return listening;
 }
@@ -447,15 +456,21 @@ export interface StreamOptions {
 
 /** 真正逐 token 的串流：後端直接轉送供應商的 SSE。 */
 export async function streamChat(o: StreamOptions): Promise<string> {
+  const aborted = () => new DOMException("已取消", "AbortError");
+  // 已經取消的 signal 不會再觸發 abort 事件，要自己檢查，不然取消後照樣送出、照樣計費
+  if (o.signal?.aborted) throw aborted();
   await ensureListeners();
+  if (o.signal?.aborted) throw aborted();
   const id = `req-${Date.now()}-${seq++}`;
+  let onAbort: (() => void) | undefined;
   return new Promise<string>((resolve, reject) => {
     handlers.set(id, { onDelta: o.onDelta ?? (() => {}), onSearch: o.onSearch ?? (() => {}), resolve, reject, label: o.label ?? "", json: !!o.json, t0: performance.now() });
-    o.signal?.addEventListener("abort", () => {
+    onAbort = () => {
       handlers.delete(id);
-      invoke("ai_cancel", { id });
-      reject(new DOMException("已取消", "AbortError"));
-    });
+      invoke("ai_cancel", { id }).catch(() => {});
+      reject(aborted());
+    };
+    o.signal?.addEventListener("abort", onAbort, { once: true });
     invoke("ai_stream", {
       id,
       req: {
@@ -476,6 +491,9 @@ export async function streamChat(o: StreamOptions): Promise<string> {
       handlers.delete(id);
       reject(new Error(String(e)));
     });
+  }).finally(() => {
+    // 同一個 signal 會用在很多次呼叫（歌詞分批）：結束後拿掉，取消時才不會再處理已完成的
+    if (onAbort) o.signal?.removeEventListener("abort", onAbort);
   });
 }
 
@@ -503,7 +521,8 @@ export async function streamAI(o: AIOptions): Promise<string> {
         ...o,
         provider: m.provider,
         model: m.model,
-        search: o.search && search,
+        // 一定要搜尋的查詢（作品・流行語、歌詞找歌名）不受設定的搜尋開關影響
+        search: !!o.search && (search || !!o.forceSearch),
         onDelta: (d) => {
           emitted = true;
           o.onDelta?.(d);

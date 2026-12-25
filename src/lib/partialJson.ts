@@ -13,7 +13,11 @@ export function parsePartialJson<T = unknown>(src: string): T | null {
   const stack: string[] = [];
   let inStr = false;
   let esc = false;
+  // 字串裡直接換行、Tab 不是合法 JSON，補成跳脫字元（否則整段要等寫完才看得到）
+  let body = "";
   for (const c of s) {
+    const raw = inStr && !esc ? { "\n": "\\n", "\r": "", "\t": "\\t" }[c] : undefined;
+    body += raw ?? c;
     if (inStr) {
       if (esc) esc = false;
       else if (c === "\\") esc = true;
@@ -24,7 +28,8 @@ export function parsePartialJson<T = unknown>(src: string): T | null {
     else if (c === "{" || c === "[") stack.push(c === "{" ? "}" : "]");
     else if (c === "}" || c === "]") stack.pop();
   }
-  let fixed = s;
+  // \uXXXX 只寫到一半：先拿掉
+  let fixed = inStr && !esc ? body.replace(/(^|[^\\])((?:\\\\)*)\\u[0-9a-fA-F]{0,3}$/, "$1$2") : body;
   if (inStr) fixed += esc ? '\\"' : '"';
   // 多試幾種收尾方式：去掉懸空的逗號、冒號或未完成的鍵
   const candidates = [fixed, fixed.replace(/,\s*$/, ""), fixed.replace(/,?\s*"[^"]*"\s*:?\s*$/, ""), fixed.replace(/:\s*$/, ": null")];

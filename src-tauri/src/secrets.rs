@@ -31,8 +31,22 @@ fn entry(provider: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(service, &format!("api-key-{provider}")).map_err(format_err)
 }
 
+/// 整理貼上的 key：去掉頭尾空白與看不見的字元；中間夾了空白、換行或中文就先擋下，
+/// 不然會存進去、之後每次連線都失敗又看不出原因。
+fn clean_key(key: &str) -> Result<&str, String> {
+    let k = key.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}'));
+    if k.is_empty() {
+        return Err("API key 是空的，請重新貼上。".into());
+    }
+    if !k.chars().all(|c| c.is_ascii_graphic()) {
+        return Err("API key 裡有空白、換行或中文等不該出現的字元，請重新複製貼上。".into());
+    }
+    Ok(k)
+}
+
 pub fn set(provider: &str, key: &str) -> Result<(), String> {
-    entry(provider)?.set_password(key.trim()).map_err(format_err)
+    let key = clean_key(key)?;
+    entry(provider)?.set_password(key).map_err(format_err)
 }
 
 pub fn get(provider: &str) -> Result<Option<String>, String> {
@@ -52,6 +66,14 @@ pub fn delete(provider: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cleans_pasted_keys() {
+        assert_eq!(super::clean_key(" \u{feff}sk-abc_1.2\u{200b}\r\n").unwrap(), "sk-abc_1.2");
+        for bad in ["", " \n", "sk-a b", "sk-a\nsk-b", "金鑰sk-abc", "ｓｋ-abc"] {
+            assert!(super::clean_key(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn dev_and_release_use_separate_services() {
         assert_eq!(super::service_for(super::DEV_ID), "jp-smart-dictionary");
