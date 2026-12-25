@@ -14,7 +14,7 @@ import {
   SECTION_LABEL,
   SECTION_ORDER,
 } from "../lib/examBlueprint";
-import { createEmptySections } from "../lib/examGen";
+import { createEmptySections, tokenizeSection } from "../lib/examGen";
 import {
   cancelExamJob,
   getActiveExamId,
@@ -22,6 +22,7 @@ import {
   startExamGeneration,
   updateExamJobTitle,
 } from "../lib/examJobs";
+import { buildDrillSections, withMistakeKeys } from "../lib/examMistakes";
 import { scoreExam } from "../lib/examScoring";
 import type {
   ExamAnswerState,
@@ -108,6 +109,19 @@ export function ExamPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 提示窗的「前往模擬考」：已經在這個分頁時不會重新掛載，要另外通知才會打開那份考卷
+  const activeIdRef = useRef<number | null>(null);
+  activeIdRef.current = active?.id ?? null;
+  useEffect(() => {
+    const onOpen = () => {
+      const id = getActiveExamId();
+      if (id != null && id !== activeIdRef.current) openExam(id);
+    };
+    window.addEventListener("exam-open", onOpen);
+    return () => window.removeEventListener("exam-open", onOpen);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const openExam = async (id: number, targetQno: number | null = null) => {
     const ex = await api.examGet(id);
     if (ex) {
@@ -165,17 +179,25 @@ export function ExamPage({
     [mistakes, activeExamSeq],
   );
 
-  const startNewExam = async (override?: { level?: JlptLevel; mode?: ExamMode; singleSec?: ExamSectionId }) => {
+  const startNewExam = async (override?: {
+    level?: JlptLevel;
+    mode?: ExamMode;
+    singleSec?: ExamSectionId;
+    practice?: boolean;
+    instantCheck?: boolean;
+    personalize?: boolean;
+  }) => {
     setErr(null);
     const lv = override?.level ?? level;
     const md = override?.mode ?? mode;
     const ss = override?.singleSec ?? singleSec;
+    const pr = override?.practice ?? practice;
     const config: ExamConfig = {
       level: lv,
       mode: md,
-      practice,
-      instantCheck: practice ? instantCheck : false,
-      personalize,
+      practice: pr,
+      instantCheck: pr ? override?.instantCheck ?? instantCheck : false,
+      personalize: override?.personalize ?? personalize,
       singleSection: md === "section" ? ss : undefined,
       timeLimitSec: defaultTimeLimitSec(lv, md, ss),
     };
@@ -219,45 +241,12 @@ export function ExamPage({
       setErr("目前沒有可練習的錯題。");
       return;
     }
-    // 不同考卷的錯題可能有相同 q.id（如都是 "v1"），這裡確保每題 id 唯一避免作答與題號撞鍵
-    const usedIds = new Set<string>();
-    qs = qs.map((q, i) => {
-      const base = q.id || `${q.section[0]}${i + 1}`;
-      let uid = base;
-      if (usedIds.has(uid)) uid = `${base}_m${i + 1}`;
-      usedIds.add(uid);
-      return uid === q.id ? q : { ...q, id: uid };
-    });
-    const srcPassageMap = new Map<string, ExamPassage>((sourcePassages ?? []).map((p) => [p.id, p]));
-    // 依考科分組並還原所屬文章（reading / passage_grammar）
-    const secMap = new Map<ExamSectionId, ExamQuestion[]>();
-    const passMap = new Map<ExamSectionId, Map<string, ExamPassage>>();
-    for (const q of qs) {
-      const arr = secMap.get(q.section) ?? [];
-      arr.push(q);
-      secMap.set(q.section, arr);
-      const attached = (q as ExamQuestion & { _passage?: ExamPassage })._passage ?? (q.passage_id ? srcPassageMap.get(q.passage_id) : undefined);
-      if (attached && attached.id) {
-        let pm = passMap.get(q.section);
-        if (!pm) {
-          pm = new Map();
-          passMap.set(q.section, pm);
-        }
-        if (!pm.has(attached.id)) pm.set(attached.id, attached);
-      }
+    const known = new Map<string, number>();
+    if (sourceQs?.length) {
+      const all = await api.examMistakeList(null, null, true).catch(() => [] as ExamMistake[]);
+      all.forEach((m) => known.set(m.qkey, m.id));
     }
-    const sections = SECTION_ORDER.filter((id) => secMap.has(id)).map((id) => {
-      const list = secMap.get(id)!;
-      const passages = [...(passMap.get(id)?.values() ?? [])];
-      return {
-        id,
-        status: "done" as const,
-        passages,
-        questions: list,
-        targetCount: list.length,
-        tokenized: true,
-      };
-    });
+    const sections = buildDrillSections(qs, sourcePassages ?? [], qs[0].level || level, known);
     const lv = (qs[0].level || mLevel || level) as JlptLevel;
     const config: ExamConfig = {
       level: lv,
@@ -290,11 +279,18 @@ export function ExamPage({
 
   const handleSubmit = async (
     exam: ExamRecord,
-    data: ExamPaperData,
+    submitted: ExamPaperData,
     answers: Record<string, ExamAnswerState>,
     elapsed: number,
   ) => {
     cancelExamJob(exam.id);
+    // 還在出題的那一科題目還沒分詞，檢討時才能點單字；錯題的去重鍵也在這裡算好
+    const secs = await Promise.all(
+      submitted.sections.map((s) =>
+        s.tokenized || !s.questions.length ? s : tokenizeSection(s, exam.level as JlptLevel).catch(() => s),
+      ),
+    );
+    const data = withMistakeKeys({ ...submitted, sections: secs }, exam.level);
     const sc = scoreExam(exam.level as JlptLevel, exam.mode as ExamMode, data, answers);
     const qNums = buildQuestionNumbers(data);
     const updated: ExamRecord = {
@@ -318,7 +314,7 @@ export function ExamPage({
           const snapshot = p ? { ...q, _passage: p } : q;
           await api
             .examMistakeUpsert({
-              qkey: q.qkey || `${exam.level}|${q.qtype}|${q.stem.slice(0, 40)}`,
+              qkey: q.qkey,
               exam_id: exam.id,
               exam_seq: exam.seq ?? 0,
               qno: qNums.byId.get(q.id) ?? 0,
@@ -343,6 +339,7 @@ export function ExamPage({
   if (active?.status === "in_progress") {
     return (
       <ExamRunner
+        key={active.id}
         exam={active}
         onExit={(latest) => {
           setActive(null);
@@ -361,6 +358,7 @@ export function ExamPage({
   if (active?.status === "completed") {
     return (
       <ExamResult
+        key={active.id}
         exam={active}
         initialQno={jumpQno}
         onJumpConsumed={() => setJumpQno(null)}
@@ -382,7 +380,15 @@ export function ExamPage({
           setActive(null);
           setActiveExamId(null);
           setJumpQno(null);
-          startNewExam({ level: lv, mode: md === "mistakes" ? "quick" : md, singleSec: ss });
+          // 沿用這份考卷的作答規則，不是大廳目前選的（開舊紀錄再考時兩者常常不同）
+          startNewExam({
+            level: lv,
+            mode: md === "mistakes" ? "quick" : md,
+            singleSec: ss,
+            practice: active.practice,
+            instantCheck: active.instant_check,
+            personalize: (active.config as ExamConfig)?.personalize,
+          });
         }}
         onRetryMistakes={(qs) => {
           const activePassages = ((active.data as ExamPaperData)?.sections ?? []).flatMap((s) => s.passages ?? []);

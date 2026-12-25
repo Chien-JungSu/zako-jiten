@@ -128,7 +128,7 @@ export default function App() {
     const onExamJob = (e: Event) => {
       const n = (e as CustomEvent<ExamJobNotice>).detail;
       if (!n) return;
-      const goExam = { label: "前往模擬考", primary: true, run: () => { setActiveExamId(n.examId); setTab("exam"); } };
+      const goExam = { label: "前往模擬考", primary: true, run: () => { setActiveExamId(n.examId); setTab("exam"); window.dispatchEvent(new Event("exam-open")); } };
       if (n.truncated) {
         push({
           id: `exam-trunc:${n.examId}:${n.sectionId ?? ""}:${Date.now()}`,

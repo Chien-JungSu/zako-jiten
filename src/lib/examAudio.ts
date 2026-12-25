@@ -4,7 +4,7 @@
 // - VOICEVOX 未開啟或該句沒有純假名讀音時，退回 Web Speech API（微調 pitch 區分角色）
 import { api, TtsSpeaker } from "./api";
 import type { ExamQuestion, SpeakerRole } from "./examTypes";
-import type { LocalTok } from "./lyrics";
+import { LocalTok, morphTokenize } from "./lyrics";
 import { getSettings } from "./settings";
 import { speechKana, stopSpeaking, voicevoxAvailable } from "./tts";
 
@@ -76,18 +76,52 @@ export async function getRoleSpeakers(): Promise<Record<SpeakerRole, number>> {
   return map;
 }
 
+const LETTER = /[\p{L}\p{N}]/u;
+const toHira = (s: string) => s.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+const kanaOnly = (s: string) => toHira(s).replace(/[^ぁ-ゖー]/g, "");
+/** 這個詞的假名讀音；分詞沒有給讀音、原文也不是假名時是空字串。 */
+const tokKana = (t: LocalTok) => t.r || (HAS_KANA.test(t.t) && !HAS_KANJI.test(t.t) && !/[\p{N}A-Za-zＡ-Ｚａ-ｚ]/u.test(t.t) ? t.t : "");
+
+/**
+ * AI 的整句讀音沒有分詞，照著念助詞は／へ會念錯；分詞知道哪個是助詞，但有些詞沒有讀音（「十分」有兩種念法、未知詞）
+ * 或念法和 AI 不同。這裡以 AI 的讀音為準，用分詞逐詞對位，只把助詞改成實際發音。
+ */
+function withParticleSounds(reading: string, toks: LocalTok[]): string {
+  const src = reading.replace(/\s+/g, "");
+  const h = toHira(src);
+  const keys = toks.map((t) => kanaOnly(tokKana(t)));
+  let out = "";
+  let pos = 0;
+  toks.forEach((t, i) => {
+    const key = keys[i];
+    if (!key) return;
+    let at = pos;
+    while (at < h.length && !/[ぁ-ゖー]/.test(h[at])) at++;
+    if (!h.startsWith(key, at)) {
+      // 對不上（前面有詞的念法不同）：連同下一個詞一起往後找；太短又沒有下一個詞可確認的就不猜
+      const next = keys.slice(i + 1).find(Boolean) ?? "";
+      at = key.length + next.length >= 2 ? h.indexOf(key + next, pos) : -1;
+      if (at < 0) return;
+    }
+    const end = at + key.length;
+    out += src.slice(pos, at) + (t.l ? src.slice(at, end) : speechKana("", [{ text: key, lemma: null, reading: key }]));
+    pos = end;
+  });
+  return speechKana(out + src.slice(pos));
+}
+
 /** 取得送給 VOICEVOX 的安全純假名讀音；若含漢字則回傳空字串（絕不送漢字給 VOICEVOX）。 */
 export function resolveLineKana(text: string, reading?: string, toks?: LocalTok[]): string {
   // 1) 若 AI 給的 reading 是純假名且無漢字，先用它（通常已含數字正確念法）
   const r = String(reading ?? "").trim();
   if (r && HAS_KANA.test(r) && !HAS_KANJI.test(r) && !/[A-Za-z0-9]/.test(r)) {
-    return speechKana(r, toks?.length ? toks.map((t) => ({ text: t.t, lemma: t.l, reading: t.r })) : null);
+    return toks?.length ? withParticleSounds(r, toks) : speechKana(r);
   }
-  // 2) 用本機 morph 分詞拼假名
-  if (toks?.length) {
+  // 2) 用本機 morph 分詞拼假名；有任何一個詞沒有讀音就不用（那個詞會整個被跳過不念），改由內建語音念原文
+  if (toks?.length && toks.every((t) => !LETTER.test(t.t) || tokKana(t))) {
     const joined = speechKana(
-      toks.map((t) => t.r || t.t).join(" "),
-      toks.map((t) => ({ text: t.t, lemma: t.l, reading: t.r })),
+      toks.map((t) => tokKana(t) || t.t).join(" "),
+      toks.map((t) => ({ text: t.t, lemma: t.l, reading: tokKana(t) })),
     );
     if (joined && HAS_KANA.test(joined) && !HAS_KANJI.test(joined)) return joined;
   }
@@ -106,13 +140,33 @@ export interface AudioSegment {
   turnIndex: number;
 }
 
+/**
+ * 補上這題還沒有的本機分詞：題目剛串流出來（整科還沒出完）時沒有分詞，情境說明則一直都沒有。
+ * 沒有分詞時助詞は會念成「は」，情境說明含漢字、沒有讀音，會單獨變成內建語音。
+ */
+export async function ensureQuestionToks(q: ExamQuestion): Promise<ExamQuestion> {
+  const out: ExamQuestion = {
+    ...q,
+    dialogue: q.dialogue?.map((d) => ({ ...d })),
+    spoken_question: q.spoken_question ? { ...q.spoken_question } : q.spoken_question,
+    voice_options: q.voice_options?.map((v) => ({ ...v })),
+  };
+  const jobs: { text: string; set: (t: LocalTok[]) => void }[] = [];
+  if (out.situation && !out.situationToks) jobs.push({ text: out.situation, set: (t) => (out.situationToks = t) });
+  for (const x of [...(out.dialogue ?? []), ...(out.spoken_question ? [out.spoken_question] : []), ...(out.voice_options ?? [])])
+    if (x.text && !x.toks?.length) jobs.push({ text: x.text, set: (t) => (x.toks = t) });
+  const res = jobs.length ? await morphTokenize(jobs.map((j) => j.text)) : null;
+  res?.forEach((t, i) => jobs[i]?.set(t));
+  return out;
+}
+
 export function buildQuestionSegments(q: ExamQuestion): AudioSegment[] {
   const segs: AudioSegment[] = [];
   if (q.situation) {
     segs.push({
       role: "narrator",
       text: q.situation,
-      kana: resolveLineKana(q.situation, q.situation_reading),
+      kana: resolveLineKana(q.situation, q.situation_reading, q.situationToks),
       turnIndex: -1,
     });
   }
@@ -186,9 +240,20 @@ export class ExamAudioController {
   private paused = false;
   private resumeFn: (() => void) | null = null;
   private onState: (st: PlaybackState) => void;
+  /** 目前播到哪一句（暫停後繼續時要還原畫面狀態） */
+  private last: PlaybackState | null = null;
 
   constructor(onState: (st: PlaybackState) => void) {
-    this.onState = onState;
+    this.onState = (st) => {
+      if (st.status !== "paused") this.last = st;
+      onState(st);
+    };
+  }
+
+  private async whilePaused(my: number) {
+    while (this.paused && my === this.seq) {
+      await new Promise<void>((res) => (this.resumeFn = res));
+    }
   }
 
   setRate(r: number) {
@@ -212,6 +277,11 @@ export class ExamAudioController {
       this.audio = null;
     }
     stopSpeaking();
+    try {
+      speechSynthesis.resume(); // 暫停中直接停止時要解除暫停，不然下一次播放會沒有聲音
+    } catch {
+      /* 忽略 */
+    }
     this.onState({ status: "idle", role: null, turnIndex: -1, segmentIndex: -1, engine: null });
   }
 
@@ -229,6 +299,7 @@ export class ExamAudioController {
   resume() {
     if (!this.paused) return;
     this.paused = false;
+    if (this.last) this.onState(this.last);
     if (this.audio) {
       this.audio.play().catch(() => {});
     }
@@ -249,18 +320,18 @@ export class ExamAudioController {
       return;
     }
 
-    const vvOk = await voicevoxAvailable();
+    let vvOk = await voicevoxAvailable();
     if (my !== this.seq) return;
-    const roles = vvOk ? await getRoleSpeakers() : null;
+    // 引擎剛關掉（可用狀態有 60 秒快取）：查不到聲線就改用內建語音，不能按了沒反應
+    const roles = vvOk ? await getRoleSpeakers().catch(() => null) : null;
+    if (!roles) vvOk = false;
     if (my !== this.seq) return;
 
     let usedAnyEngine: "voicevox" | "webspeech" = vvOk ? "voicevox" : "webspeech";
 
     for (let i = 0; i < segs.length; i++) {
       if (my !== this.seq) return;
-      while (this.paused && my === this.seq) {
-        await new Promise<void>((res) => (this.resumeFn = res));
-      }
+      await this.whilePaused(my);
       if (my !== this.seq) return;
 
       const seg = segs[i];
@@ -271,6 +342,8 @@ export class ExamAudioController {
         this.onState({ status: "loading", role: seg.role, turnIndex: seg.turnIndex, segmentIndex: i, engine: "voicevox" });
         try {
           const b64 = await synthWithSpeaker(spId, seg.kana);
+          // 合成途中按了暫停：等繼續再播
+          await this.whilePaused(my);
           if (my !== this.seq) return;
           // 預合成下一句
           const nxt = segs[i + 1];
@@ -290,7 +363,10 @@ export class ExamAudioController {
           await new Promise<void>((resolve) => {
             a.onended = () => resolve();
             a.onerror = () => resolve();
-            a.play().catch(() => resolve());
+            // 剛開始播就按暫停也會讓 play() 失敗，這時等「繼續」再播，不能跳過這一句
+            a.play().catch(() => {
+              if (!this.paused) resolve();
+            });
           });
           if (my !== this.seq) return;
           this.audio = null;

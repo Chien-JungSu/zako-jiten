@@ -154,7 +154,7 @@ export async function buildSectionPrompt(
 }
 
 function normalizePassage(obj: any, sectionId: ExamSectionId): ExamPassage | null {
-  const id = stripRuby(obj?.id);
+  const id = scopedId(obj?.id, sectionId);
   const text = stripRuby(obj?.text);
   if (!id || !text) return null;
   const k = String(obj?.kind ?? (sectionId === "grammar" ? "grammar" : "short"));
@@ -169,7 +169,31 @@ function normalizePassage(obj: any, sectionId: ExamSectionId): ExamPassage | nul
   };
 }
 
-/** 驗證並正規化單一題目（包含 star_order 一致性修正與 kanji_reading 【】 補全）。 */
+/**
+ * 題目與文章的 id 一律帶自己考科的字首（v／g／r／l）。作答用題目 id 對應，四科是分開請 AI 出的，
+ * AI 沒照規定、每科都從 q1 或 1 開始編時，答了語彙第 1 題會連文法第 1 題也算作答。
+ */
+function scopedId(raw: unknown, sectionId: ExamSectionId): string {
+  const id = stripRuby(raw);
+  return !id || id.startsWith(sectionId[0]) ? id : `${sectionId[0]}-${id}`;
+}
+
+/** 整數（數字或數字字串）；null、空字串、文字都不算，不能當成 0。 */
+function toInt(v: unknown): number | null {
+  if (typeof v !== "number" && !(typeof v === "string" && /^\s*\d+\s*$/.test(v))) return null;
+  const n = Number(v);
+  return Number.isInteger(n) ? n : null;
+}
+
+const BLANK = /^[＿_]*★[＿_]*$|^[＿_]+$/;
+/** 題幹四個空格裡 ★ 是第幾格（0..3）；題幹不是標準寫法時回傳 null。 */
+function starInStem(stem: string): number | null {
+  const slots = stem.split(/[\s　]+/).map((x) => x.replace(/^[^＿_★]+|[^＿_★]+$/g, "")).filter((x) => BLANK.test(x));
+  const stars = slots.map((x, i) => (x.includes("★") ? i : -1)).filter((i) => i >= 0);
+  return slots.length === 4 && stars.length === 1 ? stars[0] : null;
+}
+
+/** 驗證並正規化單一題目（正解讀不出來就不採用；包含 star_order 一致性修正與 kanji_reading 【】 補全）。 */
 export function normalizeQuestion(
   obj: any,
   sectionId: ExamSectionId,
@@ -180,20 +204,21 @@ export function normalizeQuestion(
   const qtype = String(obj.qtype ?? "").trim() as ExamQType;
   if (!qtype || !QTYPE_LABEL[qtype]) return null;
 
-  const id = stripRuby(obj.id) || `${sectionId[0]}${fallbackIndex + 1}`;
+  const id = scopedId(obj.id, sectionId) || `${sectionId[0]}${fallbackIndex + 1}`;
   let stem = stripRuby(obj.stem ?? "");
   const target = stripRuby(obj.target ?? "");
   const isQuick = qtype === "listen_quick";
 
-  let options: string[] = Array.isArray(obj.options)
-    ? obj.options.map((x: unknown) => stripRuby(x)).filter(Boolean)
-    : [];
+  const rawOptions: string[] = Array.isArray(obj.options) ? obj.options.map((x: unknown) => stripRuby(x)) : [];
+  let options = rawOptions.filter(Boolean);
+  // 正解在 AI 原本的選項清單裡的位置；選項去掉空白與重複後位置會變，後面用文字對回來
+  const rawAnswer = toInt(obj.answer);
+  let right: string | undefined;
   let voiceOptions: VoiceOption[] | undefined;
 
   if (isQuick) {
     const voRaw = Array.isArray(obj.voice_options) ? obj.voice_options : [];
-    const mapped: VoiceOption[] = voRaw
-      .map((v: any) =>
+    const all: VoiceOption[] = voRaw.map((v: any) =>
         typeof v === "string"
           ? { text: stripRuby(v), reading: "", zh: "" }
           : {
@@ -201,11 +226,10 @@ export function normalizeQuestion(
               reading: stripRuby(v?.reading ?? ""),
               zh: cleanZh(v?.zh ?? ""),
             },
-      )
-      .filter((v: VoiceOption) => !!v.text);
-    if (mapped.length === 0 && options.length >= 3) {
-      for (const t of options.slice(0, 3)) mapped.push({ text: t, reading: "", zh: "" });
-    }
+    );
+    if (!all.some((v) => v.text)) all.splice(0, all.length, ...rawOptions.map((t) => ({ text: t, reading: "", zh: "" })));
+    const mapped = all.filter((v) => !!v.text);
+    right = rawAnswer != null ? all[rawAnswer]?.text : undefined;
     if (mapped.length < 3) return null;
     voiceOptions = mapped.slice(0, 3);
     options = voiceOptions.map((v) => v.text);
@@ -217,6 +241,7 @@ export function normalizeQuestion(
     }
     if (uniq.length < 4) return null;
     options = uniq.slice(0, 4);
+    right = rawAnswer != null ? rawOptions[rawAnswer] : undefined;
   }
 
   // kanji_reading 確保題幹有 【...】 標記考點，防雷不加振假名
@@ -224,9 +249,7 @@ export function normalizeQuestion(
     stem = stem.replace(target, `【${target}】`);
   }
 
-  // 答案索引驗證
-  const maxOpt = isQuick ? 3 : 4;
-  let answer = Number.isInteger(Number(obj.answer)) ? Number(obj.answer) : -1;
+  let answer = right ? options.indexOf(right) : -1;
 
   // star_order 嚴格校驗 order 排列與 star_pos，確保 answer === order[star_pos]
   let order: number[] | undefined;
@@ -236,20 +259,23 @@ export function normalizeQuestion(
     const rawOrder = Array.isArray(obj.order) ? obj.order.map((n: unknown) => Number(n)) : [];
     const validPerm =
       rawOrder.length === 4 &&
+      rawOptions.length === 4 &&
       [0, 1, 2, 3].every((k) => rawOrder.includes(k));
     if (validPerm) {
       order = rawOrder;
-      const sp = Number(obj.star_pos);
-      starPos = Number.isInteger(sp) && sp >= 0 && sp <= 3 ? sp : 2;
+      // ★ 的位置以題幹畫的為準（考生看到的），star_pos 寫得不一樣時正解要跟著題幹走
+      const sp = toInt(obj.star_pos);
+      starPos = starInStem(stem) ?? (sp != null && sp <= 3 ? sp : 2);
       answer = rawOrder[starPos];
     } else {
       order = undefined;
-      starPos = Number.isInteger(Number(obj.star_pos)) ? Math.min(3, Math.max(0, Number(obj.star_pos))) : 2;
+      starPos = starInStem(stem) ?? Math.min(3, toInt(obj.star_pos) ?? 2);
     }
     assembled = obj.assembled ? stripRuby(obj.assembled) : null;
   }
 
-  if (answer < 0 || answer >= maxOpt) answer = 0;
+  // 正解讀不出來（漏寫、超出範圍、寫成文字）：不能猜第一個，整題不採用，之後會自動補一題
+  if (answer < 0) return null;
 
   let dialogue: DialogueTurn[] | undefined;
   if (Array.isArray(obj.dialogue)) {
@@ -304,7 +330,7 @@ export function normalizeQuestion(
     id,
     section: sectionId,
     qtype,
-    passage_id: obj.passage_id ? stripRuby(obj.passage_id) : null,
+    passage_id: scopedId(obj.passage_id ?? "", sectionId) || null,
     prompt: cleanZh(obj.prompt ?? "", jaWords) || QTYPE_PROMPT[qtype],
     stem: stem || (isQuick && dialogue?.[0]?.text ? dialogue[0].text : sq?.text ?? QTYPE_PROMPT[qtype]),
     target: target || undefined,
@@ -341,11 +367,17 @@ function examObjects(raw: string): any[] {
   return byLine.length > scanned.length ? byLine : scanned;
 }
 
-/** 串流期間寬鬆解析已完成的文章與題目。 */
+const NEEDS_PASSAGE: ReadonlySet<ExamQType> = new Set(["passage_grammar", "reading_short", "reading_mid", "reading_info"]);
+
+/**
+ * 串流期間寬鬆解析已完成的文章與題目。known 是先前已經出好的文章（補題時題目可能沿用）。
+ * 文章那一行壞掉（長文最容易漏跳脫引號）時，靠它的題目沒辦法作答，不採用，之後會連文章一起補。
+ */
 export function parseExamJsonl(
   raw: string,
   sectionId: ExamSectionId,
   level: JlptLevel,
+  known: ExamPassage[] = [],
 ): { passages: ExamPassage[]; questions: ExamQuestion[] } {
   const passages: ExamPassage[] = [];
   const pIds = new Set<string>();
@@ -367,7 +399,8 @@ export function parseExamJsonl(
       }
     }
   }
-  return { passages, questions };
+  const has = (id?: string | null) => !!id && (pIds.has(id) || known.some((p) => p.id === id));
+  return { passages, questions: questions.filter((q) => !NEEDS_PASSAGE.has(q.qtype) || has(q.passage_id)) };
 }
 
 /** 批次對該科所有文章、題幹、選項與聽力稿執行本機形態素解析（morph_tokenize），並為 N5/N4 查 JLPT 等級。 */
@@ -472,7 +505,8 @@ export function remainingPlan(plan: SectionPlan, questions: ExamQuestion[]): Sec
  * 新題目與新文章的 id 和已有的重複時換新的。同樣的輸入一定得到同樣的 id，串流中反覆呼叫也不會跳動。
  */
 export function mergeExamParts(keep: ExamPart, more: ExamPart, plan: SectionPlan): ExamPart {
-  if (!keep.questions.length) return more;
+  // AI 偶爾會多出幾題，只取需要的題數
+  if (!keep.questions.length) return { ...more, questions: more.questions.slice(0, plan.total) };
   const pUsed = new Set(keep.passages.map((p) => p.id));
   const pMap = new Map<string, string>();
   const rename = (id: string, used: Set<string>) => {
@@ -563,7 +597,7 @@ async function streamPart(
   const rest = remainingPlan(plan, keep.questions);
   const { prompt } = await buildSectionPrompt(level, rest, personalize, seedOffset);
   const content = keep.questions.length ? `${prompt}\n\n${continuePrompt(keep, rest)}` : prompt;
-  const merged = (raw: string) => mergeExamParts(keep, parseExamJsonl(raw, plan.id, level), plan);
+  const merged = (raw: string) => mergeExamParts(keep, parseExamJsonl(raw, plan.id, level, keep.passages), plan);
   let buf = "";
   let lastCount = -1;
   let lastPCount = -1;
@@ -589,6 +623,26 @@ async function streamPart(
   });
 
   return merged(full);
+}
+
+const REVIEWS = new Map<number, Promise<ExamReview>>();
+
+/**
+ * 產生總評並存進這份考卷。離開成績頁不會中斷，存檔也不靠畫面；
+ * 還沒寫完就回到同一份成績時接著等同一次，不重複呼叫 AI。
+ */
+export function runExamReview(exam: ExamRecord, score: ExamScore): Promise<ExamReview> {
+  let p = REVIEWS.get(exam.id);
+  if (!p) {
+    p = generateExamReview(exam, score)
+      .then(async (review) => {
+        await api.examSave({ ...exam, review, score });
+        return review;
+      })
+      .finally(() => REVIEWS.delete(exam.id));
+    REVIEWS.set(exam.id, p);
+  }
+  return p;
 }
 
 /** 交卷後由 AI 生成 ZAKO先生總評與補強建議（單一 JSON）。格式不對時自動重問一次。 */

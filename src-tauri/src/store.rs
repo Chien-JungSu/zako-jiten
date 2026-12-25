@@ -881,6 +881,23 @@ impl Store {
         Ok(next)
     }
 
+    /// 下一個考卷 id。SQLite 預設會重用刪掉的最後一個 id，但錯題本（exam_id）和「問ZAKO先生這題」的對話
+    /// （ref_key "exam:<id>:q:…"）都靠 id 對應，重用會連到不相干的新考卷，所以用過的一律跳過。
+    fn next_exam_id(&self) -> rusqlite::Result<i64> {
+        let last: i64 = self.kv_get("exam_last_id")?.and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        let used: i64 = self.conn.query_row(
+            "SELECT MAX(
+               (SELECT COALESCE(MAX(id), 0) FROM exams),
+               (SELECT COALESCE(MAX(exam_id), 0) FROM exam_mistakes),
+               (SELECT COALESCE(MAX(CAST(SUBSTR(ref_key, 6) AS INTEGER)), 0) FROM chats WHERE ref_key LIKE 'exam:%'))",
+            [],
+            |r| r.get(0),
+        )?;
+        let next = last.max(used) + 1;
+        self.kv_set("exam_last_id", &next.to_string())?;
+        Ok(next)
+    }
+
     fn exam_row(r: &rusqlite::Row) -> rusqlite::Result<Exam> {
         let parse = |s: String| serde_json::from_str(&s).unwrap_or_else(|_| empty_obj());
         let parse_opt = |s: Option<String>| s.and_then(|x| serde_json::from_str(&x).ok());
@@ -937,14 +954,14 @@ impl Store {
                     completed,
                 ],
             )?;
-            if n > 0 {
-                return Ok(exam.id);
-            }
+            // 更新 0 筆＝這份考卷已經被刪除（背景出題或總評晚到），不可以重新建立一份
+            return Ok(if n > 0 { exam.id } else { 0 });
         }
         let seq = self.next_exam_seq()?;
+        let id = self.next_exam_id()?;
         self.conn.execute(
-            "INSERT INTO exams (seq, level, mode, practice, instant_check, status, title, config, data, answers, elapsed_sec, score, review, created_at, updated_at, completed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15)",
+            "INSERT INTO exams (id, seq, level, mode, practice, instant_check, status, title, config, data, answers, elapsed_sec, score, review, created_at, updated_at, completed_at)
+             VALUES (?16, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15)",
             params![
                 seq,
                 exam.level,
@@ -961,9 +978,20 @@ impl Store {
                 review_s,
                 t,
                 completed,
+                id,
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        Ok(id)
+    }
+
+    /// 背景出題存檔：只更新題目，而且只更新進行中的考卷。作答、用時與狀態由考場存，
+    /// 分開寫才不會互相蓋掉（先讀再整筆寫回時，中間交卷會被改回進行中）。
+    pub fn exam_save_sections(&self, id: i64, data: &serde_json::Value) -> rusqlite::Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE exams SET data = ?2, updated_at = ?3 WHERE id = ?1 AND status = 'in_progress'",
+            params![id, data.to_string(), now()],
+        )?;
+        Ok(n > 0)
     }
 
     /// 手動修改模擬考標題／備註：只改標題，不動編號與 updated_at 排序時間。
@@ -1076,7 +1104,7 @@ impl Store {
                     m.user_choice, m.correct_choice, m.mastered, m.wrong_count, m.created_at, m.updated_at,
                     (e.id IS NOT NULL) AS exam_exists, e.title AS exam_title
              FROM exam_mistakes m
-             LEFT JOIN exams e ON e.id = m.exam_id
+             LEFT JOIN exams e ON e.id = m.exam_id AND (m.exam_seq <= 0 OR e.seq = m.exam_seq)
              {where_sql}
              ORDER BY m.mastered ASC, m.updated_at DESC"
         );
@@ -1691,6 +1719,28 @@ mod tests {
         assert_eq!(ms[0].user_choice, Some(3));
         assert!(ms[0].exam_exists);
         assert_eq!(ms[0].exam_title.as_deref(), Some("考前衝刺備註"));
+
+        // 背景出題存檔：不動作答；交卷後不可以再寫，也不可以把狀態改回進行中
+        let mut e3b = s.exam_get(e3.id).unwrap().unwrap();
+        e3b.answers = serde_json::json!({ "v1": { "choice": 2 } });
+        s.exam_save(&e3b).unwrap();
+        assert!(s.exam_save_sections(e3.id, &serde_json::json!({ "sections": [1] })).unwrap());
+        let got = s.exam_get(e3.id).unwrap().unwrap();
+        assert_eq!((got.answers["v1"]["choice"].as_i64(), got.data["sections"][0].as_i64()), (Some(2), Some(1)));
+        e3b.status = "completed".into();
+        s.exam_save(&e3b).unwrap();
+        assert!(!s.exam_save_sections(e3.id, &serde_json::json!({ "sections": [9] })).unwrap());
+        assert_eq!(s.exam_get(e3.id).unwrap().unwrap().status, "completed");
+
+        // 刪除最後一份後，新考卷不可以重用它的 id（錯題出處、問ZAKO先生的對話都靠 id 對應）
+        let mut gone = mk("會被刪掉");
+        gone.id = s.exam_save(&gone).unwrap();
+        s.exam_delete(gone.id).unwrap();
+        // 刪掉之後才寫完的總評不可以讓考卷復活
+        let before = s.exam_list(20).unwrap().len();
+        assert_eq!(s.exam_save(&gone).unwrap(), 0);
+        assert_eq!(s.exam_list(20).unwrap().len(), before);
+        assert!(s.exam_save(&mk("新的")).unwrap() > gone.id);
 
         // 刪除 #001 後錯題仍保留 #001 - Q14，但 exam_exists=false
         s.exam_delete(e1.id).unwrap();
