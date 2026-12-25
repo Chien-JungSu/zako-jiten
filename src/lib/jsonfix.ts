@@ -71,8 +71,13 @@ export function tryParse<T = any>(src: string): T | undefined {
   }
 }
 
+/** 換行後緊接著新的一段（{"type":…）：JSON Lines 的下一行。 */
+const NEXT_LINE = /^\n\s*(?:[-*]\s+)?\{\s*"type"\s*:/;
+
 /**
  * 找出文字裡最外層、括號成對的 {…}（會略過字串裡的括號）。
+ * 某一行的引號沒有成對時（字串裡夾了沒跳脫的引號、或漏了結尾引號），到下一段開頭就重新開始，
+ * 只壞那一行，不會把後面整份都吞掉。
  * rest：最後一個還沒結束的物件（串流中寫到一半），沒有就 null。
  */
 export function scanObjects(text: string): { objects: string[]; rest: string | null } {
@@ -84,7 +89,13 @@ export function scanObjects(text: string): { objects: string[]; rest: string | n
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (inStr) {
-      if (esc) esc = false;
+      if (c === "\n" && NEXT_LINE.test(text.slice(i, i + 200))) {
+        objects.push(text.slice(start, i));
+        depth = 0;
+        start = -1;
+        inStr = false;
+        esc = false;
+      } else if (esc) esc = false;
       else if (c === "\\") esc = true;
       else if (c === '"') inStr = false;
       continue;

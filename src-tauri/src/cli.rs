@@ -159,6 +159,7 @@ fn command(exe: &Path, work: &Path) -> Command {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    crate::proctree::prepare(&mut cmd);
     cmd
 }
 
@@ -285,8 +286,12 @@ pub enum Out {
     Search(String),
     /// 執行失敗（訊息）
     Fail(String),
-    /// 最後的完整回答（沒收到逐字輸出時才用）
+    /// 最後的完整回答（沒收到逐字輸出時才用），也代表這次正常結束
     Final(String),
+    /// 正常結束（沒有附完整回答）
+    Done,
+    /// 不一定致命的錯誤（例如 Codex 重新連線中）：最後沒有正常結束時才當成失敗原因
+    Notice(String),
 }
 
 fn s(v: &serde_json::Value, ptr: &str) -> String {
@@ -333,11 +338,16 @@ pub fn parse_codex(v: &serde_json::Value, seen: &mut HashMap<String, String>) ->
             let id = item["id"].as_str().unwrap_or("").to_string();
             match item["type"].as_str() {
                 Some("web_search") => {
-                    if seen.contains_key(&id) {
+                    // 開始時關鍵字可能還是空的，完成時才有：有關鍵字再報一次
+                    let q = item["query"].as_str().map(str::to_string).unwrap_or_else(|| s(item, "/action/query"));
+                    let key = format!("search:{id}");
+                    if seen.contains_key(&id) && (q.is_empty() || seen.contains_key(&key)) {
                         return vec![];
                     }
                     seen.insert(id, String::new());
-                    let q = item["query"].as_str().map(str::to_string).unwrap_or_else(|| s(item, "/action/query"));
+                    if !q.is_empty() {
+                        seen.insert(key, String::new());
+                    }
                     vec![Out::Search(q)]
                 }
                 Some("agent_message") => {
@@ -359,7 +369,8 @@ pub fn parse_codex(v: &serde_json::Value, seen: &mut HashMap<String, String>) ->
             }
         }
         "turn.failed" => vec![Out::Fail(s(v, "/error/message"))],
-        "error" => vec![Out::Fail(s(v, "/message"))],
+        "turn.completed" => vec![Out::Done],
+        "error" => vec![Out::Notice(s(v, "/message"))],
         _ => vec![],
     }
 }
@@ -401,15 +412,38 @@ pub fn parse_agy(v: &serde_json::Value) -> Vec<Out> {
     }
 }
 
-/// 參數有長度上限（Windows 約 32K 字元）：太長時從最舊的對話開始省略。
-fn fit_arg(req: &ChatRequest, max_chars: usize) -> String {
+/// 一段文字放進 Windows 命令列實際佔的長度：以 UTF-16 計，引號與反斜線會被跳脫成兩個字元。
+fn arg_cost(c: char) -> usize {
+    c.len_utf16() + usize::from(c == '"' || c == '\\')
+}
+
+/// 參數有長度上限（Windows 約 32K 字元）：太長時從最舊的對話開始省略；
+/// 只剩一則還是太長就省略中間，保留開頭的指示和最後的問題。
+fn fit_arg(req: &ChatRequest, max: usize) -> String {
+    let cost = |p: &str| p.chars().map(arg_cost).sum::<usize>();
     let mut r = req.clone();
     loop {
         let p = build_prompt(&r, true);
-        if p.chars().count() <= max_chars || r.messages.len() <= 1 {
-            return p.chars().take(max_chars).collect();
+        if cost(&p) <= max {
+            return p;
         }
-        r.messages.remove(0);
+        if r.messages.len() > 1 {
+            r.messages.remove(0);
+            continue;
+        }
+        const GAP: &str = "\n…（中間太長，已省略）…\n";
+        let room = max.saturating_sub(cost(GAP));
+        let take = |it: &mut dyn Iterator<Item = char>, limit: usize| {
+            let mut used = 0;
+            it.take_while(|c| {
+                used += arg_cost(*c);
+                used <= limit
+            })
+            .collect::<Vec<char>>()
+        };
+        let head: String = take(&mut p.chars(), room * 3 / 5).into_iter().collect();
+        let tail: String = take(&mut p.chars().rev(), room * 2 / 5).into_iter().rev().collect();
+        return format!("{head}{GAP}{tail}");
     }
 }
 
@@ -453,6 +487,7 @@ pub fn parse_gemini(v: &serde_json::Value) -> Vec<Out> {
             let m = s(v, "/error/message");
             vec![Out::Fail(if m.is_empty() { s(v, "/status") } else { m })]
         }
+        Some("result") => vec![Out::Done],
         _ => vec![],
     }
 }
@@ -471,10 +506,13 @@ pub async fn stream<F: FnMut(Event) + Send>(req: &ChatRequest, work: &Path, mut 
     let model = req.model.trim();
     let custom_model = !model.is_empty() && model != "default";
     let mut cmd = command(&exe, work);
-    let mut sys_file: Option<PathBuf> = None;
+    // 取消時這個函式會直接被丟掉，用 Drop 刪才不會把提示詞檔留在資料夾裡
+    let mut _sys_file: Option<TempFile> = None;
     let prompt = match p {
         Provider::ClaudeCli => {
-            let f = work.join(format!("system-{}.txt", std::process::id() as u128 * 1_000_000 + now_nanos() % 1_000_000));
+            // 歌詞會同時跑好幾批：用流水號避免檔名相同、互相蓋掉或刪掉
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let f = work.join(format!("system-{}-{}.txt", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
             let mut system = req.system.clone();
             if req.json {
                 system.push_str("\n\n只輸出指示要求的 JSON（或 JSON Lines）本身，不要加說明文字，也不要用 ``` 程式碼框。");
@@ -492,7 +530,7 @@ pub async fn stream<F: FnMut(Event) + Send>(req: &ChatRequest, work: &Path, mut 
             if custom_model {
                 cmd.args(["--model", model]);
             }
-            sys_file = Some(f);
+            _sys_file = Some(TempFile(f));
             build_prompt(req, false)
         }
         Provider::CodexCli => {
@@ -522,40 +560,54 @@ pub async fn stream<F: FnMut(Event) + Send>(req: &ChatRequest, work: &Path, mut 
             build_prompt(req, true)
         }
     };
-    let result = run(p, cmd, prompt, &mut on_event).await;
-    if let Some(f) = sys_file {
-        let _ = std::fs::remove_file(f);
+    run(p, cmd, prompt, Duration::from_secs(360), &mut on_event).await
+}
+
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
-    result
 }
 
-fn now_nanos() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
-}
-
-async fn run(p: Provider, mut cmd: Command, prompt: String, on_event: &mut (dyn FnMut(Event) + Send)) -> Result<String, String> {
+/// `limit`：一次回答最多等多久（含網路搜尋）。
+async fn run(p: Provider, mut cmd: Command, prompt: String, limit: Duration, on_event: &mut (dyn FnMut(Event) + Send)) -> Result<String, String> {
     let mut child = cmd.spawn().map_err(|e| friendly(p, &format!("無法啟動：{e}")))?;
+    // 取消（這個函式被丟掉）、逾時或出錯時，連同子程序一起結束
+    let tree = crate::proctree::ProcTree::attach(&child);
+    // 提示詞在背景寫：CLI 還沒讀完就先輸出或先結束時，邊寫邊讀才不會互相等；
+    // 寫不進去代表 CLI 已經結束，原因看它的輸出，不要只回報「管道已關閉」
     if let Some(mut stdin) = child.stdin.take().filter(|_| !prompt.is_empty()) {
-        stdin.write_all(prompt.as_bytes()).await.map_err(|e| friendly(p, &e.to_string()))?;
-        drop(stdin);
+        tokio::spawn(async move {
+            let _ = stdin.write_all(prompt.as_bytes()).await;
+        });
     }
-    let mut stderr = child.stderr.take();
+    let stderr = child.stderr.take();
     let err_task = tokio::spawn(async move {
-        let mut buf = String::new();
-        if let Some(e) = stderr.as_mut() {
-            let _ = e.read_to_string(&mut buf).await;
+        let mut buf = Vec::new();
+        if let Some(mut e) = stderr {
+            let _ = e.read_to_end(&mut buf).await;
         }
-        buf
+        // 中文 Windows 的 cmd.exe 用 Big5 輸出，不是 UTF-8：能讀多少算多少
+        String::from_utf8_lossy(&buf).replace('\u{fffd}', "")
     });
-    let stdout = child.stdout.take().ok_or("無法讀取輸出")?;
-    let mut lines = BufReader::new(stdout).lines();
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("無法讀取輸出")?);
     let mut full = String::new();
     let mut fail: Option<String> = None;
+    let mut notice: Option<String> = None;
     let mut fin: Option<String> = None;
+    let mut done = false;
     let mut seen = HashMap::new();
     let read = async {
-        while let Ok(Some(line)) = lines.next_line().await {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else { continue };
+        let mut line = Vec::new();
+        // 收到結束事件就停：有些 CLI 回答完還會在背景待很久才結束
+        while !done && fail.is_none() {
+            line.clear();
+            if !matches!(stdout.read_until(b'\n', &mut line).await, Ok(n) if n > 0) {
+                break;
+            }
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(String::from_utf8_lossy(&line).trim()) else { continue };
             let outs = match p {
                 Provider::ClaudeCli => parse_claude(&v),
                 Provider::CodexCli => parse_codex(&v, &mut seen),
@@ -568,40 +620,54 @@ async fn run(p: Provider, mut cmd: Command, prompt: String, on_event: &mut (dyn 
                         full.push_str(&t);
                         on_event(Event::Text(&t));
                     }
+                    Out::Text(_) => {}
                     Out::Search(q) => on_event(Event::Search(&q)),
                     Out::Fail(m) => fail = Some(m),
-                    Out::Final(t) => fin = Some(t),
-                    _ => {}
+                    Out::Notice(m) => notice = Some(m),
+                    Out::Final(t) => {
+                        fin = Some(t);
+                        done = true;
+                    }
+                    Out::Done => done = true,
                 }
             }
         }
     };
-    // 一次回答最多等 6 分鐘（含網路搜尋）
-    if tokio::time::timeout(Duration::from_secs(360), read).await.is_err() {
-        let _ = child.kill().await;
+    if tokio::time::timeout(limit, read).await.is_err() {
         return Err(format!("{} 回應逾時。", display_name(p)));
     }
-    let status = child.wait().await.map_err(|e| e.to_string())?;
-    let err_text = err_task.await.unwrap_or_default();
-    if full.is_empty() {
-        if let Some(t) = fin.filter(|t| !t.is_empty()) {
+    // 給它幾秒自己收尾；還不結束就由 tree 收掉
+    let status = tokio::time::timeout(Duration::from_secs(5), child.wait()).await.ok().and_then(|r| r.ok());
+    if let Some(m) = fail {
+        return Err(friendly(p, &m));
+    }
+    if done {
+        if status.is_some() {
+            tree.release();
+        }
+        if full.trim().is_empty() {
+            let Some(t) = fin.filter(|t| !t.trim().is_empty()) else { return Err(friendly(p, "沒有輸出任何內容")) };
             on_event(Event::Text(&t));
             return Ok(t);
         }
+        return Ok(full);
     }
-    if let Some(m) = fail {
-        if full.is_empty() {
-            return Err(friendly(p, &m));
-        }
+    // 沒收到結束事件：較舊的版本可能不送，正常結束又有內容就照用
+    let ok = status.is_some_and(|s| s.success());
+    if ok && !full.trim().is_empty() {
+        tree.release();
+        return Ok(full);
     }
-    if full.is_empty() && !status.success() {
-        let tail: String = err_text.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-        return Err(friendly(p, if tail.is_empty() { "沒有輸出" } else { &tail }));
-    }
-    if full.is_empty() {
-        return Err(friendly(p, "沒有輸出任何內容"));
-    }
-    Ok(full)
+    // 其他情況都是中途失敗，不要把寫到一半的內容當成完整回答
+    let err_text = tokio::time::timeout(Duration::from_secs(1), err_task).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+    let tail = err_text.lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>();
+    let tail = tail[tail.len().saturating_sub(6)..].join("\n");
+    Err(match notice.filter(|m| !m.is_empty()) {
+        Some(m) => friendly(p, &m),
+        None if !ok && !tail.is_empty() => friendly(p, &tail),
+        None if full.trim().is_empty() => friendly(p, "沒有輸出任何內容"),
+        None => format!("{} 執行到一半就結束了，內容沒有寫完，請再試一次（串流中斷）。", display_name(p)),
+    })
 }
 
 #[cfg(test)]
@@ -629,6 +695,11 @@ mod tests {
         assert_eq!(parse_codex(&b, &mut seen), vec![]);
         let w = json!({"type":"item.started","item":{"id":"w1","type":"web_search","query":"鳴潮"}});
         assert_eq!(parse_codex(&w, &mut seen), vec![Out::Search("鳴潮".into())]);
+        // 開始時沒有關鍵字、完成時才有
+        let w = |t: &str, q: &str| json!({"type":t,"item":{"id":"w2","type":"web_search","query":q}});
+        assert_eq!(parse_codex(&w("item.started", ""), &mut seen), vec![Out::Search("".into())]);
+        assert_eq!(parse_codex(&w("item.completed", "推し"), &mut seen), vec![Out::Search("推し".into())]);
+        assert_eq!(parse_codex(&w("item.completed", "推し"), &mut seen), vec![]);
         let f = json!({"type":"turn.failed","error":{"message":"429 Too Many Requests"}});
         assert_eq!(parse_codex(&f, &mut seen), vec![Out::Fail("429 Too Many Requests".into())]);
     }
@@ -711,6 +782,72 @@ mod tests {
         .unwrap();
         let p = fit_arg(&req, 10_000);
         assert!(p.chars().count() <= 10_000 && p.ends_with("C") && !p.contains("長長長"));
+    }
+
+    #[test]
+    fn agy_long_question_keeps_the_end() {
+        let q = format!("{}最後的問題", "\"長\"".repeat(5_000));
+        let req: ChatRequest = serde_json::from_value(json!({
+            "provider":"agy-cli","model":"default","system":"SYS","messages":[{"role":"user","content":q}]
+        }))
+        .unwrap();
+        let p = fit_arg(&req, 10_000);
+        assert!(p.starts_with("【系統指示】\nSYS") && p.ends_with("最後的問題"));
+        assert!(p.chars().map(arg_cost).sum::<usize>() <= 10_000);
+    }
+
+    /// 用 shell 腳本假裝 CLI，跑完整的執行流程。
+    #[cfg(target_os = "linux")]
+    fn fake(p: Provider, script: &str, prompt: &str, secs: u64) -> (Result<String, String>, String) {
+        let mut cmd = command(Path::new("/bin/sh"), Path::new("/tmp"));
+        cmd.args(["-c", script]);
+        let mut text = String::new();
+        let mut ev = |e: Event| if let Event::Text(t) = e { text.push_str(t) };
+        let r = tauri::async_runtime::block_on(async { run(p, cmd, prompt.into(), Duration::from_secs(secs), &mut ev).await });
+        (r, text)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cli_failures_are_not_success() {
+        let msg = r#"echo '{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"前半"}}';"#;
+        // 輸出一部分後失敗：不能當成完整回答
+        let (r, t) = fake(Provider::CodexCli, &format!(r#"{msg} echo '{{"type":"turn.failed","error":{{"message":"429 Too Many Requests"}}}}'; exit 1"#), "", 20);
+        assert!(r.unwrap_err().contains("速率限制"));
+        assert_eq!(t, "前半");
+        assert!(fake(Provider::CodexCli, &format!("{msg} exit 1"), "", 20).0.unwrap_err().contains("執行到一半"));
+        // 重新連線的提示後來有正常結束：不算失敗
+        let (r, _) = fake(Provider::CodexCli, &format!(r#"echo '{{"type":"error","message":"Reconnecting... 1/5"}}'; {msg} echo '{{"type":"turn.completed"}}'"#), "", 20);
+        assert_eq!(r.unwrap(), "前半");
+        // 還沒讀完提示就結束：回報 CLI 自己說的原因，不是「管道已關閉」
+        let (r, _) = fake(Provider::ClaudeCli, "echo 'Not logged in. Please run /login' >&2; exit 1", &"長".repeat(200_000), 20);
+        assert!(r.unwrap_err().contains("重新登入"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cli_output_does_not_hang() {
+        // 先輸出很多內容才讀提示：不會互相卡住；輸出裡夾著不是 UTF-8 的位元組也照讀
+        let s = r#"printf '\244\244\n'; head -c 300000 /dev/zero | tr '\0' x; echo; cat >/dev/null; echo '{"type":"result","subtype":"success","result":"好"}'"#;
+        let (r, _) = fake(Provider::ClaudeCli, s, &"長".repeat(100_000), 20);
+        assert_eq!(r.unwrap(), "好");
+        // 回答完還賴著不走
+        let t0 = std::time::Instant::now();
+        let (r, _) = fake(Provider::ClaudeCli, r#"echo '{"type":"result","subtype":"success","result":"好"}'; sleep 60"#, "", 30);
+        assert_eq!(r.unwrap(), "好");
+        assert!(t0.elapsed().as_secs() < 15);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stopping_cli_kills_its_children() {
+        let f = std::env::temp_dir().join(format!("zako-tree-{}", std::process::id()));
+        let _ = std::fs::remove_file(&f);
+        // 外層（像 .cmd）再開一個子程序做事；逾時後子程序也要停，不會留下檔案
+        let s = format!("(sleep 3; touch {}) & wait", f.display());
+        assert!(fake(Provider::CodexCli, &s, "", 1).0.unwrap_err().contains("逾時"));
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(!f.exists());
     }
 
     #[test]

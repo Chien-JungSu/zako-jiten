@@ -1,5 +1,6 @@
 // AI 回傳 JSON 的容錯解析與格式檢查（jsonfix.ts）的回歸檢查：npm run check:json
 import { isFormatError, parseJsonLines, parseJsonObject, repairJson } from "../src/lib/jsonfix";
+import { parsePartialJson } from "../src/lib/partialJson";
 import { parseDetail, completedSections } from "../src/lib/lookup";
 import { mergeUserYomi, parseLyrics } from "../src/lib/lyrics";
 import { retriable, shape } from "../src/lib/lyricsNotes";
@@ -28,6 +29,15 @@ const throwsFormat = (name: string, f: () => unknown) => {
   }
 };
 
+// ---- 後端轉換後的錯誤說明：該不該自動重試 ----
+eq("後端錯誤說明可重試", [
+  "Gemini（Google） 的回覆寫到一半連線就中斷了：請再試一次；常發生時請檢查網路，或改用其他模型。",
+  "Gemini（Google） 回報請求太頻繁（速率限制，免費方案有每分鐘上限）：請等約 35 秒再試",
+  "AI 暫時沒有回覆任何內容，請再試一次；常發生時可換其他模型。",
+  "Codex CLI 執行到一半就結束了，內容沒有寫完，請再試一次（串流中斷）。",
+].map((m) => retriable(new Error(m))), [true, true, true, true]);
+eq("安全機制擋下不重試", retriable(new Error("Gemini（Google） 的安全機制擋下了這次請求或回覆（可能是敏感內容，或和有版權的文字太像）：請換個說法，或改用其他模型。")), false);
+
 // ---- 單一物件 ----
 eq("plain", parseJsonObject('{"a":1}'), { a: 1 });
 eq("fence", parseJsonObject('```json\n{"a":1}\n```'), { a: 1 });
@@ -48,6 +58,13 @@ eq("包成陣列", parseJsonLines('[{"type":"a","x":1},{"type":"b","x":2}]').obj
 eq("包成外層物件", parseJsonLines('{"sections":[{"type":"a"},{"type":"b"}]}').objects.map((o) => o.type), ["a", "b"]);
 eq("串流中最後一個沒寫完", parseJsonLines('{"type":"a"}\n{"type":"b","text":"寫到一').partial?.type, "b");
 eq("complete 時不取沒寫完的", parseJsonLines('{"type":"a"}\n{"type":"b","text":"寫到一', true).partial, null);
+
+// 某一行引號沒成對：只壞那一行，後面照樣讀得到
+const broken = parseJsonLines('{"type":"a","text":"他說"好}\n{"type":"b","text":"正常"}\n{"type":"c"}', true);
+eq("壞掉的一行不吞掉後面", [broken.objects.map((o) => o.type), broken.bad], [["b", "c"], 1]);
+eq("字串裡換行不受影響", parseJsonLines('{"type":"a","text":"第一段\n第二段"}\n{"type":"b"}').objects.map((o) => o.type), ["a", "b"]);
+eq("串流中字串裡有換行", parsePartialJson<any>('{"text":"第一段\n第二'), { text: "第一段\n第二" });
+eq("串流中 \\u 寫到一半", parsePartialJson<any>('{"text":"あ\\u30'), { text: "あ" });
 
 const d = parseDetail('{"type":"breakdown","items":[]}\n{"type":"grammar","items":[{"pattern":"〜て"}]}\n{"type":"nuance","te');
 eq("parseDetail current", d.current, "nuance");

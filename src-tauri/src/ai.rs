@@ -100,8 +100,9 @@ pub enum Event<'a> {
     Usage(Usage),
 }
 
-/// 供應商回報的 token 用量。`thinking` 是思考 token（Gemini thoughtsTokenCount、OpenAI reasoning_tokens），
-/// 有些供應商把它算在輸出上限裡，上限太低時正文會被擠掉。
+/// 供應商回報的 token 用量。`thinking` 是思考 token（Gemini thoughtsTokenCount、OpenAI reasoning_tokens、
+/// Claude thinking_tokens），有些供應商把它算在輸出上限裡，上限太低時正文會被擠掉。
+/// `output` 一律不含思考 token（OpenAI、DeepSeek、Claude 回報的輸出含思考，這裡先扣掉），兩者相加才是計費的輸出。
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
 pub struct Usage {
     pub input: u64,
@@ -121,10 +122,15 @@ pub fn read_usage(p: Provider, v: &serde_json::Value, u: &mut Usage) {
             if let Some(i) = n(v, "/message/usage/input_tokens") {
                 u.input = i + n(v, "/message/usage/cache_read_input_tokens").unwrap_or(0) + n(v, "/message/usage/cache_creation_input_tokens").unwrap_or(0);
             }
-            if let Some(o) = n(v, "/usage/output_tokens") {
-                u.output = o;
+            // message_delta 的用量是累計值；有搜尋時輸入會加上搜尋結果，比 message_start 大很多
+            if let Some(i) = n(v, "/usage/input_tokens") {
+                u.input = i + n(v, "/usage/cache_read_input_tokens").unwrap_or(0) + n(v, "/usage/cache_creation_input_tokens").unwrap_or(0);
             }
-            if v.pointer("/delta/stop_reason").and_then(|r| r.as_str()) == Some("max_tokens") {
+            if let Some(o) = n(v, "/usage/output_tokens") {
+                u.thinking = n(v, "/usage/output_tokens_details/thinking_tokens").unwrap_or(0);
+                u.output = o.saturating_sub(u.thinking);
+            }
+            if matches!(v.pointer("/delta/stop_reason").and_then(|r| r.as_str()), Some("max_tokens" | "model_context_window_exceeded")) {
                 u.truncated = true;
             }
         }
@@ -132,8 +138,8 @@ pub fn read_usage(p: Provider, v: &serde_json::Value, u: &mut Usage) {
             // Chat Completions（stream_options.include_usage）
             if let Some(i) = n(v, "/usage/prompt_tokens") {
                 u.input = i;
-                u.output = n(v, "/usage/completion_tokens").unwrap_or(0);
                 u.thinking = n(v, "/usage/completion_tokens_details/reasoning_tokens").unwrap_or(0);
+                u.output = n(v, "/usage/completion_tokens").unwrap_or(0).saturating_sub(u.thinking);
             }
             if v.pointer("/choices/0/finish_reason").and_then(|r| r.as_str()) == Some("length") {
                 u.truncated = true;
@@ -141,8 +147,8 @@ pub fn read_usage(p: Provider, v: &serde_json::Value, u: &mut Usage) {
             // Responses API
             if let Some(i) = n(v, "/response/usage/input_tokens") {
                 u.input = i;
-                u.output = n(v, "/response/usage/output_tokens").unwrap_or(0);
                 u.thinking = n(v, "/response/usage/output_tokens_details/reasoning_tokens").unwrap_or(0);
+                u.output = n(v, "/response/usage/output_tokens").unwrap_or(0).saturating_sub(u.thinking);
             }
             if v.pointer("/response/incomplete_details/reason").and_then(|r| r.as_str()) == Some("max_output_tokens") {
                 u.truncated = true;
@@ -150,7 +156,8 @@ pub fn read_usage(p: Provider, v: &serde_json::Value, u: &mut Usage) {
         }
         Provider::Gemini => {
             if let Some(i) = n(v, "/usageMetadata/promptTokenCount") {
-                u.input = i;
+                // 內建搜尋的結果另外算在 toolUsePromptTokenCount
+                u.input = i + n(v, "/usageMetadata/toolUsePromptTokenCount").unwrap_or(0);
             }
             if let Some(o) = n(v, "/usageMetadata/candidatesTokenCount") {
                 u.output = o;
@@ -158,7 +165,7 @@ pub fn read_usage(p: Provider, v: &serde_json::Value, u: &mut Usage) {
             if let Some(t) = n(v, "/usageMetadata/thoughtsTokenCount") {
                 u.thinking = t;
             }
-            if v.pointer("/candidates/0/finishReason").and_then(|r| r.as_str()) == Some("MAX_TOKENS") {
+            if matches!(v.pointer("/candidates/0/finishReason").and_then(|r| r.as_str()), Some("MAX_TOKENS" | "CONTINUATION")) {
                 u.truncated = true;
             }
         }
@@ -166,9 +173,109 @@ pub fn read_usage(p: Provider, v: &serde_json::Value, u: &mut Usage) {
     }
 }
 
+/// 供應商回報的結束方式。
+#[derive(Debug, Clone, PartialEq)]
+enum End {
+    /// 正常結束（含達到輸出上限，另記在 Usage.truncated）
+    Done,
+    /// 安全機制、版權等原因擋下
+    Blocked(String),
+    /// 供應商那邊中途停掉
+    Broken(String),
+}
+
+/// 從串流事件讀出結束原因；還沒結束回傳 None。
+fn read_end(p: Provider, v: &serde_json::Value) -> Option<End> {
+    let st = |ptr: &str| v.pointer(ptr).and_then(|x| x.as_str()).filter(|x| !x.is_empty());
+    match p {
+        Provider::Anthropic => match st("/delta/stop_reason") {
+            Some("refusal") => Some(End::Blocked(format!("refusal {}", st("/delta/stop_details/explanation").unwrap_or("")).trim().to_string())),
+            Some(_) => Some(End::Done),
+            None => None,
+        },
+        Provider::Openai | Provider::Deepseek => match st("/type") {
+            Some("response.completed") => Some(End::Done),
+            Some("response.failed") => Some(End::Broken("response.failed".into())),
+            Some("response.incomplete") => Some(match st("/response/incomplete_details/reason") {
+                Some("max_output_tokens") => End::Done,
+                Some("content_filter") => End::Blocked("content_filter".into()),
+                other => End::Broken(other.unwrap_or("response.incomplete").to_string()),
+            }),
+            _ => st("/choices/0/finish_reason").map(|r| match r {
+                "content_filter" => End::Blocked(r.into()),
+                "insufficient_system_resource" | "aborted" => End::Broken(r.into()),
+                _ => End::Done,
+            }),
+        },
+        Provider::Gemini => {
+            if let Some(b) = st("/promptFeedback/blockReason") {
+                return Some(End::Blocked(b.into()));
+            }
+            st("/candidates/0/finishReason").filter(|r| *r != "FINISH_REASON_UNSPECIFIED").map(|r| match r {
+                "STOP" | "MAX_TOKENS" | "CONTINUATION" => End::Done,
+                "SAFETY" | "RECITATION" | "LANGUAGE" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII" | "ESCALATION" | "PUP_LIMITED_DISABLED" => {
+                    End::Blocked(r.into())
+                }
+                _ => End::Broken(r.into()),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// 沒有內容的回覆（例如 DeepSeek 的 JSON 模式偶爾只回空白）：當成失敗，才會重試或換備援模型。
+const EMPTY_REPLY: &str = "AI 暫時沒有回覆任何內容，請再試一次；常發生時可換其他模型。";
+
+/// 串流讀完後判斷這次算不算成功：被擋下、中途停掉、沒收到結束訊號就斷線、整段空白都算失敗，
+/// 不要把寫到一半的內容當成完整回覆。
+fn conclude(req: &ChatRequest, full: String, truncated: bool, end: Option<End>, refusal: &str) -> Result<String, String> {
+    if truncated {
+        return Ok(full);
+    }
+    match end {
+        Some(End::Blocked(r)) => return Err(format!("content_filter: {r}")),
+        Some(End::Broken(r)) => return Err(format!("串流中斷：{r}")),
+        // 少數情況供應商漏送結束訊號：JSON 已經完整就照用
+        None if !(req.json && serde_json::from_str::<serde_json::Value>(full.trim()).is_ok()) => {
+            return Err("串流中斷：stream ended before completion".into());
+        }
+        _ => {}
+    }
+    if full.trim().is_empty() {
+        return Err(if refusal.is_empty() { EMPTY_REPLY.into() } else { format!("content_filter: {refusal}") });
+    }
+    Ok(full)
+}
+
+/// reqwest 的錯誤只印最外層（「error sending request」），逾時、DNS、憑證這些原因在裡層：全部串起來，
+/// 錯誤說明（errmsg）才分得出來。
+fn net_err(prefix: &str, e: reqwest::Error) -> String {
+    use std::error::Error;
+    let timeout = e.is_timeout();
+    let e = e.without_url();
+    let mut s = e.to_string();
+    let mut src = e.source();
+    while let Some(x) = src {
+        let t = x.to_string();
+        if !s.contains(&t) {
+            s.push_str(": ");
+            s.push_str(&t);
+        }
+        src = x.source();
+    }
+    if timeout && !s.contains("timed out") {
+        s.push_str(": timed out");
+    }
+    format!("{prefix}：{s}")
+}
+
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent("zako-jiten")
+        // 連不上時不要一直等
+        .connect_timeout(std::time::Duration::from_secs(20))
+        // 這麼久完全沒收到資料就當成斷線（思考型模型開口前可能安靜好幾分鐘，所以放寬）
+        .read_timeout(std::time::Duration::from_secs(300))
         .build()
         .expect("http client")
 }
@@ -216,6 +323,7 @@ pub async fn stream_chat<F: FnMut(Event) + Send>(
     if req.force_search && req.search_seed.as_deref().is_some_and(|s| !s.trim().is_empty()) {
         return external_search_chat(req, api_key, search_key.as_deref(), &mut on_event).await;
     }
+    let mut native_failed = false;
     if !native_unsupported(req) {
         let mut emitted = false;
         let first = run(req, api_key, true, &mut |ev: Event| {
@@ -225,12 +333,23 @@ pub async fn stream_chat<F: FnMut(Event) + Send>(
         .await;
         match first {
             Err(e) if !emitted && ["HTTP 400", "HTTP 403", "HTTP 404", "HTTP 429"].iter().any(|c| e.starts_with(c)) => {
-                NO_NATIVE_SEARCH.lock().unwrap().push((req.provider, req.model.clone()));
+                native_failed = true;
             }
             other => return other,
         }
     }
-    external_search_chat(req, api_key, search_key.as_deref(), &mut on_event).await
+    let r = external_search_chat(req, api_key, search_key.as_deref(), &mut on_event).await;
+    // 不開內建搜尋就成功，才確定是內建搜尋不能用；一樣失敗就是別的原因（額度、權限、模型名稱），不要記住
+    if native_failed && r.is_ok() {
+        mark_no_native(req);
+    }
+    r
+}
+
+fn mark_no_native(req: &ChatRequest) {
+    if !native_unsupported(req) {
+        NO_NATIVE_SEARCH.lock().unwrap().push((req.provider, req.model.clone()));
+    }
 }
 
 /// 外接搜尋：1) 請 AI 決定要不要查、查什麼 2) 由 App 搜尋 3) 把結果附在系統提示後串流回答。
@@ -262,12 +381,18 @@ async fn external_search_chat(
         label: None,
         force_search: false,
     };
-    let plan_text = run(&plan, api_key, false, &mut |ev| {
+    let planned = run(&plan, api_key, false, &mut |ev| {
         if let Event::Usage(u) = ev {
             crate::debuglog::log(&format!("usage[search-plan {:?} {}] in={} out={} think={}", req.provider, req.model, u.input, u.output, u.thinking));
         }
     })
-    .await?;
+    .await;
+    let plan_text = match planned {
+        Ok(t) => t,
+        // 規劃的回覆不能用（空白、被擋下）：不影響回答，直接用原文查
+        Err(e) if !e.starts_with("HTTP ") && !e.starts_with("連線失敗") => String::new(),
+        Err(e) => return Err(e),
+    };
     seed_queries(parse_queries(&plan_text), req.search_seed.as_deref(), &req.search_alts)
     };
 
@@ -334,6 +459,7 @@ async fn external_search_chat(
     }
     // 直接搜尋模式：App 搜尋沒有結果時，供應商支援內建搜尋才讓 AI 自己補查；
     // 已經有結果就不再開內建搜尋（使用者 2026-12-15 規格 A：搜尋只做一輪，避免模型再查好幾次）
+    let mut native_failed = false;
     if direct && results.is_empty() && !native_unsupported(req) {
         let mut native = answer.clone();
         native.search = true;
@@ -351,12 +477,16 @@ async fn external_search_chat(
         .await;
         match r {
             Err(e) if !emitted && ["HTTP 400", "HTTP 403", "HTTP 404", "HTTP 429"].iter().any(|c| e.starts_with(c)) => {
-                NO_NATIVE_SEARCH.lock().unwrap().push((req.provider, req.model.clone()));
+                native_failed = true;
             }
             other => return other,
         }
     }
-    run(&answer, api_key, false, on_event).await
+    let r = run(&answer, api_key, false, on_event).await;
+    if native_failed && r.is_ok() {
+        mark_no_native(req);
+    }
+    r
 }
 
 /// 直接搜尋模式的查詢：日文字形優先，再來是原文，不加任何 AI 猜的詞。
@@ -436,37 +566,56 @@ async fn run(
         Provider::Openai if search => run_openai_responses(req, api_key, on_event).await,
         _ => {
             let resp = send(build_simple(req, api_key, search)).await?;
-            let mut full = String::new();
-            let mut searched = false;
-            let mut usage = Usage::default();
-            read_sse(resp, |v| {
-                if let Some(err) = sse_error(v) {
-                    return Err(err);
-                }
-                read_usage(req.provider, v, &mut usage);
-                if req.provider == Provider::Gemini && !searched {
-                    if let Some(q) = v.pointer("/candidates/0/groundingMetadata/webSearchQueries/0").and_then(|q| q.as_str()) {
-                        searched = true;
-                        on_event(Event::Search(q));
-                    }
-                }
-                let text = extract_delta(req.provider, v);
-                if !text.is_empty() {
-                    full.push_str(&text);
-                    on_event(Event::Text(&text));
-                }
-                Ok(())
-            })
-            .await?;
-            on_event(Event::Usage(usage));
-            Ok(full)
+            collect_simple(req, resp, on_event).await
         }
     }
+}
+
+/// 讀完 Chat Completions／Gemini 的串流。
+async fn collect_simple(req: &ChatRequest, resp: reqwest::Response, on_event: &mut (dyn FnMut(Event) + Send)) -> Result<String, String> {
+    let mut full = String::new();
+    let mut refusal = String::new();
+    let mut searched = false;
+    let mut usage = Usage::default();
+    let mut end = None;
+    let read = read_sse(resp, |v| {
+        if let Some(err) = sse_error(v) {
+            return Err(err);
+        }
+        read_usage(req.provider, v, &mut usage);
+        if let Some(e) = read_end(req.provider, v) {
+            end = Some(e);
+        }
+        if req.provider == Provider::Gemini && !searched {
+            if let Some(q) = v.pointer("/candidates/0/groundingMetadata/webSearchQueries/0").and_then(|q| q.as_str()) {
+                searched = true;
+                on_event(Event::Search(q));
+            }
+        }
+        if let Some(t) = v.pointer("/choices/0/delta/refusal").and_then(|t| t.as_str()) {
+            refusal.push_str(t);
+        }
+        let text = extract_delta(req.provider, v);
+        if !text.is_empty() {
+            full.push_str(&text);
+            on_event(Event::Text(&text));
+        }
+        Ok(())
+    })
+    .await;
+    // 失敗的呼叫供應商照樣計費，有回報用量就記下來
+    if usage != Usage::default() {
+        on_event(Event::Usage(usage));
+    }
+    read?;
+    conclude(req, full, usage.truncated, end, &refusal)
 }
 
 fn plain_messages(req: &ChatRequest) -> Vec<serde_json::Value> {
     req.messages
         .iter()
+        // 空白訊息（例如還沒輸出就中斷的回覆）會讓供應商整個拒絕請求
+        .filter(|m| !m.content.trim().is_empty())
         .map(|m| serde_json::json!({"role": m.role, "content": m.content}))
         .collect()
 }
@@ -502,6 +651,7 @@ fn build_simple(req: &ChatRequest, api_key: &str, search: bool) -> reqwest::Requ
             let contents: Vec<_> = req
                 .messages
                 .iter()
+                .filter(|m| !m.content.trim().is_empty())
                 .map(|m| {
                     let role = if m.role == "assistant" { "model" } else { "user" };
                     serde_json::json!({"role": role, "parts": [{"text": m.content}]})
@@ -530,7 +680,7 @@ fn build_simple(req: &ChatRequest, api_key: &str, search: bool) -> reqwest::Requ
 }
 
 async fn send(b: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
-    let resp = b.send().await.map_err(|e| format!("連線失敗：{e}"))?;
+    let resp = b.send().await.map_err(|e| net_err("連線失敗", e))?;
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
@@ -540,7 +690,9 @@ async fn send(b: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
 }
 
 fn sse_error(v: &serde_json::Value) -> Option<String> {
-    let err = v.pointer("/error").or_else(|| v.pointer("/response/error"))?;
+    // OpenAI Responses API 的 error 事件：文件寫的是攤平在最外層（message、code），實際也有包在 error 裡的
+    let flat = v["type"] == "error" && v["message"].is_string();
+    let err = [v.pointer("/error"), v.pointer("/response/error"), flat.then_some(v)].into_iter().flatten().find(|e| e.is_object())?;
     let msg = err.pointer("/message").and_then(|m| m.as_str())?.to_string();
     // 串流中途的伺服器端錯誤（例如 Gemini 的 503「high demand」）帶上狀態碼，錯誤說明才分得出是伺服器忙。
     // 4xx 不加：那些字串會被拿來判斷要不要改走外接搜尋，維持原本的行為。
@@ -558,11 +710,23 @@ async fn read_sse<F: FnMut(&serde_json::Value) -> Result<(), String>>(
     resp: reqwest::Response,
     mut on_data: F,
 ) -> Result<(), String> {
+    fn feed<F: FnMut(&serde_json::Value) -> Result<(), String>>(event: &str, on_data: &mut F) -> Result<(), String> {
+        for line in event.lines() {
+            let Some(data) = line.strip_prefix("data:") else { continue };
+            let data = data.trim();
+            if data.is_empty() || data == "[DONE]" {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else { continue };
+            on_data(&v)?;
+        }
+        Ok(())
+    }
     let mut buf = String::new();
     let mut stream = resp.bytes_stream();
     let mut pending: Vec<u8> = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("串流中斷：{e}"))?;
+        let chunk = chunk.map_err(|e| net_err("串流中斷", e))?;
         // UTF-8 字元可能被切在兩個封包之間
         pending.extend_from_slice(&chunk);
         let valid = match std::str::from_utf8(&pending) {
@@ -572,26 +736,16 @@ async fn read_sse<F: FnMut(&serde_json::Value) -> Result<(), String>>(
         buf.push_str(std::str::from_utf8(&pending[..valid]).unwrap_or_default());
         pending.drain(..valid);
         // SSE：事件之間以空行分隔
-        loop {
-            let norm = buf.replace("\r\n", "\n");
-            let Some(idx) = norm.find("\n\n") else {
-                buf = norm;
-                break;
-            };
-            let event = norm[..idx].to_string();
-            buf = norm[idx + 2..].to_string();
-            for line in event.lines() {
-                let Some(data) = line.strip_prefix("data:") else { continue };
-                let data = data.trim();
-                if data.is_empty() || data == "[DONE]" {
-                    continue;
-                }
-                let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else { continue };
-                on_data(&v)?;
-            }
+        if buf.contains("\r\n") {
+            buf = buf.replace("\r\n", "\n");
+        }
+        while let Some(idx) = buf.find("\n\n") {
+            let event: String = buf.drain(..idx + 2).collect();
+            feed(&event, &mut on_data)?;
         }
     }
-    Ok(())
+    // 最後一個事件後面可能沒有空行
+    feed(&buf, &mut on_data)
 }
 
 /// 把 Claude 串流事件累積回完整的 content blocks（pause_turn 續跑時要原封不動送回）。
@@ -658,7 +812,9 @@ impl ClaudeTurn {
                         b["input"] = input;
                     }
                 }
-                if b["type"] == "server_tool_use" && (b["name"] == "web_search" || b["name"] == "deepseek_web_search") {
+                // DeepSeek 的 open_page、find_in_page 也用同一個工具名稱，不是搜尋
+                let is_search = b.pointer("/input/action").and_then(|a| a.as_str()).is_none_or(|a| a == "search");
+                if b["type"] == "server_tool_use" && is_search && (b["name"] == "web_search" || b["name"] == "deepseek_web_search") {
                     // Claude：input.query；DeepSeek：input.queries[]
                     let q = b.pointer("/input/query").or_else(|| b.pointer("/input/queries/0")).and_then(|q| q.as_str()).unwrap_or("");
                     on_event(Event::Search(q));
@@ -730,28 +886,48 @@ async fn run_claude(
         .await?;
         let mut turn = ClaudeTurn::default();
         let mut usage = Usage::default();
-        read_sse(resp, |v| {
-            if let Some(err) = sse_error(v) {
-                return Err(err);
-            }
-            read_usage(Provider::Anthropic, v, &mut usage);
-            turn.apply(v, on_event, &mut full);
-            Ok(())
-        })
-        .await?;
+        let read = read_claude(resp, &mut turn, &mut usage, on_event, &mut full).await;
         if turn.container.is_some() {
             container = turn.container.clone();
         }
         total.input += usage.input;
         total.output += usage.output;
+        total.thinking += usage.thinking;
         total.truncated |= usage.truncated;
-        if turn.stop_reason.as_deref() != Some("pause_turn") {
-            on_event(Event::Usage(total));
-            return Ok(full);
+        if read.is_err() || turn.stop_reason.as_deref() != Some("pause_turn") {
+            if total != Usage::default() {
+                on_event(Event::Usage(total));
+            }
+            return conclude(req, full, total.truncated, read?, "");
         }
         msgs.push(serde_json::json!({"role": "assistant", "content": turn.content()}));
     }
+    on_event(Event::Usage(total));
     Err("網路搜尋花太久，請再試一次。".into())
+}
+
+/// 讀完 Claude 的一段串流，回傳結束原因。
+async fn read_claude(
+    resp: reqwest::Response,
+    turn: &mut ClaudeTurn,
+    usage: &mut Usage,
+    on_event: &mut (dyn FnMut(Event) + Send),
+    full: &mut String,
+) -> Result<Option<End>, String> {
+    let mut end = None;
+    read_sse(resp, |v| {
+        if let Some(err) = sse_error(v) {
+            return Err(err);
+        }
+        read_usage(Provider::Anthropic, v, usage);
+        if let Some(e) = read_end(Provider::Anthropic, v) {
+            end = Some(e);
+        }
+        turn.apply(v, on_event, full);
+        Ok(())
+    })
+    .await?;
+    Ok(end)
 }
 
 /// OpenAI 的網路搜尋只在 Responses API 提供。
@@ -769,13 +945,23 @@ async fn run_openai_responses(
         "stream": true,
     });
     let resp = send(client().post("https://api.openai.com/v1/responses").bearer_auth(api_key).json(&body)).await?;
+    collect_responses(req, resp, on_event).await
+}
+
+/// 讀完 Responses API 的串流。
+async fn collect_responses(req: &ChatRequest, resp: reqwest::Response, on_event: &mut (dyn FnMut(Event) + Send)) -> Result<String, String> {
     let mut full = String::new();
+    let mut refusal = String::new();
     let mut usage = Usage::default();
-    read_sse(resp, |v| {
+    let mut end = None;
+    let read = read_sse(resp, |v| {
+        read_usage(Provider::Openai, v, &mut usage);
         if let Some(err) = sse_error(v) {
             return Err(err);
         }
-        read_usage(Provider::Openai, v, &mut usage);
+        if let Some(e) = read_end(Provider::Openai, v) {
+            end = Some(e);
+        }
         match v.get("type").and_then(|t| t.as_str()).unwrap_or("") {
             "response.output_text.delta" => {
                 let t = v["delta"].as_str().unwrap_or("");
@@ -785,20 +971,24 @@ async fn run_openai_responses(
                 }
             }
             "response.output_item.done" if v.pointer("/item/type").and_then(|t| t.as_str()) == Some("web_search_call") => {
-                on_event(Event::Search(v.pointer("/item/action/query").and_then(|q| q.as_str()).unwrap_or("")));
-            }
-            "response.incomplete" => {
-                if full.is_empty() {
-                    return Err("AI 回應不完整（可能超過輸出長度上限）。".into());
+                // 動作有 search、open_page、find_in_page；關鍵字在 queries（舊格式是 query）
+                let a = v.pointer("/item/action/type").and_then(|t| t.as_str()).unwrap_or("search");
+                if a == "search" {
+                    let q = v.pointer("/item/action/query").or_else(|| v.pointer("/item/action/queries/0"));
+                    on_event(Event::Search(q.and_then(|q| q.as_str()).unwrap_or("")));
                 }
             }
+            "response.refusal.delta" => refusal.push_str(v["delta"].as_str().unwrap_or("")),
             _ => {}
         }
         Ok(())
     })
-    .await?;
-    on_event(Event::Usage(usage));
-    Ok(full)
+    .await;
+    if usage != Usage::default() {
+        on_event(Event::Usage(usage));
+    }
+    read?;
+    conclude(req, full, usage.truncated, end, &refusal)
 }
 
 fn extract_delta(p: Provider, v: &serde_json::Value) -> String {
@@ -849,14 +1039,15 @@ pub async fn list_models(p: Provider, api_key: &str) -> Result<Vec<String>, Stri
             .header("x-goog-api-key", api_key),
         _ => unreachable!("CLI 供應商不查 API"),
     }
+    .timeout(std::time::Duration::from_secs(30))
     .send()
     .await
-    .map_err(|e| format!("連線失敗：{e}"))?;
+    .map_err(|e| net_err("連線失敗", e))?;
     let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(http_err(status, &body));
+        return Err(http_err(status, &resp.text().await.unwrap_or_default()));
     }
+    let body = resp.text().await.map_err(|e| net_err("連線失敗", e))?;
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     Ok(text_models(p, &v))
 }
@@ -865,7 +1056,7 @@ pub async fn list_models(p: Provider, api_key: &str) -> Result<Vec<String>, Stri
 pub fn text_models(p: Provider, v: &serde_json::Value) -> Vec<String> {
     const NOT_TEXT: &[&str] = &[
         "audio", "realtime", "transcribe", "tts", "image", "embedding", "embed", "moderation", "dall-e", "whisper",
-        "sora", "veo", "imagen", "live", "native-audio", "aqa", "learnlm", "-search", "computer-use", "robotics",
+        "sora", "veo", "imagen", "live", "native-audio", "aqa", "learnlm", "-search", "computer-use", "robotics", "instruct", "deep-research",
     ];
     let ok = |id: &str| !NOT_TEXT.iter().any(|x| id.contains(x));
     let mut ids: Vec<String> = match p {
@@ -1013,7 +1204,7 @@ mod tests {
         let mut u = Usage::default();
         read_usage(Provider::Openai, &serde_json::json!({"choices":[{"delta":{},"finish_reason":"stop"}]}), &mut u);
         read_usage(Provider::Openai, &serde_json::json!({"choices":[],"usage":{"prompt_tokens":900,"completion_tokens":700,"completion_tokens_details":{"reasoning_tokens":200}}}), &mut u);
-        assert_eq!(u, Usage { input: 900, output: 700, thinking: 200, truncated: false });
+        assert_eq!(u, Usage { input: 900, output: 500, thinking: 200, truncated: false });
 
         let mut u = Usage::default();
         read_usage(Provider::Openai, &serde_json::json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":10,"output_tokens":20}}}), &mut u);
@@ -1022,6 +1213,169 @@ mod tests {
         let mut u = Usage::default();
         read_usage(Provider::Gemini, &serde_json::json!({"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":800,"candidatesTokenCount":100,"thoughtsTokenCount":3900}}), &mut u);
         assert_eq!(u, Usage { input: 800, output: 100, thinking: 3900, truncated: true });
+    }
+
+    /// 開一個只回一次的本機伺服器，把 `chunks` 當成串流內容送出。
+    fn serve(chunks: Vec<Vec<u8>>) -> reqwest::Response {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let _ = c.read(&mut [0u8; 4096]);
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+            for x in chunks {
+                let _ = c.write_all(&x);
+                let _ = c.flush();
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        });
+        tauri::async_runtime::block_on(reqwest::Client::builder().no_proxy().build().unwrap().get(url).send()).unwrap()
+    }
+
+    fn req(p: &str, json: bool) -> ChatRequest {
+        serde_json::from_value(serde_json::json!({"provider":p,"model":"m","system":"s","messages":[{"role":"user","content":"q"}],"json":json})).unwrap()
+    }
+
+    fn sse(events: &[serde_json::Value]) -> Vec<Vec<u8>> {
+        events.iter().map(|e| format!("data: {e}\n\n").into_bytes()).collect()
+    }
+
+    /// 回傳（結果, 收到的文字, 用量, 搜尋字串）
+    fn collect(p: &str, json: bool, chunks: Vec<Vec<u8>>) -> (Result<String, String>, String, Option<Usage>, Vec<String>) {
+        let (mut text, mut usage, mut qs) = (String::new(), None, vec![]);
+        let rq = req(p, json);
+        let mut ev = |e: Event| match e {
+            Event::Text(t) => text.push_str(t),
+            Event::Usage(u) => usage = Some(u),
+            Event::Search(q) => qs.push(q.to_string()),
+        };
+        let resp = serve(chunks);
+        let r = tauri::async_runtime::block_on(collect_simple(&rq, resp, &mut ev));
+        (r, text, usage, qs)
+    }
+
+    #[test]
+    fn sse_survives_split_packets_and_missing_last_blank_line() {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"勉強\"}}]}\r\n\r\n: keep-alive\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"する\"},\"finish_reason\":\"stop\"}]}";
+        // 每 7 個位元組切一段：中文字與 CRLF 都會被切開
+        let chunks = body.as_bytes().chunks(7).map(|c| c.to_vec()).collect();
+        let (r, text, ..) = collect("openai", false, chunks);
+        assert_eq!(r.unwrap(), "勉強する");
+        assert_eq!(text, "勉強する");
+    }
+
+    #[test]
+    fn cut_off_or_blocked_streams_are_errors() {
+        let t = |s: &str| serde_json::json!({"choices":[{"delta":{"content":s}}]});
+        // 連線提早結束，沒有結束訊號
+        let (r, text, ..) = collect("deepseek", false, sse(&[t("寫到一半")]));
+        assert!(r.unwrap_err().starts_with("串流中斷"));
+        assert_eq!(text, "寫到一半");
+        // JSON 已經完整：漏送結束訊號也照用
+        assert!(collect("deepseek", true, sse(&[t("{\"a\":1}")])).0.is_ok());
+        assert!(collect("deepseek", true, sse(&[t("{\"a\":")])).0.is_err());
+        // DeepSeek JSON 模式只回空白
+        let blank = serde_json::json!({"choices":[{"delta":{"content":"   "},"finish_reason":"stop"}]});
+        assert_eq!(collect("deepseek", true, sse(&[blank])).0.unwrap_err(), EMPTY_REPLY);
+        let busy = serde_json::json!({"choices":[{"delta":{},"finish_reason":"insufficient_system_resource"}]});
+        assert!(collect("deepseek", false, sse(&[t("a"), busy])).0.unwrap_err().starts_with("串流中斷"));
+        // Gemini：提問被擋、回覆途中被擋，用量照樣回報
+        let pf = serde_json::json!({"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"},"usageMetadata":{"promptTokenCount":9}});
+        let (r, _, u, _) = collect("gemini", false, sse(&[pf]));
+        assert!(r.unwrap_err().starts_with("content_filter"));
+        assert_eq!(u.unwrap().input, 9);
+        let rec = serde_json::json!({"candidates":[{"content":{"parts":[{"text":"歌"}]},"finishReason":"RECITATION"}]});
+        assert!(collect("gemini", false, sse(&[rec])).0.unwrap_err().contains("RECITATION"));
+        // 達到輸出上限不是錯誤：保留內容並標記截斷
+        let len = serde_json::json!({"choices":[{"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":1,"completion_tokens":2}});
+        let (r, _, u, _) = collect("openai", false, sse(&[t("前半"), len]));
+        assert_eq!(r.unwrap(), "前半");
+        assert!(u.unwrap().truncated);
+        // 模型拒答
+        let rf = serde_json::json!({"choices":[{"delta":{"refusal":"I can't"},"finish_reason":"stop"}]});
+        assert!(collect("openai", false, sse(&[rf])).0.unwrap_err().contains("I can't"));
+    }
+
+    #[test]
+    fn responses_api_end_states() {
+        let go = |events: &[serde_json::Value]| {
+            let (mut usage, mut qs) = (None, vec![]);
+            let rq = req("openai", false);
+            let resp = serve(sse(events));
+            let r = tauri::async_runtime::block_on(collect_responses(&rq, resp, &mut |e: Event| match e {
+                Event::Usage(u) => usage = Some(u),
+                Event::Search(q) => qs.push(q.to_string()),
+                _ => {}
+            }));
+            (r, usage, qs)
+        };
+        let search = |a: serde_json::Value| serde_json::json!({"type":"response.output_item.done","item":{"type":"web_search_call","action":a}});
+        let (r, u, qs) = go(&[
+            search(serde_json::json!({"type":"search","queries":["鳴潮","鳴潮 とは"]})),
+            search(serde_json::json!({"type":"open_page","url":"https://x"})),
+            serde_json::json!({"type":"response.output_text.delta","delta":"はい"}),
+            serde_json::json!({"type":"response.completed","response":{"error":null,"usage":{"input_tokens":5,"output_tokens":9,"output_tokens_details":{"reasoning_tokens":4}}}}),
+        ]);
+        assert_eq!(r.unwrap(), "はい");
+        assert_eq!(qs, vec!["鳴潮"]);
+        assert_eq!(u.unwrap(), Usage { input: 5, output: 5, thinking: 4, truncated: false });
+        // 思考用完輸出上限、一個字都沒寫：回報截斷，畫面才會提示調高上限
+        let (r, u, _) = go(&[serde_json::json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":5,"output_tokens":9}}})]);
+        assert_eq!(r.unwrap(), "");
+        assert!(u.unwrap().truncated);
+        // 兩種 error 事件格式
+        for e in [
+            serde_json::json!({"type":"error","code":"server_error","message":"boom","param":null}),
+            serde_json::json!({"type":"error","error":{"type":"server_error","code":null,"message":"boom"}}),
+        ] {
+            assert_eq!(go(&[e]).0.unwrap_err(), "boom");
+        }
+    }
+
+    #[test]
+    fn claude_stream_end_states() {
+        let go = |events: &[serde_json::Value]| {
+            let (mut turn, mut usage, mut full) = (ClaudeTurn::default(), Usage::default(), String::new());
+            let resp = serve(sse(events));
+            let end = tauri::async_runtime::block_on(read_claude(resp, &mut turn, &mut usage, &mut |_| {}, &mut full));
+            (conclude(&req("anthropic", false), full, usage.truncated, end.unwrap(), ""), usage)
+        };
+        let start = serde_json::json!({"type":"message_start","message":{"usage":{"input_tokens":2679,"output_tokens":3}}});
+        let b = serde_json::json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}});
+        let d = serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"好"}});
+        let stop = |r: &str| serde_json::json!({"type":"message_delta","delta":{"stop_reason":r},"usage":{"input_tokens":10682,"output_tokens":510,"output_tokens_details":{"thinking_tokens":10}}});
+        let (r, u) = go(&[start.clone(), b.clone(), d.clone(), stop("end_turn")]);
+        assert_eq!(r.unwrap(), "好");
+        // 搜尋後的輸入以最後的累計值為準；思考和正文分開
+        assert_eq!(u, Usage { input: 10682, output: 500, thinking: 10, truncated: false });
+        assert!(go(&[start.clone(), b.clone(), d.clone()]).0.unwrap_err().starts_with("串流中斷"));
+        assert!(go(&[start.clone(), stop("refusal")]).0.unwrap_err().starts_with("content_filter"));
+        assert!(go(&[start, b, d, stop("model_context_window_exceeded")]).1.truncated);
+    }
+
+    #[test]
+    fn network_errors_keep_the_cause() {
+        // 沒有人在聽的埠：reqwest 最外層只有「error sending request」，要看得到裡層原因
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/secret-path", l.local_addr().unwrap());
+        drop(l);
+        let c = reqwest::Client::builder().no_proxy().build().unwrap();
+        let e = net_err("連線失敗", tauri::async_runtime::block_on(async { c.get(url).send().await }).unwrap_err());
+        assert!(e.to_lowercase().contains("refused") && !e.contains("secret-path"), "{e}");
+        // 伺服器收下連線但不回應
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let c = reqwest::Client::builder().no_proxy().read_timeout(std::time::Duration::from_millis(200)).build().unwrap();
+        let e = net_err("連線失敗", tauri::async_runtime::block_on(async { c.get(url).send().await }).unwrap_err());
+        assert!(crate::errmsg::explain(Provider::Openai, "", &e).contains("逾時"), "{e}");
+    }
+
+    #[test]
+    fn drops_blank_messages() {
+        let mut r = req("anthropic", false);
+        r.messages.push(ChatMessage { role: "assistant".into(), content: " \n".into() });
+        assert_eq!(plain_messages(&r).len(), 1);
     }
 
     #[test]
