@@ -690,15 +690,20 @@ function usePdfExport(c: LyricsCore) {
       // 等版面與辭典補標的振假名畫好，再算換頁位置（版面在畫面外以 A4 寬排好，見 .lyrics-print.measure）
       await new Promise((r) => setTimeout(r, 600));
       const root = document.querySelector<HTMLElement>("body > .lyrics-print");
-      if (root) {
-        root.querySelectorAll<HTMLElement>("[data-pb]").forEach((el) => {
-          el.style.breakBefore = "";
-          delete el.dataset.pb;
-        });
-        for (const el of paginate(root).breaks) {
-          el.style.breakBefore = "page";
-          el.dataset.pb = "1";
-        }
+      // 等待中離開了這首歌：版面已經收掉，再印只會得到一張空白頁
+      if (!root) return;
+      root.querySelectorAll<HTMLElement>("[data-pb]").forEach((el) => {
+        el.style.breakBefore = "";
+        el.style.marginTop = "";
+        delete el.dataset.pb;
+      });
+      for (const b of paginate(root).breaks) {
+        // 強制換頁後上方外距會保留，整頁往下擠、超出 paginate 算好的高度：換頁的區塊外距歸零。
+        // 段落標題的外距在外層的 .lp-sec 上，所以換頁加在 .lp-sec
+        const el = b.matches(".lp-sec h2") ? b.closest<HTMLElement>(".lp-sec") ?? b : b;
+        el.style.breakBefore = "page";
+        el.style.marginTop = "0";
+        el.dataset.pb = "1";
       }
       const path = await invoke<string>("lyrics_pdf_save", { name: c.artist ? `${c.title} - ${c.artist}` : c.title });
       setStatus({ ok: true, text: `已存到 ${path}`, path });
@@ -750,9 +755,11 @@ function paginate(root: HTMLElement): { starts: number[]; breaks: HTMLElement[] 
   let s = PAD_Y;
   blocks.forEach((b, k) => {
     if (b.bottom - s > cap && b.top > s) {
-      // 標題不和下一塊分開：前一塊是標題就連標題一起換頁
-      const prev = blocks[k - 1];
-      const head = prev?.keep && prev.top > s ? prev : b;
+      // 標題不和下一塊分開：前一塊是標題就連標題一起換頁；頁尾帶著前一塊，最後一頁不會只剩一行頁尾
+      let j = k;
+      if (b.el.matches(".lp-foot") && blocks[j - 1]?.top > s) j--;
+      if (blocks[j - 1]?.keep && blocks[j - 1].top > s) j--;
+      const head = blocks[j];
       const at = head.top;
       breaks.push(head.el);
       starts.push(at - PAD_Y);
@@ -829,6 +836,11 @@ function PdfDialog({ entryId, data, notes, onExport, onClose }: { entryId: numbe
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waiting, running.length]);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => e.key === "Escape" && !waiting && onClose();
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [waiting, onClose]);
   return createPortal(
     <div className="modal-back" role="dialog" aria-modal="true" aria-labelledby="pdf-title" onMouseDown={(e) => e.target === e.currentTarget && !waiting && onClose()}>
       <div className="modal pdf-modal">
@@ -1075,7 +1087,8 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
   const src = c.title_source;
   const srcLabel = src === "literal" ? "直譯" : !c.searched || !src ? "未經查證" : src === "official" ? "官方譯名" : "中文圈通稱";
   const pdf = usePdfExport(c);
-  const canExport = translated && lines.size > 0;
+  // 本機分詞還沒回來（undefined）時先不給匯出，不然印出來的振假名與換頁會不對
+  const canExport = translated && lines.size > 0 && local !== undefined;
   const [pdfDlg, setPdfDlg] = useState(false);
   const anyRunning = [...notes.values()].some((s) => s.status === "running");
   const nb = (t: NoteType) => ({ type: t, st: notes.get(t), has: sections.has(t), ready: translated, blocked: !d.streaming && !!d.error, onRetry: () => retryNote(entry.id, t) });

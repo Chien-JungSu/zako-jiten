@@ -50,7 +50,11 @@ const PAGE_W = 793.7;
 const PAGE_H = 1122.5;
 const PAD_Y = 48;
 
-function paginateExam(root: HTMLElement): { starts: number[]; breaks: HTMLElement[] } {
+/** 超過一頁的區塊（很長的讀解文章）由瀏覽器在行與行之間切開，每頁最多會空下約一行 */
+const LINE_SLACK = 32;
+
+/** 模擬分頁。tall：比一頁還高、只能拆開的區塊。 */
+function paginateExam(root: HTMLElement): { starts: number[]; breaks: HTMLElement[]; tall: HTMLElement[] } {
   const top0 = root.getBoundingClientRect().top;
   const scale = root.getBoundingClientRect().height / root.offsetHeight || 1;
   const pos = (el: Element) => {
@@ -63,18 +67,28 @@ function paginateExam(root: HTMLElement): { starts: number[]; breaks: HTMLElemen
   const cap = PAGE_H - PAD_Y * 2;
   const starts = [0];
   const breaks: HTMLElement[] = [];
+  const tall: HTMLElement[] = [];
   let s = PAD_Y;
   blocks.forEach((b, k) => {
-    if (b.bottom - s > cap && b.top > s) {
-      const prev = blocks[k - 1];
-      const head = prev?.keep && prev.top > s ? prev : b;
-      const at = head.top;
+    const isTall = b.bottom - b.top > cap;
+    const titleOnTop = blocks[k - 1]?.keep && blocks[k - 1].top <= s;
+    if (b.bottom - s > cap && b.top > s && !(isTall && titleOnTop)) {
+      // 標題不和下一塊分開；頁尾帶著前一塊，最後一頁不會只剩一行頁尾
+      let j = k;
+      if (b.el.matches(".ep-foot") && blocks[j - 1]?.top > s) j--;
+      if (blocks[j - 1]?.keep && blocks[j - 1].top > s) j--;
+      const head = blocks[j];
       breaks.push(head.el);
-      starts.push(at - PAD_Y);
-      s = at;
+      starts.push(head.top - PAD_Y);
+      s = head.top;
+    }
+    if (isTall) tall.push(b.el);
+    while (b.bottom - s > cap) {
+      s += cap - LINE_SLACK;
+      starts.push(s - PAD_Y);
     }
   });
-  return { starts, breaks };
+  return { starts, breaks, tall };
 }
 
 function PrintJa({ text, toks, withRuby, qtype }: { text: string; toks?: ExamQuestion["stemToks"]; withRuby: boolean; qtype?: ExamQuestion["qtype"] }) {
@@ -301,6 +315,8 @@ export function ExamPdfDialog({
 
   const cut = pages.length > 1 ? pages[1] + PAD_Y : PAGE_H;
   const paper = opts.theme === "dark" ? "#17171c" : "#fff";
+  // 「只匯出錯題」會記住：全對的考卷沒有題目可印，不要存出只有標題的 PDF
+  const empty = opts.onlyWrong && data.sections.every((s) => s.questions.every((q) => answers[q.id]?.choice === q.answer));
 
   const exportPdf = async () => {
     if (busy) return;
@@ -311,16 +327,16 @@ export function ExamPdfDialog({
     try {
       await new Promise((r) => setTimeout(r, 400));
       const root = document.querySelector<HTMLElement>("body > .exam-print");
-      if (root) {
-        root.querySelectorAll<HTMLElement>("[data-pb]").forEach((el) => {
-          el.style.breakBefore = "";
-          delete el.dataset.pb;
-        });
-        for (const el of paginateExam(root).breaks) {
-          el.style.breakBefore = "page";
-          el.dataset.pb = "1";
-        }
+      // 等待中離開了檢討頁：版面已經收掉，再印只會得到一張空白頁
+      if (!root) return;
+      // 版面每次匯出都是新的，不必清掉上次的換頁
+      const { breaks, tall } = paginateExam(root);
+      for (const el of breaks) {
+        // 強制換頁後上方外距會保留，整頁往下擠、超出算好的高度：換頁的區塊外距歸零
+        el.style.breakBefore = "page";
+        el.style.marginTop = "0";
       }
+      for (const el of tall) el.style.breakInside = "auto";
       const suffix = opts.sheet === "blank" ? "試題卷" : opts.onlyWrong ? "錯題詳解" : "詳解卷";
       const path = await api.examPdfSave(`${formatExamLabel(exam)} - ${suffix}`);
       setStatus({ ok: true, text: `已存到 ${path}`, path });
@@ -339,7 +355,7 @@ export function ExamPdfDialog({
           <div className="modal pdf-modal">
             <div className="share-top">
               <h2 id="exam-pdf-title">匯出考卷 / 解析 PDF</h2>
-              <button className="icon-btn" onClick={onClose} title="關閉" aria-label="關閉"><Icon name="x" size={18} /></button>
+              <button className="icon-btn" onClick={onClose} disabled={busy} title="關閉" aria-label="關閉"><Icon name="x" size={18} /></button>
             </div>
             <div className="pdf-body">
               <div className="pdf-opts">
@@ -384,11 +400,12 @@ export function ExamPdfDialog({
                   </div>
                 </div>
                 <div className="set-line" style={{ marginTop: 6 }}>
-                  <button className="btn primary" disabled={busy} onClick={exportPdf}>
+                  <button className="btn primary" disabled={busy || empty} onClick={exportPdf}>
                     <Icon name="download" size={16} /> {busy ? "產生 PDF 中…" : "匯出 PDF"}
                   </button>
                   <button className="btn" disabled={busy} onClick={onClose}>取消</button>
                 </div>
+                {empty && <p className="ly-pdf-status"><span>這份考卷沒有錯題。取消勾選「只匯出錯題」就能匯出整份。</span></p>}
                 {status && (
                   <p className={`ly-pdf-status ${status.ok ? "ok" : "err"}`}>
                     <span>{status.text}</span>

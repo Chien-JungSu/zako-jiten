@@ -19,19 +19,24 @@ const APP_URL = "https://github.com/Chien-JungSu/zako-jiten";
 
 type Mode = "full" | "brief";
 
+/** 取前 n 個字；以字元為單位，不把「𠮷」這類擴充漢字切成一半（切壞的字會讓網址編碼失敗）。 */
+const cut = (s: string, n: number, tail = "") => {
+  const a = Array.from(s);
+  return a.length > n ? a.slice(0, n).join("") + tail : s;
+};
+
 /** 條目的標題文字（檔名與貼文文字用）。 */
 function titleOf(c: Core): string {
-  if (c.kind === "sentence") return clean((c as SentenceCore).direction?.startsWith("中") ? (c as SentenceCore).chinese : (c as SentenceCore).japanese);
+  if (c.kind === "sentence") return (c as SentenceCore).direction?.startsWith("中") ? zh((c as SentenceCore).chinese) : clean((c as SentenceCore).japanese);
   if (c.kind === "grammar") return clean((c as GrammarCore).pattern);
   return clean((c as WordCore).headword);
 }
 
 /** 貼到社群的文字：詞條、意思與 App 名稱。 */
 export function shareText(c: Core): string {
-  const t = titleOf(c);
-  const short = t.length > 40 ? `${t.slice(0, 40)}…` : t;
-  const meaning = c.kind === "sentence" ? zh((c as SentenceCore).direction?.startsWith("中") ? (c as SentenceCore).japanese : (c as SentenceCore).chinese) : zh((c as WordCore).meaning);
-  const m = meaning.length > 60 ? `${meaning.slice(0, 60)}…` : meaning;
+  const short = cut(titleOf(c), 40, "…");
+  const meaning = c.kind === "sentence" ? (c as SentenceCore).direction?.startsWith("中") ? clean((c as SentenceCore).japanese) : zh((c as SentenceCore).chinese) : zh((c as WordCore).meaning);
+  const m = cut(meaning, 60, "…");
   return `「${short}」${m ? `：${m}` : ""}\n#日文學習 #ZAKO辞典 ${APP_URL}`;
 }
 
@@ -280,7 +285,10 @@ export function ShareDialog({ entry: initial, onClose }: { entry: Entry<Core>; o
         const url = await toPng(node, { pixelRatio: 2, skipFonts: true, backgroundColor: getComputedStyle(node).backgroundColor });
         if (alive) setPng(url);
       } catch (e: any) {
-        if (alive) setStatus({ kind: "err", text: `圖片產生失敗：${e?.message ?? e}` });
+        if (!alive) return;
+        // 舊的圖片（例如切換前的「完整」）不能留著當成這次的結果下載
+        setPng(null);
+        setStatus({ kind: "err", text: `圖片產生失敗：${e?.message ?? e}` });
       } finally {
         if (alive) setBusy(false);
       }
@@ -296,7 +304,7 @@ export function ShareDialog({ entry: initial, onClose }: { entry: Entry<Core>; o
     return () => window.removeEventListener("keydown", k);
   }, [onClose]);
 
-  const name = `ZAKO辞典-${titleOf(entry.core).slice(0, 40)}`;
+  const name = `ZAKO辞典-${cut(titleOf(entry.core), 40)}`;
   const save = async () => {
     if (!png) return;
     try {
@@ -351,7 +359,7 @@ export function ShareDialog({ entry: initial, onClose }: { entry: Entry<Core>; o
           </button>
         </div>
         <div className={`share-preview${busy ? " busy" : ""}`}>
-          {png ? <img src={png} alt="分享圖片預覽" /> : <div className="share-wait">產生圖片中…</div>}
+          {png ? <img src={png} alt="分享圖片預覽" /> : <div className="share-wait">{busy ? "產生圖片中…" : "沒有產生圖片"}</div>}
         </div>
         <div className="share-btns">
           <button className="btn primary" disabled={!png || busy} onClick={save}>

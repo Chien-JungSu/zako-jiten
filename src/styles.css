@@ -1081,6 +1081,7 @@ b.kun { color: var(--kun); }
   --tip-bg: #3b4170; --tip-text: #eef0ff; --special-bg: #3a3122; --special-line: #e0a64d;
   --special-ink: #e0a64d; --special-label: #f0bd6e; color-scheme: dark;
 }
+.share-card { overflow-wrap: anywhere; }
 .share-card .jp { font-family: var(--jp); }
 .sc-tags { display: flex; flex-wrap: wrap; gap: 12px; min-height: 44px; }
 .sc-tag { display: inline-flex; align-items: center; font-size: 22px; padding: 4px 18px; border-radius: 999px; border: 2px solid var(--line); color: var(--muted); }
@@ -1104,7 +1105,7 @@ b.kun { color: var(--kun); }
 .sc-ex-ja { font-size: 30px; line-height: 2.1; }
 .sc-ex-zh { font-size: 22px; color: var(--text-2); }
 .sc-gram { display: flex; align-items: baseline; gap: 16px; margin-bottom: 12px; font-size: 22px; }
-.sc-pill { flex: none; background: var(--accent-soft); color: var(--accent-ink); border-radius: 12px; padding: 2px 14px; font-size: 24px; font-weight: 700; }
+.sc-pill { flex: none; max-width: 55%; box-sizing: border-box; background: var(--accent-soft); color: var(--accent-ink); border-radius: 12px; padding: 2px 14px; font-size: 24px; font-weight: 700; }
 .sc-note, .sc-tip { border-radius: 22px; padding: 6px 28px 16px; margin-top: 22px; font-size: 23px; }
 .sc-note { background: var(--special-bg); border-left: 8px solid var(--special-line); }
 .sc-tip { background: var(--tip-bg); color: var(--tip-text); }
@@ -1156,7 +1157,7 @@ b.kun { color: var(--kun); }
 .ly-pdf-status.ok { color: var(--ok); }
 .ly-pdf-status.err { color: var(--accent-ink); }
 .ly-pdf-status span { overflow-wrap: anywhere; }
-.lyrics-print { display: none; }
+.lyrics-print { display: none; overflow-wrap: anywhere; }
 /* 列印與選項視窗的預覽共用：A4（210mm）寬，留白 0.5in／0.55in */
 .lyrics-print rt { color: var(--furigana); font-size: 50%; }
 .lp-romaji { color: var(--muted); font-size: 9.5pt; font-style: italic; line-height: 1.4; margin-top: -2pt; }
@@ -1489,7 +1490,7 @@ b.kun { color: var(--kun); }
 .sc-tag.sc-exam-fail { background: #dc2626; color: #fff; border-color: #dc2626; }
 
 /* 模擬考匯出 PDF（與歌詞 print-lyrics 完全隔離） */
-.exam-print { display: none; }
+.exam-print { display: none; overflow-wrap: anywhere; }
 .exam-print rt { color: var(--furigana); font-size: 50%; }
 .ep-head { border-top: 4pt solid #f0727a; padding-top: 10pt; margin-bottom: 14pt; break-after: avoid; page-break-after: avoid; }
 .ep-head h1 { font-size: 19pt; margin: 0 0 4pt; line-height: 1.5; }
@@ -1513,6 +1514,7 @@ b.kun { color: var(--kun); }
 .ep-opts { margin: 4pt 0 4pt 18pt; padding: 0; }
 .ep-opts li.ans { color: #16a34a; font-weight: 700; }
 .ep-opts li.wrong { color: #dc2626; }
+.exam-print.dark .ep-mark.bad, .exam-print.dark .ep-opts li.wrong { color: #ff8a80; }
 .ep-explain { margin-top: 4pt; font-size: 9pt; color: var(--text); line-height: 1.65; }
 .ep-foot { margin-top: 18pt; padding-top: 6pt; border-top: 0.6pt solid var(--line); color: var(--muted); font-size: 8.5pt; text-align: center; break-inside: avoid; }
 .exam-print.preview {
