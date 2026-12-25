@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, Provider } from "./api";
+import { clearCooling } from "./fallback";
 import type { ThemePref } from "./theme";
 
 export interface ModelRef {
@@ -152,6 +153,8 @@ export function getSettings() {
 
 export async function saveSettings(patch: Partial<Settings>) {
   current = { ...current, ...patch, models: { ...current.models, ...(patch.models ?? {}) }, tokenLimits: { ...current.tokenLimits, ...(patch.tokenLimits ?? {}) } };
+  // 改了使用順序或選了模型：先前失敗過的也重新試
+  if (patch.chain || patch.chatModel || patch.lyricsModel || patch.examModel) clearCooling();
   subs.forEach((f) => f(current));
   await api.kvSet("settings", JSON.stringify(current));
 }

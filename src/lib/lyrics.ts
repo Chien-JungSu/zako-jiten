@@ -5,7 +5,8 @@
 //    寓意、學習重點、重點單字、文法由 lyricsNotes.ts 在背景分四段生成；
 //    逐詞對照（滑鼠停留標底色）等使用者點那一行時才產生
 import { invoke } from "@tauri-apps/api/core";
-import { api, Entry, parseJson, recordTiming, streamAI } from "./api";
+import { api, askJson, Entry, parseJson, recordTiming, streamAI } from "./api";
+import { canResume, Route } from "./fallback";
 import { LYRICS_ALIGN_SYSTEM, LYRICS_ID_SYSTEM, LYRICS_LINES_SYSTEM, SEARCH_RULES } from "./prompts";
 import { lyricsPrefer, tokenLimit } from "./settings";
 import { FormatError, parseJsonLines } from "./jsonfix";
@@ -212,8 +213,8 @@ type IdResult = {
 /** AI 上網查歌名原文、演唱者、中文歌名（一定搜尋；App 搜尋有結果就不再讓 AI 自己補查）。 */
 async function aiIdentify(q: string, onSearch: (s: string) => void, signal?: AbortSignal): Promise<IdResult> {
   const jq = toJaGlyphs(q);
-  return parseJson<IdResult>(
-    await streamAI({
+  return askJson(
+    {
       system: `${LYRICS_ID_SYSTEM}\n\n${SEARCH_RULES}`,
       json: true,
       search: true,
@@ -230,7 +231,8 @@ async function aiIdentify(q: string, onSearch: (s: string) => void, signal?: Abo
           content: `【歌詞】請找出這首歌的日文原名與演唱者：${q}\n（搜尋時第一個查詢只用原文「${q}」${jq !== q ? `或日文字形「${jq}」` : ""}，可以加「歌」「歌詞」「曲」這類中性詞；不要自己加上猜測的歌手。查不到就換寫法再試。）`,
         },
       ],
-    }),
+    },
+    (t) => parseJson<IdResult>(t),
   );
 }
 
@@ -735,7 +737,7 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
     return (saving = saving.then(() => store(text)).catch(() => {}));
   };
   const prefer = lyricsPrefer();
-  const run = async (system: string, content: string, maxTokens: number, fast: boolean) => {
+  const run = async (system: string, content: string, maxTokens: number, fast: boolean, route: Route) => {
     const k = seq++;
     live.set(k, "");
     try {
@@ -746,6 +748,7 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
         label: "lyrics",
         signal,
         prefer: fast ? prefer : null,
+        route,
         onDelta: (d) => {
           live.set(k, live.get(k)! + d);
           onText(full());
@@ -761,11 +764,11 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
     await savePartial();
   };
   /** 最多 limit 個同時跑；速率限制或伺服器忙時降一個、等 2、4、8 秒重排那一批（每批最多重試 3 次） */
-  const pool = async (jobs: (() => Promise<void>)[]) => {
+  const pool = async (jobs: { route: Route; run: () => Promise<void> }[]) => {
     let limit = Math.min(PARALLEL, jobs.length);
     let active = 0;
     let failed: unknown = null;
-    const queue = jobs.map((run, n) => ({ run, n, tries: 0 }));
+    const queue = jobs.map((j) => ({ ...j, tries: 0 }));
     await new Promise<void>((resolve) => {
       const kick = () => {
         if (failed && !active) return resolve();
@@ -776,6 +779,8 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
           job
             .run()
             .catch(async (e) => {
+              // 還有沒試過的模型：馬上換過去補這一批沒翻的行，不必等
+              if (canResume(e, job.route, signal)) return void queue.unshift(job);
               if (e?.name !== "AbortError" && isBusy(e) && job.tries < 3) {
                 const wait = 2000 * 2 ** job.tries++;
                 limit = Math.max(1, limit - 1);
@@ -825,19 +830,32 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
   }
   try {
     // 逐行翻譯；AI 漏掉的行再補一輪。第一批是歌詞開頭，最先排程
+    // 上一輪漏翻或譯文錯位時用的模型：補翻先換別的
+    let used: string[] = [];
     for (let round = 0; round < 2; round++) {
       const done = parseLyrics(base, true).lines;
       redo = new Set(misplacedLines(c, base));
       const todo = unique.filter((i) => !String(done.get(i)?.zh ?? "").trim() || redo.has(i));
       if (!todo.length) break;
-      const jobs: (() => Promise<void>)[] = [];
+      const jobs: { route: Route; run: () => Promise<void> }[] = [];
       for (let k = 0; k < todo.length; k += BATCH) {
         const batch = todo.slice(k, k + BATCH);
-        // 上限依行數計算（每行約 120 tokens，另留思考與格式的空間），避免單批失控拖住整首
-        const max = Math.min(tokenLimit("lyrics"), batch.length * 120 + 1500);
-        jobs.push(() => run(LYRICS_LINES_SYSTEM, batchText(batch), max, true));
+        const route = new Route(used);
+        jobs.push({
+          route,
+          run: async () => {
+            // 重試時前一個模型已經翻好的行不再送
+            const now = parseLyrics(base, true).lines;
+            const left = batch.filter((i) => redo.has(i) || !String(now.get(i)?.zh ?? "").trim());
+            if (!left.length) return;
+            // 上限依行數計算（每行約 120 tokens，另留思考與格式的空間），避免單批失控拖住整首
+            const max = Math.min(tokenLimit("lyrics"), left.length * 120 + 1500);
+            await run(LYRICS_LINES_SYSTEM, batchText(left), max, true, route);
+          },
+        });
       }
       await pool(jobs);
+      used = jobs.flatMap((j) => j.route.current ?? []);
     }
     // 補了一輪仍有行沒翻（AI 漏掉、譯文空白）：當成中斷，不能存成「已完成」讓進度條跳過這些行
     const left = untranslated(c, base);
@@ -883,18 +901,21 @@ export function alignLine(entry: Entry, i: number, tokens: { t: string }[], zh: 
   if (p) return p;
   p = (async () => {
     const list = tokens.map((t, n) => `${n}: ${t.t}`).join("\n");
-    const out = parseJson<{ zh?: (string | null)[] }>(
-      await streamAI({
+    const arr = await askJson(
+      {
         system: LYRICS_ALIGN_SYSTEM,
         json: true,
         label: "lyrics",
         prefer: lyricsPrefer(),
         maxTokens: Math.min(tokenLimit("lyrics"), tokens.length * 30 + 1200),
         messages: [{ role: "user", content: `歌詞：${c.lines[i]}\n翻譯：${zh}\n詞（編號: 詞）：\n${list}` }],
-      }),
+      },
+      (t) => {
+        const out = parseJson<{ zh?: (string | null)[] }>(t);
+        if (!Array.isArray(out.zh)) throw new FormatError("缺少 zh 陣列");
+        return out.zh;
+      },
     );
-    if (!Array.isArray(out.zh)) throw new FormatError("缺少 zh 陣列");
-    const arr = out.zh;
     const al: LyricsAlign = {
       type: "align",
       i: at,

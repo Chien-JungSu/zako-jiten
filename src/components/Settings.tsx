@@ -352,7 +352,7 @@ export function ChainList({ keys, empty = "還沒有模型。在上面選好模�
     saveSettings({ chain: c });
   };
   return (
-    <Row label="使用順序" info="由上到下使用。上面的模型在開始回答前失敗（沒 key、額度用完、服務異常）就自動改用下一個，可以跨供應商。">
+    <Row label="使用順序" info="由上到下使用。上面的模型失敗（沒 key、額度用完、服務異常、寫到一半中斷、格式不對）就自動改用下一個，可以跨供應商；剛失敗的模型兩分鐘內會先排到後面。">
       {s.chain.length === 0 ? (
         <span className="set-text muted">{empty}</span>
       ) : (

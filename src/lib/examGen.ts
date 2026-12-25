@@ -1,4 +1,5 @@
 import { api, ExamRecord, FormatError, isFormatError, parseJson, streamAI } from "./api";
+import { Route } from "./fallback";
 import { buildBlueprint, QTYPE_LABEL, QTYPE_PROMPT, SECTION_LABEL, SectionPlan } from "./examBlueprint";
 import type {
   DialogueTurn,
@@ -556,17 +557,18 @@ export async function streamExamSection(
   signal?: AbortSignal,
   seedOffset = 0,
   keep: ExamPart = { passages: [], questions: [] },
+  route = new Route(),
 ): Promise<ExamSectionData> {
   let part = keep;
   if (remainingPlan(plan, part.questions).total) {
-    part = await streamPart(level, plan, personalize, onProgress, signal, seedOffset, part);
+    part = await streamPart(level, plan, personalize, onProgress, signal, seedOffset, part, route);
     if (!part.questions.length) throw new FormatError("沒有讀到任何完整的題目");
   }
   if (remainingPlan(plan, part.questions).total) {
     let latest = part;
     const track = (p: ExamPart) => onProgress((latest = p));
     try {
-      part = await streamPart(level, plan, personalize, track, signal, seedOffset + 101, part);
+      part = await streamPart(level, plan, personalize, track, signal, seedOffset + 101, part, route);
     } catch (e) {
       if (signal?.aborted) throw e;
       // 補題失敗：已經出好的題目（含補到一半的）照常可以考
@@ -593,6 +595,7 @@ async function streamPart(
   signal: AbortSignal | undefined,
   seedOffset: number,
   keep: ExamPart,
+  route: Route,
 ): Promise<ExamPart> {
   const rest = remainingPlan(plan, keep.questions);
   const { prompt } = await buildSectionPrompt(level, rest, personalize, seedOffset);
@@ -608,6 +611,7 @@ async function streamPart(
     maxTokens: tokenLimit("exam"),
     label: `exam_${plan.id}`,
     prefer: examPrefer(),
+    route,
     signal,
     onDelta: (d) => {
       buf += d;
@@ -672,6 +676,8 @@ export async function generateExamReview(exam: ExamRecord, score: ExamScore): Pr
     sampleMistakes: wrongs,
   };
 
+  // 重問時先換下一個模型
+  const route = new Route();
   const ask = async () => {
     const out = await streamAI({
       system: EXAM_REVIEW_SYSTEM,
@@ -680,6 +686,7 @@ export async function generateExamReview(exam: ExamRecord, score: ExamScore): Pr
       label: "exam_review",
       json: true,
       prefer: examPrefer(),
+      route,
     });
     const o = parseJson<any>(out);
     if (typeof o.summary !== "string" || !o.summary.trim()) throw new FormatError("少了 summary（整體講評）");

@@ -8,6 +8,7 @@
 // 只有按「重新整理」才重跑。
 import { useEffect, useState } from "react";
 import { api, parseJson, recordTiming, streamAI } from "./api";
+import { canResume, Route } from "./fallback";
 import { FormatError, isFormatError } from "./jsonfix";
 import { LYRICS_GRAMMAR_SYSTEM, LYRICS_POINTS_SYSTEM, LYRICS_SUMMARY_SYSTEM, LYRICS_VOCAB_SYSTEM } from "./prompts";
 import { lyricsPrefer, tokenLimit } from "./settings";
@@ -167,6 +168,7 @@ async function runOne(n: Notes, type: NoteType, input: string, gen: number) {
   n.states.set(type, st);
   notify(n.entryId);
   const stale = () => n.ctl.signal.aborted || NOTES.get(n.entryId) !== n || n.gen !== gen;
+  const route = new Route();
   for (let attempt = 1; ; attempt++) {
     st.attempt = attempt;
     notify(n.entryId);
@@ -194,6 +196,7 @@ async function runOne(n: Notes, type: NoteType, input: string, gen: number) {
         maxTokens: Math.min(tokenLimit("detail"), SPEC[type].max),
         prefer: lyricsPrefer(),
         signal: ctl.signal,
+        route,
       });
       const obj = { ...shape(type, parseJson<any>(text)), v: n.v };
       if (stale()) return;
@@ -222,6 +225,11 @@ async function runOne(n: Notes, type: NoteType, input: string, gen: number) {
       const err = timedOut ? new Error(`超過 ${NOTE_TIMEOUT / 1000} 秒沒有完成（逾時）`) : e;
       if (stale()) return;
       release();
+      // 還有沒試過的模型：馬上換過去，不算一次重試
+      if (canResume(err, route)) {
+        attempt--;
+        continue;
+      }
       if (attempt <= RETRIES && retriable(err)) {
         // 逾時、速率限制、伺服器忙或格式不對：等一下再試這一段（2 秒、4 秒）；畫面顯示上次失敗的原因與倒數
         const wait = 2000 * 2 ** (attempt - 1);

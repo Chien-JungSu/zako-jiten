@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, Entry, FormatError, isFormatError, notifyHistoryChanged, onDataChanged, onFavoritesChanged, onHistoryChanged, parseJson, streamAI } from "../lib/api";
+import { Route } from "../lib/fallback";
 import { GenFailure } from "./Detail";
 import { Core, GrammarCore, lookupCore, patternKey, SEARCH_MODES, SearchMode } from "../lib/lookup";
 import { Dropdown } from "./Dropdown";
@@ -53,8 +54,11 @@ function useRecommendations(history: Entry[], version: number) {
       try {
         const seen = history.map((h) => h.title);
         const favs = history.filter((h) => h.favorite).map((h) => h.title);
+        // 重問時先換下一個模型
+        const route = new Route();
         const ask = (extra = "") =>
           streamAI({
+            route,
             system: RECOMMEND_SYSTEM,
             json: true,
             maxTokens: tokenLimit("reco"),

@@ -3,6 +3,7 @@
 // 切換分頁不取消；沒人在看模擬考時完成／失敗／被截斷送出 exam-job 事件。
 import { useEffect, useState } from "react";
 import { api, ExamRecord, TRUNCATED_MSG } from "./api";
+import { canResume, Route } from "./fallback";
 import { buildBlueprint, formatExamLabel, SECTION_LABEL } from "./examBlueprint";
 import { streamExamSection, tokenizeSection } from "./examGen";
 import type { ExamConfig, ExamPaperData, ExamSectionData, ExamSectionId } from "./examTypes";
@@ -107,6 +108,7 @@ async function runQueue(job: ActiveJob) {
     job.t0 = Date.now();
     notify(job.examId);
 
+    const route = new Route();
     for (let attempt = 1; !aborted(); attempt++) {
       try {
         const result = await streamExamSection(
@@ -123,6 +125,7 @@ async function runQueue(job: ActiveJob) {
           attempt * 13 + i * 7,
           // 重試時已經出好的題目保留（考生可能已經在作答），只補還沒出的
           { passages: cur.passages, questions: cur.questions },
+          route,
         );
         // 分詞途中交卷或刪除考卷：題目已經拿去計分，不可以再改
         if (aborted()) return;
@@ -137,6 +140,11 @@ async function runQueue(job: ActiveJob) {
         break;
       } catch (e: any) {
         if (e?.name === "AbortError" || aborted()) return;
+        // 還有沒試過的模型：馬上換過去補還沒出的題目，不算一次重試
+        if (canResume(e, route)) {
+          attempt--;
+          continue;
+        }
         const msg = String(e?.message ?? e);
         if (attempt <= RETRIES && retriable(e)) {
           const ms = 2000 * 2 ** (attempt - 1);

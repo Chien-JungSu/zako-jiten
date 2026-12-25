@@ -1,4 +1,5 @@
-import { parseJsonObject } from "./jsonfix";
+import { clearCooling, coolDown, Route } from "./fallback";
+import { isFormatError, parseJsonObject } from "./jsonfix";
 import { normalizeCore } from "./coreShape";
 import { SEARCH_PLAN_SYSTEM } from "./prompts";
 import { invoke } from "@tauri-apps/api/core";
@@ -502,44 +503,62 @@ export type AIOptions = Omit<StreamOptions, "provider" | "model"> & {
   onModel?: (m: { provider: Provider; model: string; index: number }) => void;
   /** 優先使用的模型（例如聊天輸入框旁選的），失敗時照使用順序備援 */
   prefer?: { provider: Provider; model: string } | null;
+  /** 同一件工作的多次嘗試共用：再次呼叫時先用還沒試過的模型 */
+  route?: Route;
 };
 
 /**
- * 依設定的備援順序呼叫 AI：目前的模型在開始輸出前失敗（沒 key、額度不足、服務掛掉…）就換下一個，
- * 可以跨供應商。已經輸出一部分後才失敗就不換，避免內容重複。
+ * 依設定的備援順序呼叫 AI：目前的模型失敗（沒 key、額度不足、服務掛掉…）就換下一個，可以跨供應商。
+ * 已經把一部分內容交給 onDelta 後才失敗就丟出錯誤，由呼叫端決定怎麼接著寫（見 fallback.ts 的 canResume）；
+ * 沒有 onDelta 的呼叫（JSON）畫面上還沒有東西，寫到一半失敗也直接換。
  */
 export async function streamAI(o: AIOptions): Promise<string> {
   const { activeModels } = await import("./settings");
-  const { chain, search } = activeModels(o.prefer);
+  const { chain: all, search } = activeModels(o.prefer);
+  const route = o.route ?? new Route();
+  const chain = route.start(all);
   const errors: string[] = [];
   for (let i = 0; i < chain.length; i++) {
     const m = chain[i];
     let emitted = false;
+    route.use(m);
     try {
       if (i > 0) o.onModel?.({ ...m, index: i });
-      return await streamChat({
+      const out = await streamChat({
         ...o,
         provider: m.provider,
         model: m.model,
         // 一定要搜尋的查詢（作品・流行語、歌詞找歌名）不受設定的搜尋開關影響
         search: !!o.search && (search || !!o.forceSearch),
         onDelta: (d) => {
-          emitted = true;
+          if (o.onDelta && d.trim()) emitted = true;
           o.onDelta?.(d);
         },
       });
+      clearCooling(m);
+      return out;
     } catch (e: any) {
-      if (e?.name === "AbortError" || emitted || i === chain.length - 1) {
-        if (errors.length && !emitted && e?.name !== "AbortError") {
-          errors.push(`${providerName(m.provider)}・${m.model}：${e?.message ?? e}`);
-          throw new Error(`所有模型都失敗了。\n${errors.join("\n")}`);
-        }
-        throw e;
-      }
+      if (e?.name === "AbortError") throw e;
+      coolDown(m, e);
+      if (emitted) throw e;
       errors.push(`${providerName(m.provider)}・${m.model}：${e?.message ?? e}`);
+      if (i === chain.length - 1) throw errors.length > 1 ? new Error(`所有模型都失敗了。\n${errors.join("\n")}`) : e;
     }
   }
   throw new Error("尚未選擇模型");
+}
+
+/** 要 JSON 的呼叫：讀不出來（read 丟 FormatError）就換下一個模型再問，全部試過才丟出錯誤。 */
+export async function askJson<T>(o: AIOptions, read: (text: string) => T): Promise<T> {
+  const route = o.route ?? new Route();
+  for (;;) {
+    const text = await streamAI({ ...o, json: true, route });
+    try {
+      return read(text);
+    } catch (e) {
+      if (!isFormatError(e) || o.signal?.aborted || !route.hasNext()) throw e;
+    }
+  }
 }
 
 export const providerName = (p: Provider) => PROVIDERS.find((x) => x.id === p)?.name ?? p;
@@ -589,7 +608,7 @@ export function onDataChanged(cb: () => void): () => void {
 
 export const api = {
   keyStatus: () => invoke<Record<Provider, boolean>>("api_key_status"),
-  setKey: (provider: Provider, key: string) => invoke<void>("api_key_set", { provider, key }),
+  setKey: (provider: Provider, key: string) => invoke<void>("api_key_set", { provider, key }).then(() => clearCooling()),
   deleteKey: (provider: Provider) => invoke<void>("api_key_delete", { provider }),
   listModels: (provider: Provider) => invoke<string[]>("ai_list_models", { provider }),
   cliStatus: () => invoke<CliStatus[]>("ai_cli_status"),

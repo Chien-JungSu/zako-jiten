@@ -51,7 +51,8 @@
 
 ## 3. AI 供應商（新增）
 
-- 使用者自帶 API key，可在「設定」的 Claude、OpenAI、Gemini、DeepSeek 分頁填 key、挑模型，按「新增模型」加進「使用順序」。順序可上下調整、移除，第一個是主要模型；某個模型在開始輸出前失敗（沒 key、額度不足、服務異常）就自動改用下一個，可跨供應商（`streamAI`）。已輸出一部分後才失敗不換，避免內容重複。
+- 使用者自帶 API key，可在「設定」的 Claude、OpenAI、Gemini、DeepSeek 分頁填 key、挑模型，按「新增模型」加進「使用順序」。順序可上下調整、移除，第一個是主要模型；某個模型失敗（沒 key、額度不足、服務異常）就自動改用下一個，可跨供應商（`streamAI`）。
+- 備援與重試的銜接（使用者 2026-12-25 要求主要模型失敗時自動用備援模型重試，`src/lib/fallback.ts`，回歸 `npm run check:fallback`）：同一件工作的每次嘗試共用一個 `Route`，再次呼叫時先用沒試過的模型。還沒有內容顯示就失敗（含 JSON 寫到一半，畫面上還沒東西）→ `streamAI` 直接換；已顯示一部分才失敗 → `canResume` 為真就馬上請下一個模型從中斷處接著寫（詳細內容補段落、歌詞補沒翻的行、模擬考補題、聊天接同一則）；格式不對、漏段、漏翻、整理逾時也先換模型（JSON 呼叫用 `askJson`）。全部模型都試過才走原本的等待重試或顯示失敗。帳號、連線、伺服器類的錯誤，那個模型兩分鐘內排到後面（`coolDown`），改使用順序、key 或選模型就重新計算。刻意不換：使用者取消、達到輸出上限（顯示「繼續生成」）。新增 AI 呼叫有自己的重試時，要共用同一個 `Route`。
 - DeepSeek（使用者 2026-12-13 要求，依官方文件 api-docs.deepseek.com）：key 存認證管理員 `deepseek`。一般呼叫走 OpenAI 相容的 `https://api.deepseek.com/chat/completions`（`max_tokens`、`thinking: {type: "disabled"}`，因為預設開思考模式又慢又耗 token；`response_format: json_object`、`stream_options.include_usage`）；開搜尋時走 Anthropic 相容端點 `https://api.deepseek.com/anthropic/v1/messages`（`x-api-key`），工具 `{"type":"deepseek_web_search","name":"deepseek_web_search"}`（搜尋不另收費），事件格式與 Claude 相同（`run_claude` 共用，搜尋字串在 `input.queries[0]`）。模型清單 `GET https://api.deepseek.com/models`，排除 vision。2026-12 現行模型：`deepseek-flash`（V4.1-Flash-1017）、`deepseek-v4-pro`。
 - 模型清單向供應商即時查詢，不寫死型號，只列文字輸出的模型（`ai.rs` 的 `text_models` 排除語音、圖片、嵌入、即時語音等）；查不到時可手動輸入。
 - 查詞、推薦與問ZAKO先生都使用這個使用順序。

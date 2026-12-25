@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, Chat, ChatMessage, FormatError, parseJson, streamAI } from "../lib/api";
+import { canResume, Route } from "../lib/fallback";
+import { api, askJson, Chat, ChatMessage, FormatError, parseJson, streamAI } from "../lib/api";
 import { getSettings, saveSettings, tokenLimit, useSettings } from "../lib/settings";
 import { providerName } from "../lib/api";
 import { Dropdown } from "./Dropdown";
@@ -378,21 +379,25 @@ export function ChatView({
       let ja: ChatMessage["ja"] = null;
       try {
         const body = stripJaMarks(splitTerms(src.content).body);
-        const out = await streamAI({
-          prefer: getSettings().chatModel,
-          system: JA_VERSION_SYSTEM,
-          json: true,
-          maxTokens: tokenLimit("ja"),
-          label: "ja",
-          messages: [{ role: "user", content: body }],
-        });
-        const v = parseJson<any>(out);
+        const v = await askJson(
+          {
+            prefer: getSettings().chatModel,
+            system: JA_VERSION_SYSTEM,
+            maxTokens: tokenLimit("ja"),
+            label: "ja",
+            messages: [{ role: "user", content: body }],
+          },
+          (t) => {
+            const o = parseJson<any>(t);
+            if (!String(o.ja ?? "").trim()) throw new FormatError("缺少日文版內容（ja）");
+            return o;
+          },
+        );
         ja = {
-          text: String(v.ja ?? "").trim(),
+          text: String(v.ja).trim(),
           speech: (Array.isArray(v.speech) ? v.speech : []).map((x: unknown) => String(x ?? "").trim()).filter(Boolean),
           terms: (Array.isArray(v.terms) ? v.terms : []).filter((t: any) => t && typeof t.ja === "string" && typeof t.reading === "string"),
         };
-        if (!ja.text) throw new FormatError("缺少日文版內容（ja）");
         // 從資料庫讀最新的對話再寫回，內容變了就不寫（之後按朗讀會再產生）
         if (owner) {
           await serial(async () => {
@@ -501,29 +506,39 @@ export function ChatView({
       const search = getSettings().webSearch;
       const base = search ? `${ASSISTANT_SYSTEM}\n\n${SEARCH_RULES}` : ASSISTANT_SYSTEM;
       const system = ctx ? `${base}\n\n使用者正在看下面這個詞條，問題多半和它有關，回答時以這些內容為準：\n${ctx}` : base;
-      const apiMsgs = msgs.map((m) => ({ role: m.role, content: m.content }));
-      if (prefix) {
-        // 接著寫：把寫到一半的回覆和一句指示送回去（新模型不支援直接續寫 assistant 訊息）
-        apiMsgs.push(
-          { role: "assistant", content: prefix },
-          { role: "user", content: "（你上一則回覆還沒寫完就中斷了。請從斷掉的地方直接接著寫下去：不要重複已經寫過的內容、不要加開場白，句子斷在一半就把它接完。）" },
-        );
+      const route = new Route();
+      for (;;) {
+        const apiMsgs = msgs.map((m) => ({ role: m.role, content: m.content }));
+        if (acc.trim()) {
+          // 接著寫：把寫到一半的回覆和一句指示送回去（新模型不支援直接續寫 assistant 訊息）
+          apiMsgs.push(
+            { role: "assistant", content: acc },
+            { role: "user", content: "（你上一則回覆還沒寫完就中斷了。請從斷掉的地方直接接著寫下去：不要重複已經寫過的內容、不要加開場白，句子斷在一半就把它接完。）" },
+          );
+        }
+        try {
+          await streamAI({
+            prefer: getSettings().chatModel,
+            route,
+            system,
+            messages: apiMsgs,
+            maxTokens: tokenLimit("chat"),
+            label: "chat",
+            search: search && !prefix,
+            onSearch: (s) => setSearching(s || "相關資料"),
+            signal: c.signal,
+            onDelta: (d) => {
+              acc += d;
+              setSearching(null);
+              setStreaming(acc);
+            },
+          });
+          break;
+        } catch (e) {
+          // 寫到一半失敗、還有沒試過的模型：馬上請它從斷掉的地方接著寫
+          if (!canResume(e, route, c.signal)) throw e;
+        }
       }
-      await streamAI({
-        prefer: getSettings().chatModel,
-        system,
-        messages: apiMsgs,
-        maxTokens: tokenLimit("chat"),
-        label: "chat",
-        search: search && !prefix,
-        onSearch: (s) => setSearching(s || "相關資料"),
-        signal: c.signal,
-        onDelta: (d) => {
-          acc += d;
-          setSearching(null);
-          setStreaming(acc);
-        },
-      });
       if (acc.trim() === prefix.trim()) throw new Error("AI 沒有回覆任何內容。可以再試一次，或換一個模型。");
       final = [...msgs, { role: "assistant", content: acc }];
       complete = true;

@@ -1,4 +1,5 @@
 import { api, Entry, parseJson, streamAI } from "./api";
+import { canResume, Route } from "./fallback";
 import { getSettings, tokenLimit } from "./settings";
 import {
   CORE_SYSTEM,
@@ -185,8 +186,11 @@ export function lookupCore(
       const seedHint = search
         ? `\n（若需要搜尋：第一個查詢只用原文「${q}」${jq !== q ? `或日文字形「${jq}」` : ""}，最多加「歌」「曲」「アニメ」「ゲーム」「とは」這類中性詞；不要自己加上猜測的作者、歌手或作品名。查不到就換寫法再試，試過幾種都沒有才說查無。）`
         : "";
-      const ask = (extra = "") =>
+      const ask = (extra: string, route: Route) =>
         streamAI({
+          route,
+          // 換了模型：前一個模型搜尋過不算，要看實際回答的這個有沒有搜尋
+          onModel: () => (searched = false),
           system: search ? `${CORE_SYSTEM}\n\n${SEARCH_RULES}` : CORE_SYSTEM,
           json: true,
           search,
@@ -227,11 +231,13 @@ export function lookupCore(
         });
       // 解析並檢查必要欄位；格式不對（不是 JSON、缺欄位）自動重問一次，再不行就丟 FormatError
       const askCore = async (extra = ""): Promise<Core> => {
+        // 重問時先換下一個模型（只有一個模型時就再問它一次）
+        const route = new Route();
         try {
-          return checkCore(parseJson<Core>(await ask(extra)));
+          return checkCore(parseJson<Core>(await ask(extra, route)));
         } catch (e) {
           if (!isFormatError(e)) throw e;
-          return checkCore(parseJson<Core>(await ask(`${extra}\n\n（上一次的回覆${String((e as Error).message).replace(/^AI 回傳的/, "")}。這次只輸出一個完整、合法的 JSON 物件，欄位名稱照規定，不要程式碼圍欄或任何其他文字。）`)));
+          return checkCore(parseJson<Core>(await ask(`${extra}\n\n（上一次的回覆${String((e as Error).message).replace(/^AI 回傳的/, "")}。這次只輸出一個完整、合法的 JSON 物件，欄位名稱照規定，不要程式碼圍欄或任何其他文字。）`, route)));
         }
       };
       let core = await askCore();
@@ -402,14 +408,23 @@ export async function streamDetail(
   // 串流正常結束、卻漏了段落或有段落格式壞掉（解析不了）時，自動只補那幾段一次；
   // 還是不完整就存成 partial 並丟 FormatError，畫面顯示紅色中斷框與「從中斷處重試」（使用者 2026-12-20 要求）
   const missing = (t: string) => sectionsOf(entry.kind, entry.core).filter((s) => !completedSections(t, entry.kind, entry.core).includes(s));
-  let text = await streamDetailOnce(entry, onText, partial, signal);
+  const route = new Route();
+  /** 寫到一半失敗時，還有沒試過的模型就馬上從中斷的段落接著寫；都試過才丟出錯誤 */
+  const write = async (from: string, extra = "") => {
+    let cur = from;
+    for (;;) {
+      try {
+        return await streamDetailOnce(entry, (t) => onText((cur = t)), cur, signal, route, extra);
+      } catch (e) {
+        if (!canResume(e, route, signal)) throw e;
+      }
+    }
+  };
+  let text = await write(partial);
   let miss = missing(text);
   if (miss.length && !signal?.aborted) {
-    text = await streamDetailOnce(
-      entry,
-      onText,
+    text = await write(
       text,
-      signal,
       `\n\n上一次的輸出缺少這些段落，或這些段落的 JSON 格式錯誤、無法解析：${miss.join("、")}。請重新輸出它們：每行一個完整、合法的 JSON 物件，物件內不要換行，不要加任何其他文字。`,
     );
     miss = missing(text);
@@ -433,7 +448,8 @@ async function streamDetailOnce(
   onText: (full: string) => void,
   partial: string,
   signal: AbortSignal | undefined,
-  extra = "",
+  route: Route,
+  extra: string,
 ): Promise<string> {
   const kind = entry.kind;
   const { sections } = parseDetail(partial);
@@ -465,6 +481,7 @@ async function streamDetailOnce(
       maxTokens: tokenLimit("detail"),
       label: "detail",
       signal,
+      route,
       onDelta: (d) => {
         text += d;
         onText(text);
