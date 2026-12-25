@@ -244,6 +244,7 @@ export const LYRICS_ID_SYSTEM = `${BASE}
   "title": "歌名原文（日文原名；歌名本來就是英文就照英文）",
   "title_reading": "歌名的平假名讀音（英文歌名用片假名念法）；不確定就給空字串",
   "artist": "演唱者原文",
+  "artist_alts": ["演唱者的官方英文或羅馬拼音名（例如米津玄師→Kenshi Yonezu），最多 2 個；沒有就空陣列"],
   "alt_titles": ["同一首歌的其他寫法，例如羅馬拼音或英文標題，最多 3 個；沒有就空陣列"],
   "title_zh": "中文歌名：搜尋結果裡有官方或通行中文名稱就照原樣（簡轉繁），沒有就直譯",
   "title_source": "official"、"common" 或 "literal"（規則同作品名稱：官方中文名稱、中文圈通稱、你的直譯）,

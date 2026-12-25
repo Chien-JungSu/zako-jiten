@@ -5,7 +5,7 @@ import { conjugable } from "../src/lib/lookup";
 import { parsePartialJson } from "../src/lib/partialJson";
 import { isFormatError, parseJsonLines, parseJsonObject, repairJson } from "../src/lib/jsonfix";
 import { parseDetail, completedSections } from "../src/lib/lookup";
-import { mergeUserYomi, parseLyrics } from "../src/lib/lyrics";
+import { keepComplete, mergeUserYomi, parseLyrics } from "../src/lib/lyrics";
 import { retriable, shape } from "../src/lib/lyricsNotes";
 import { mergeExamParts, parseExamJsonl, remainingPlan } from "../src/lib/examGen";
 
@@ -69,6 +69,15 @@ eq(
 
 const ly = parseLyrics('{"type":"line","i":"0","zh":"一"}\n{"type":"line","i":1,\n"zh":"二"}\n', true);
 eq("歌詞行號是字串也收、多行物件也收", [...ly.lines.keys()], [0, 1]);
+
+{
+  // 多批同時翻譯：前一批停在寫到一半的行，不能讓後面批次的完整內容讀不到
+  const L = (i: number) => `{"type":"line","i":${i},"zh":"譯${i}"}`;
+  const cut = '{"type":"line","i":1,"zh":"寫到一';
+  eq("前一批寫到一半、後一批完整", [...parseLyrics([L(0), cut, L(16), L(17)].join("\n")).lines.keys()], [0, 16, 17]);
+  eq("最後一行寫到一半照樣顯示", parseLyrics([L(16), cut].join("\n")).current, "line:1");
+  eq("斷掉的行丟掉、陣列與多行物件攤平", keepComplete(["[" + L(0) + ",", L(1) + "]", cut, '{"type":"line",', '"i":2,"zh":"二"}', L(3)].join("\n")).split("\n").length >= 3, true);
+}
 
 // ---- 歌詞整理的格式檢查 ----
 eq("summary", shape("summary", { text: " 寓意 " }).text, "寓意");

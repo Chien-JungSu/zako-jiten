@@ -282,6 +282,54 @@ pub fn strip_lrc(s: &str) -> String {
         .to_string()
 }
 
+fn is_ja_name(s: &str) -> bool {
+    s.chars().any(|c| is_kana(c) || is_kanji(c))
+}
+
+/// 演唱者對不對得上：整個相同、互相包含，或合作名單（A×B、A feat. B）裡有同一位。
+pub fn artist_matches(a: &str, b: &str) -> bool {
+    let hit = |x: &str, y: &str| !x.is_empty() && !y.is_empty() && (x == y || x.contains(y) || y.contains(x));
+    if hit(&norm(a), &norm(b)) {
+        return true;
+    }
+    // 英文名的姓名順序與長音寫法不一（Yonezu Kenshi／Kenshi Yonezu、Hanyuu／Hanyu）
+    let words = |s: &str| -> Vec<String> {
+        let mut w: Vec<String> = s.split_whitespace().map(|x| norm(x).replace("ou", "o").replace("uu", "u").replace("oo", "o")).filter(|x| !x.is_empty()).collect();
+        w.sort();
+        w
+    };
+    let (wa, wb) = (words(a), words(b));
+    if wa.len() > 1 && wa == wb {
+        return true;
+    }
+    let parts = |s: &str| -> Vec<String> {
+        s.to_lowercase()
+            .replace("feat.", ",")
+            .replace("ft.", ",")
+            .split([',', '、', '，', '&', '＆', '×', '/', '／', '・', '•', ';', '(', ')', '（', '）'])
+            .map(norm)
+            .filter(|p| p.chars().count() >= 2)
+            .collect()
+    };
+    let (pa, pb) = (parts(a), parts(b));
+    pa.iter().any(|x| pb.contains(x))
+}
+
+/// 演唱者對不上的候選能不能採用（只用歌名搜尋時，〈花〉會拿到 MISIA、ORANGE RANGE 等別首同名歌）：
+/// 只有「一邊是日文名、一邊是英文名」（米津玄師／Kenshi Yonezu，程式無法比對）、而且候選裡只有這一位演唱者時才採用。
+fn drop_other_artists(list: Vec<Lyrics>, artist: &str) -> Vec<Lyrics> {
+    if norm(artist).is_empty() || list.iter().any(|l| tier(l) > 0 && artist_matches(&l.artist, artist)) {
+        return if norm(artist).is_empty() { list } else { list.into_iter().filter(|l| artist_matches(&l.artist, artist)).collect() };
+    }
+    let mut others: Vec<String> = list.iter().filter(|l| tier(l) > 0).map(|l| norm(&l.artist)).collect();
+    others.sort();
+    others.dedup();
+    let one = others.len() == 1;
+    list.into_iter()
+        .filter(|l| artist_matches(&l.artist, artist) || (one && is_ja_name(&l.artist) != is_ja_name(artist)))
+        .collect()
+}
+
 /// 從搜尋結果挑最符合的：先看文字系統（日文原文優先，羅馬拼音／英文不採用），同為日文再看歌名、演唱者、同步歌詞。
 /// 所有候選都判定完才選，不是先到先贏。對得上歌名的只有羅馬拼音／英文版時，回傳 script≠ja 的那筆（plain 空白）讓前端說明原因。
 pub fn pick(results: &[Value], track: &str, artist: &str) -> Option<Lyrics> {
@@ -308,12 +356,16 @@ pub fn pick(results: &[Value], track: &str, artist: &str) -> Option<Lyrics> {
         s + tier(l) * 100
     };
     let mut best: Option<(i32, Lyrics)> = None;
-    for l in results.iter().filter_map(to_lyrics) {
-        // 歌名完全對不上就不採用，避免拿到別首歌的歌詞
-        let lt = norm(&l.track);
-        if !(lt == nt || (!nt.is_empty() && (lt.contains(&nt) || nt.contains(&lt)))) {
-            continue;
-        }
+    // 歌名完全對不上就不採用，避免拿到別首歌的歌詞（只有符號的歌名正規化後是空的，也不算對上）
+    let named: Vec<Lyrics> = results
+        .iter()
+        .filter_map(to_lyrics)
+        .filter(|l| {
+            let lt = norm(&l.track);
+            lt == nt || (!nt.is_empty() && !lt.is_empty() && (lt.contains(&nt) || nt.contains(&lt)))
+        })
+        .collect();
+    for l in drop_other_artists(named, artist) {
         let s = score(&l);
         if best.as_ref().map_or(true, |(b, _)| s > *b) {
             best = Some((s, l));
@@ -536,6 +588,23 @@ mod tests {
         ];
         assert_eq!(pick(&r, "晩餐歌", "tuki").map(|l| l.id), Some(3));
         assert_eq!(pick(&r, "知らない歌", "tuki"), None);
+    }
+
+    #[test]
+    fn same_title_by_other_artists_is_not_adopted() {
+        let e = |id: i64, artist: &str| json!({"id": id, "trackName": "花", "artistName": artist, "plainLyrics": KAIJU_JA});
+        // 實例：LRCLIB 用歌名搜〈花〉，沒有藤井風、只有別人的同名歌
+        let r = vec![e(1, "MISIA"), e(2, "ORANGE RANGE"), e(3, "中孝介")];
+        assert_eq!(pick(&r, "花", "藤井風"), None);
+        assert_eq!(pick(&r[2..], "花", "藤井風"), None, "都是日文名、對不上就是別人");
+        assert_eq!(pick(&[e(4, "Fujii Kaze"), e(5, "Fujii Kaze")], "花", "藤井風").map(|l| l.id), Some(4), "只有一位英文名的候選：可能是同一人");
+        assert_eq!(pick(&r, "花", "").map(|l| l.id), Some(1), "沒有給演唱者時照舊");
+        assert!(artist_matches("DAOKO × 米津玄師", "Daoko, Kenshi Yonezu"));
+        assert!(artist_matches("ryo (supercell) feat. 初音ミク", "初音ミク"));
+        assert!(!artist_matches("Ado", "優里"));
+        assert!(artist_matches("Maigo Hanyuu", "Hanyu Maigo"));
+        // 歌名只有符號的條目不能當成「包含在歌名裡」
+        assert_eq!(pick(&[json!({"id": 6, "trackName": "♡", "artistName": "藤井風", "plainLyrics": KAIJU_JA})], "花", "藤井風"), None);
     }
 
     #[test]

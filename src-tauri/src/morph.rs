@@ -221,6 +221,7 @@ const COMPOUND_V: &[&str] = &["始める", "続ける", "出す", "込む", "合
 pub fn tokenize_line(tagger: &mut Tagger<Arc<Dictionary>>, line: &str) -> Vec<Tok> {
     let ms = morphemes(tagger, line);
     let ms = merge_decimal(ms);
+    let ms = fix_known_splits(ms);
     let ms = merge_unknown(ms);
     let ms = protect(ms);
     group(ms)
@@ -236,7 +237,24 @@ fn morphemes(tagger: &mut Tagger<Arc<Dictionary>>, line: &str) -> Vec<M> {
     let mut out = Vec::new();
     let mut seg = String::new();
     let cs: Vec<char> = line.chars().collect();
+    let mut skip = 0usize;
     for (i, &c) in cs.iter().enumerate() {
+        if i < skip {
+            continue;
+        }
+        // 英文縮寫（I'm、don’t）：撇號夾在字母中間時不切開，整個當一個英文詞
+        if c.is_ascii_alphabetic() && (i == 0 || !cs[i - 1].is_ascii_alphabetic()) {
+            if let Some(n) = contraction_len(&cs[i..]) {
+                if !seg.is_empty() {
+                    out.extend(morphemes_seg(tagger, &seg));
+                    seg.clear();
+                }
+                let t: String = cs[i..i + n].iter().collect();
+                out.push(M { t: t.clone(), f0: "名詞".into(), f1: "一般".into(), base: Some(t), unk: true, ..Default::default() });
+                skip = i + n;
+                continue;
+            }
+        }
         // 小數點與千分位（8.8、1,000）夾在數字中間時不切開，交給 merge_decimal 合成一個數
         let in_number = matches!(c, '.' | ',') && i > 0 && is_digit(cs[i - 1]) && cs.get(i + 1).is_some_and(|&n| is_digit(n));
         if is_break(c) && !in_number {
@@ -253,6 +271,75 @@ fn morphemes(tagger: &mut Tagger<Arc<Dictionary>>, line: &str) -> Vec<M> {
         out.extend(morphemes_seg(tagger, &seg));
     }
     out
+}
+
+/// 開頭這串英文字母含夾在中間的撇號（I'm、rock'n'roll）時回傳整個詞的字數；沒有撇號回傳 None。
+fn contraction_len(cs: &[char]) -> Option<usize> {
+    let mut n = 0;
+    let mut has = false;
+    while n < cs.len() {
+        if cs[n].is_ascii_alphabetic() {
+            n += 1;
+        } else if n > 0 && matches!(cs[n], '\'' | '’') && cs.get(n + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
+            has = true;
+            n += 1;
+        } else {
+            break;
+        }
+    }
+    has.then_some(n)
+}
+
+/// IPADIC 固定會切錯、讀音也跟著錯的組合：
+/// - 阿拉伯數字＋月：「8月」的月被念成つき → はちがつ（1～12 月才算）。
+/// - 阿拉伯數字＋つ：「3つ」的つ被當成助動詞 → みっつ（1～9）。
+/// - 着＋い（着る＋いる）：中間沒有て，一定是「着く」的音便（辿り着いた → つい，不是きい）。
+fn fix_known_splits(ms: Vec<M>) -> Vec<M> {
+    let mut out: Vec<M> = Vec::with_capacity(ms.len());
+    let mut i = 0;
+    while i < ms.len() {
+        if let Some(n) = ms.get(i + 1).filter(|n| !n.gap && !ms[i].gap) {
+            let m = &ms[i];
+            if m.f1 == "数" && m.t.chars().all(is_digit) && matches!(n.t.as_str(), "月" | "つ") {
+                let num = number_reading(&m.t).unwrap_or_default();
+                let r = if n.t == "月" { month_reading(&num) } else { counter_reading(&num, "つ", "つ") };
+                if let Some(r) = r {
+                    let t = format!("{}{}", m.t, n.t);
+                    out.push(M { t: t.clone(), r, f0: "名詞".into(), f1: "副詞可能".into(), base: Some(t), ..Default::default() });
+                    i += 2;
+                    continue;
+                }
+            }
+            if m.t == "着" && m.base.as_deref() == Some("着る") && n.t == "い" && n.base.as_deref() == Some("いる") {
+                out.push(M {
+                    t: "着い".into(),
+                    r: "つい".into(),
+                    ctype: "五段・カ行イ音便".into(),
+                    cform: "連用タ接続".into(),
+                    base: Some("着く".into()),
+                    ..m.clone()
+                });
+                i += 2;
+                continue;
+            }
+        }
+        out.push(ms[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// 月份的念法（數字讀音 → 〜がつ）：4、7、9 月念し、しち、く；不是 1～12 回傳 None。
+fn month_reading(num: &str) -> Option<String> {
+    const T: [&str; 12] = ["いち", "に", "さん", "よん", "ご", "ろく", "なな", "はち", "きゅう", "じゅう", "じゅういち", "じゅうに"];
+    let i = T.iter().position(|n| *n == num)?;
+    let head = match i + 1 {
+        4 => "し",
+        7 => "しち",
+        9 => "く",
+        _ => T[i],
+    };
+    Some(format!("{head}がつ"))
 }
 
 fn is_digit(c: char) -> bool {
@@ -665,7 +752,7 @@ fn group(ms: Vec<M>) -> Vec<Tok> {
         let r = group_reading(&parts, kind);
         let content = matches!(h.f0.as_str(), "名詞" | "動詞" | "形容詞" | "副詞" | "連体詞" | "感動詞" | "接続詞" | "代名詞")
             || (h.is("接頭詞") && parts.len() > 1);
-        let content = content && !t.chars().all(|c| c.is_ascii_punctuation() || c.is_whitespace());
+        let content = content && t.chars().any(|c| c.is_alphanumeric() && c != 'ー'); // ♪、♡、～ 這類符號不能點
         let l = if !content {
             None
         } else if sahen_verb {
@@ -977,6 +1064,17 @@ mod tests {
         toks.iter().map(|k| if k.r.is_empty() || k.r == k.t { k.t.clone() } else { format!("{}({})", k.t, k.r) }).collect::<Vec<_>>().join("|")
     }
 
+    /// 符號（♪、♡、～）不能點；英文詞可以
+    #[test]
+    fn symbols_are_not_words() {
+        let Some((d, _)) = tagger() else { return };
+        let mut t = Tagger::new(d.clone());
+        for s in ["♪", "♡", "～", "☆", "ー"] {
+            assert!(tokenize_line(&mut t, s).iter().all(|k| k.l.is_none()), "{s}");
+        }
+        assert!(tokenize_line(&mut t, "I'm")[0].l.is_some());
+    }
+
     /// 切詞規格（2026-12-16）的回歸案例：活用鏈合併、辭典保護、不過度合併、數詞讀音、IPADIC 念錯的詞。
     #[test]
     fn display_tokens() {
@@ -1001,6 +1099,16 @@ mod tests {
             ("帰ろう", "帰ろう(かえろう)"),
             ("書けば", "書けば(かけば)"),
             ("やらなくちゃ", "やらなくちゃ"),
+            // 固定切錯的組合：月份、〜つ、着く的音便；英文縮寫不從撇號切開
+            ("8月の雨", "8月(はちがつ)|の|雨(あめ)"),
+            ("7月", "7月(しちがつ)"),
+            ("何月", "何月(なんがつ)"),
+            ("3つの願い", "3つ(みっつ)|の|願い(ねがい)"),
+            ("駅に着いた", "駅(えき)|に|着いた(ついた)"),
+            ("辿り着いた", "辿り着いた(たどりついた)"),
+            ("I'm ready", "I'm| |ready"),
+            ("Don’t cry 泣かないで", "Don’t| |cry| |泣かないで(なかないで)"),
+            ("あの日の'約束'", "あの|日(ひ)|の|'|約束(やくそく)|'"),
             // 複合動詞、補助形容詞
             ("思い出した", "思い出した(おもいだした)"),
             ("歩き出す", "歩き出す(あるきだす)"),

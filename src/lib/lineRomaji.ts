@@ -3,7 +3,7 @@ import type { SentenceToken } from "./lookup";
 
 /**
  * 一行歌詞的羅馬拼音（使用者 2026-12-15 補充）：只用已有的假名讀音在本機轉換，不呼叫 AI；
- * 英文照原文、標點略過；整行沒有日文就不給。有日文詞沒有可靠讀音（讀音空白或不是全假名、
+ * 英文與數字照原文、標點略過；整行沒有日文就不給。有日文詞沒有可靠讀音（讀音空白或不是全假名、
  * 原文有促音而讀音沒有）時整行不給，不猜。
  *
  * 分詞常把促音和前後的字切開（寒かっ|た、回っ|て、だっ|た、だ|っけ），逐 token 各自轉再用空格接，
@@ -46,7 +46,7 @@ export function lineRomaji(tokens: SentenceToken[]): string | null {
     } else {
       pending = false;
       gap = false;
-      if (/[A-Za-z]/.test(k.text)) words.push({ en: k.text.trim() });
+      if (/[\p{L}\p{N}]/u.test(k.text)) words.push({ en: k.text.trim() });
       else if (words.length) words.push({ en: "" }); // 標點：切開前後，不讓下一個っ開頭的詞接回去
     }
   }

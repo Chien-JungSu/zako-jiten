@@ -16,6 +16,11 @@ const cases: [string, any, string][] = [
   ["inline", annotate("「入る（はいる）」", []), "「入[はい]る」"],
   // 數字＋助數詞：數字不標，助數詞照樣標（8.8畳 原本整個不標）
   ["8.8畳", furigana("8.8畳", "はってんはちじょう"), "8.8畳[じょう]"],
+  ["8月", furigana("8月", "はちがつ"), "8月[がつ]"],
+  ["7月", furigana("7月", "しちがつ"), "7月[がつ]"],
+  ["12月", furigana("12月", "じゅうにがつ"), "12月[がつ]"],
+  ["100回", furigana("100回", "ひゃっかい"), "100回[かい]"],
+  ["1人", furigana("1人", "ひとり"), "1人[り]"],
   ["8畳", furigana("8畳", "はちじょう"), "8畳[じょう]"],
   ["８畳", furigana("８畳", "はちじょう"), "８畳[じょう]"],
   ["1人", furigana("1人", "ひとり"), "1人[り]"],
@@ -126,6 +131,7 @@ const R: [string, [string, string, string?][], string][] = [
 ];
 cases.push(["romaji spaced", [{ t: romaji("いま だっ た し、 そう だ っけ") }], "Ima datta shi、 sou dakke"]);
 for (const [n, a, want] of R) cases.push([`romaji ${n}`, lr(a), want]);
+cases.push(["romaji 英文縮寫與數字", lr([["I'm", ""], [" ", ""], ["100", ""], ["%", ""], ["本気", "ほんき"]]), "I'm 100 honki"]);
 let bad = 0;
 for (const [n, got, want] of cases) { const s = show(got); const ok = s === want; if (!ok) bad++; console.log(ok ? "PASS" : "FAIL", n, s); }
 process.exit(bad ? 1 : 0);
