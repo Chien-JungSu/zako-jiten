@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, Entry, Grammar, onDataChanged, onHistoryChanged } from "../lib/api";
+import { api, Entry, Grammar, onDataChanged, onFavoritesChanged, onHistoryChanged } from "../lib/api";
 import { haystack, matches } from "../lib/search";
 import { EntryList } from "./Home";
 import { Dropdown } from "./Dropdown";
@@ -151,6 +151,8 @@ export function GrammarPage({ onOpenGrammar }: { onOpenGrammar: (g: Grammar) => 
   }, []);
   useEffect(refresh, [refresh]);
   useEffect(() => onDataChanged(refresh), [refresh]);
+  // 背景生成的例句補進收藏時，清單和篩選也要跟著更新
+  useEffect(() => onFavoritesChanged(refresh), [refresh]);
   const indexed = useMemo(
     () => list.map((g) => [g, haystack([g.pattern, g.explain, g.example_ja, g.example_zh], [g.example_reading])] as const),
     [list],
