@@ -554,7 +554,7 @@ export function ExamResult({
                           <div className="ex-turn">
                             <button
                               className="round-btn"
-                              title="重聽提問"
+                              title={playingTurn === `${q.id}:sq` ? "停止" : "重聽提問"}
                               onClick={() =>
                                 playTurn(`${q.id}:sq`, {
                                   speaker: "narrator",
@@ -565,7 +565,7 @@ export function ExamResult({
                                 })
                               }
                             >
-                              <Icon name="volume" size={15} />
+                              <Icon name={playingTurn === `${q.id}:sq` ? "stop" : "volume"} size={15} />
                             </button>
                             <span className="ex-role-badge sm">提問</span>
                             <div className="ex-turn-body">

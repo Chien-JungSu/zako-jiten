@@ -246,11 +246,23 @@ export function ChatView({
   }, []);
   const [showJa, setShowJa] = useState<number[]>([]);
   const [playing, setPlaying] = useState<number | null>(null);
+  // 只停自己開始的朗讀；等日文版準備時換了對話、離開或按了別則，準備好也不要再念出來
+  const speakRef = useRef(0);
+  const playingRef = useRef(false);
+  playingRef.current = playing !== null;
+  const stopMine = () => {
+    speakRef.current++;
+    if (playingRef.current) stopSpeaking();
+  };
   useEffect(() => {
     setShowJa([]);
-    setPlaying(null);
+    // 新對話第一次存檔也會換 chatId：那時不會正在朗讀
+    return () => {
+      stopMine();
+      setPlaying(null);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatId]);
-  useEffect(() => () => stopSpeaking(), []);
   const jaKey = (i: number) => `${idRef.current ?? "new"}:${i}`;
   const jaPending = (i: number) => JA_JOBS.has(jaKey(i));
   const jaFailed = (i: number) => JA_FAILED.has(jaKey(i));
@@ -308,14 +320,15 @@ export function ChatView({
   };
 
   const toggleSpeak = async (i: number) => {
+    stopMine();
     if (playing === i) {
-      stopSpeaking();
       setPlaying(null);
       return;
     }
-    stopSpeaking();
+    const my = speakRef.current;
     setPlaying(i);
     const ja = await makeJa(i);
+    if (my !== speakRef.current) return;
     if (!ja?.speech.length) {
       setPlaying((p) => (p === i ? null : p));
       return;

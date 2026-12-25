@@ -19,7 +19,7 @@ import {
   saveExportPrefs,
 } from "../lib/export";
 import { voicevoxAvailable, speak } from "../lib/tts";
-import { ensureEngine, progressText, refreshEngine, useEngine } from "../lib/engine";
+import { clearEngineError, ensureEngine, progressText, refreshEngine, useEngine } from "../lib/engine";
 import { Icon, IconName } from "./Icons";
 import { Info } from "./Info";
 import { VoicevoxDialog } from "./VoicevoxDialog";
@@ -439,6 +439,7 @@ function EngineRow() {
                 setConfirm(false);
                 try {
                   await api.voicevoxUninstall();
+                  clearEngineError();
                   await saveSettings({ voicevoxConsent: "declined" });
                   setMsg("已解除安裝。");
                 } catch (e: any) {

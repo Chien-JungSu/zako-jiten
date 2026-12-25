@@ -1,6 +1,7 @@
 // 振假名對齊的回歸檢查：npm run check:furigana
 import { romaji, furigana, annotate, readingFits, addKnownReadings, fallbackRuby, kunStem } from "../src/lib/furigana";
 import { lineRomaji } from "../src/lib/lineRomaji";
+import { resolveLineKana } from "../src/lib/examAudio";
 import { chatSpeechText, patternReading, speechKana } from "../src/lib/tts";
 const show = (p: any[]) => p.map((x) => (x.r ? `${x.t}[${x.r}]` : x.t)).join("");
 const cases: [string, any, string][] = [
@@ -59,6 +60,15 @@ const sp: [string, string][] = [
   [speechKana("～ても いい"), "なになにてもいい"],
   [chatSpeechText("「〜てもいい」 は きょか だ よ〜"), "なになにてもいいわきょかだよ"],
   [chatSpeechText("| 〜たら | もし |"), "なになにたら、もし。"],
+  // 短詞的列舉要停頓，只有感嘆詞才拿掉頓號
+  [chatSpeechText("いぬ、 ねこ、 とり です。"), "いぬ、ねこ、とりです。"],
+  // 有詞缺讀音：用整句讀音，不能把那個詞吃掉
+  [speechKana("たなか さん は にじ に くる", tk([["田中", "田中", ""], ["さん", null, "さん"], ["は", null, "は"], ["2時", null, ""], ["に", null, "に"], ["来る", "来る", "くる"]])), "たなかさんわにじにくる"],
+  [speechKana("ははははをみがく", tk([["母", "母", ""], ["は", null, "は"], ["歯", "歯", "は"], ["を", null, "を"], ["磨く", "磨く", "みがく"]])), "ははわはをみがく"],
+  [speechKana("コーヒー を のむ", tk([["コーヒー", "コーヒー", ""], ["を", null, "を"], ["飲む", "飲む", "のむ"]])), "コーヒーをのむ"],
+  // 聽解：AI 給的讀音優先，分詞只決定助詞
+  [resolveLineKana("駅まで十分です。私は行きます。", "えきまでじゅっぷんです。わたしはいきます。", [["駅", "えき", "駅"], ["まで", "まで", null], ["十分", "", "十分"], ["です", "です", null], ["。", "", null], ["私", "わたし", "私"], ["は", "は", null], ["行きます", "いきます", "行く"], ["。", "", null]].map(([t, r, l]) => ({ t: t!, r: r!, l, p: "" }))), "えきまでじゅっぷんです。わたしわいきます。"],
+  [resolveLineKana("十分です。", undefined, [["十分", "", "十分"], ["です", "です", null]].map(([t, r, l]) => ({ t: t!, r: r!, l, p: "" }))), ""],
 ];
 sp.forEach(([got, want], i) => cases.push([`speech ${i}`, [{ t: got }], want]));
 const T = [{ ja: "明日", reading: "あした" }, { ja: "学校", reading: "がっこう" }, { ja: "行きます", reading: "いきます" }, { ja: "先生", reading: "せんせい" }];

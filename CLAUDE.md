@@ -201,6 +201,8 @@
 - 停頓（使用者 2026-12-13 反映例句念起來沒停頓）：分詞的標點讀音是空的，`speechKana` 改用原文的標點當停頓（標點分詞、黏在詞前後的標點都算）；「：；，・…」換成「、」，「。？！」保留，括號引號不念，連續停頓合併（`normPauses`、`tidyPauses`）。
 - 句型的「〜」（～、~）朗讀時念「なになに」（使用者 2026-12-12 要求，`waveDash`，在 `speechKana` 與 `chatSpeechText` 裡處理，所有朗讀路徑都適用）：詞首或標點後、後面接假名的〜換成なになに，接在字後面的拉長音〜（だよ〜）拿掉；句型卡讀音沒寫〜時由 `patternReading` 依句型補上；含〜時不帶重音位置。畫面不變。
 - 不把漢字丟給引擎猜讀音：一律用條目的平假名讀音合成，並用 AquesTalk 風格假名記法（`/accent_phrases?is_kana=true`）帶入重音位置。例：「鳴潮」送めいちょう，不能變成なしお；「推し」維持平板型。
+- 同一時間只有一段聲音：`tts.ts` 的 `interrupt` 管理播放序號，`speak`、`speakAll`、`playClip` 開始時停掉前一段並通知它（`onDone`）；模擬考聽解自己管理播放，用 `claimPlayback`／`releasePlayback` 加入同一套規則。系統語音清單第一次查會是空的，一律用 `systemVoices()`。
+- 分詞有詞缺讀音時，不能照分詞念（那個詞會消失）：用整句讀音，`alignParticles` 只從分詞找助詞は／へ；聽解也以 AI 的 `reading` 為準。重音記法裡的「ー」要換成前一拍的母音（`expand_long_vowels`），引擎的假名記法不認得「ー」。
 - 音檔快取放在 app cache 的 `tts/voicevox-style{N}/`，換 style 自動換命名空間。
 - 引擎連不到時改用 Windows 內建日文語音（Web Speech API），不能無聲。
 - 官方沒有 Windows ARM64 版引擎；ARM 電腦用 Windows 內建 x64 模擬執行同一份引擎（較慢）。
