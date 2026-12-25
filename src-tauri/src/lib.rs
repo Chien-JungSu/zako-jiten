@@ -863,6 +863,12 @@ fn exam_save(state: State<AppState>, exam: store::Exam) -> R<i64> {
     state.store.lock().unwrap().exam_save(&exam).map_err(e)
 }
 
+/// 背景出題存檔：只更新進行中考卷的題目，不動作答與狀態。
+#[tauri::command]
+fn exam_save_sections(state: State<AppState>, id: i64, data: serde_json::Value) -> R<bool> {
+    state.store.lock().unwrap().exam_save_sections(id, &data).map_err(e)
+}
+
 #[tauri::command]
 fn exam_get(state: State<AppState>, id: i64) -> R<Option<store::Exam>> {
     state.store.lock().unwrap().exam_get(id).map_err(e)
@@ -1037,6 +1043,7 @@ pub fn run() {
             jlpt_sample,
             jlpt_levels,
             exam_save,
+            exam_save_sections,
             exam_get,
             exam_list,
             exam_rename,

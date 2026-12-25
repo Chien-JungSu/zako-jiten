@@ -82,6 +82,8 @@ export interface ExamQuestion {
   /** 聽解專用：開場情境說明 */
   situation?: string;
   situation_reading?: string;
+  /** 情境說明的本機分詞（播放前補上） */
+  situationToks?: LocalTok[];
   dialogue?: DialogueTurn[];
   spoken_question?: { text: string; reading: string; zh: string; toks?: LocalTok[] } | null;
   stem_zh: string;

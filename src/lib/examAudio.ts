@@ -4,7 +4,7 @@
 // - VOICEVOX 未開啟或該句沒有純假名讀音時，退回 Web Speech API（微調 pitch 區分角色）
 import { api, TtsSpeaker } from "./api";
 import type { ExamQuestion, SpeakerRole } from "./examTypes";
-import type { LocalTok } from "./lyrics";
+import { LocalTok, morphTokenize } from "./lyrics";
 import { getSettings } from "./settings";
 import { alignParticles, claimPlayback, releasePlayback, speechKana, synth, systemVoices, voicevoxAvailable } from "./tts";
 
@@ -86,8 +86,8 @@ export function resolveLineKana(text: string, reading?: string, toks?: LocalTok[
     return speechKana(aligned ?? r);
   }
   // 2) 用本機 morph 分詞拼假名
-  // 有漢字詞查不到讀音就不用這條路：少念一個詞比改用內建語音更糟
-  if (toks?.length && !toks.some((t) => HAS_KANJI.test(t.t) && !HAS_KANA.test(t.r))) {
+  // 有漢字、數字或英文的詞查不到讀音就不用這條路：少念一個詞比改用內建語音更糟
+  if (toks?.length && !toks.some((t) => /[\p{Script=Han}\p{N}A-Za-zＡ-Ｚａ-ｚ]/u.test(t.t) && !HAS_KANA.test(t.r))) {
     const joined = speechKana(
       toks.map((t) => t.r || t.t).join(" "),
       toks.map((t) => ({ text: t.t, lemma: t.l, reading: t.r })),
@@ -109,13 +109,33 @@ export interface AudioSegment {
   turnIndex: number;
 }
 
+/**
+ * 補上這題還沒有的本機分詞：題目剛串流出來（整科還沒出完）時沒有分詞，情境說明則一直都沒有。
+ * 沒有分詞時助詞は會念成「は」，情境說明含漢字、沒有讀音，會單獨變成內建語音。
+ */
+export async function ensureQuestionToks(q: ExamQuestion): Promise<ExamQuestion> {
+  const out: ExamQuestion = {
+    ...q,
+    dialogue: q.dialogue?.map((d) => ({ ...d })),
+    spoken_question: q.spoken_question ? { ...q.spoken_question } : q.spoken_question,
+    voice_options: q.voice_options?.map((v) => ({ ...v })),
+  };
+  const jobs: { text: string; set: (t: LocalTok[]) => void }[] = [];
+  if (out.situation && !out.situationToks) jobs.push({ text: out.situation, set: (t) => (out.situationToks = t) });
+  for (const x of [...(out.dialogue ?? []), ...(out.spoken_question ? [out.spoken_question] : []), ...(out.voice_options ?? [])])
+    if (x.text && !x.toks?.length) jobs.push({ text: x.text, set: (t) => (x.toks = t) });
+  const res = jobs.length ? await morphTokenize(jobs.map((j) => j.text)) : null;
+  res?.forEach((t, i) => jobs[i]?.set(t));
+  return out;
+}
+
 export function buildQuestionSegments(q: ExamQuestion): AudioSegment[] {
   const segs: AudioSegment[] = [];
   if (q.situation) {
     segs.push({
       role: "narrator",
       text: q.situation,
-      kana: resolveLineKana(q.situation, q.situation_reading),
+      kana: resolveLineKana(q.situation, q.situation_reading, q.situationToks),
       turnIndex: -1,
     });
   }

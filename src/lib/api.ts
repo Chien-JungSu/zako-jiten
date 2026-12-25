@@ -640,6 +640,8 @@ export const api = {
         ...exam,
       },
     }),
+  /** 背景出題存檔：只更新進行中考卷的題目，不動作答與狀態；考卷已交卷或已刪除時回傳 false */
+  examSaveSections: (id: number, data: unknown) => invoke<boolean>("exam_save_sections", { id, data }),
   examGet: (id: number) => invoke<ExamRecord | null>("exam_get", { id }),
   examList: (limit = 100) => invoke<ExamSummary[]>("exam_list", { limit }),
   examRename: (id: number, title: string) => invoke<void>("exam_rename", { id, title }),

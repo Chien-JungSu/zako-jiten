@@ -149,6 +149,12 @@
 - 計分與 ZAKO先生總評（`examScoring.ts`、`EXAM_REVIEW_SYSTEM`）：`full` 模式套用官方 JLPT 180 分制與各科門檻（N1/N2/N3 三大項各 60、門檻 19、總分 100/90/95；N4/N5 120＋60、門檻 38/19、總分 90/80），明標「模擬換算分（非官方 IRT 計分）」；合格播放 `Confetti`。交卷後由 AI 生成結構化 JSON「ZAKO先生總評與補強建議」（套用 8.1 角色語氣，低分認真鼓勵），存入資料庫不重算。
 - 檢討與資料聯動：逐題檢討使用 `TokenLine`（本機 `morph_tokenize`）可點字開小卡；每題附「問ZAKO先生這題」浮動對話（`ExamZakoPanel.tsx`，以 `chats.ref_key = "exam:<examId>:q:<qId>"` 透過 `chat_for_ref` 關聯續聊）；文法題可直接收藏到文法頁／開句型卡；聽解逐字稿支援逐句重聽；支援「分享成績圖片」（`ExamShare.tsx`，沿用 `ShareCard` 與 `share_image_save`）與「匯出考卷／解析 PDF」（`ExamPdf.tsx`，獨立 `html.print-exam`／`.exam-print` 與 `exam_pdf_save`，左勾選右第一頁即時預覽＋`paginate` 分頁）。
 - 編號、改名、全卷題號與錯題出處：所有模擬考（含錯題重練）共用全域遞增流水號 `exams.seq`（計數器存於 `kv['exam_seq']`，格式化為 `#001`，單筆刪除不回收；清空全部模擬考紀錄時歸零）。`#001` 固定在標題最前，大廳考試紀錄與成績檢討頁皆支援點鉛筆行內編輯標題／備註（`exam_rename`，上限 80 字，不動 `updated_at`；`exam_save` 更新時不覆寫 `seq` 與 `title`）。全介面（考場、答題卡、逐題檢討、PDF 含只印錯題、問ZAKO先生這題）統一採 1-based 全卷連續題號 `Q1`～`QN`（保留考科與科內進度）。`exam_mistakes` 永久保留首次答錯的 `exam_seq`、`qno`（`ON CONFLICT` 重錯只累加次數與更新作答／狀態），開啟舊資料庫時自動補號與回補既有錯題；錯題本顯示 `#001 - Q14`（原考卷存在可點擊跳回檢討頁並捲動高亮，已刪除呈灰階不可點）並提供自訂 `Dropdown`「依考卷篩選」。分享圖、PDF 標題與匯出檔名同步帶上 `#001` 與最新標題。
+- 出題與計分的防線（2026-12-25 排查，回歸 `npm run check:exam`，假後端、不打 API）：
+  - 題目解析：正解讀不出來（漏寫、超出範圍、文字）整題不採用，不可以預設成第一個；選項去重後正解用文字對回來；★ 位置以題幹為準；讀解／文章文法找不到文章就不採用；題目與文章 id 帶考科字首（`scopedId`），避免各科撞號。被丟掉的題目由補題補回。
+  - 存檔：背景出題只用 `exam_save_sections` 寫題目（只限進行中的考卷），不可以先讀再整筆 `exam_save`；`exam_save` 更新不到（已刪除）時不新增；考卷 id 不重用（`exam_last_id`），錯題出處與對話 `ref_key` 都靠它。重試失敗科目時其他科還在出題就排隊。
+  - 錯題鍵：讀解、聽解、文章文法的題幹常常相同，鍵加內容雜湊（`examMistakes.ts` 的 `mistakeKey`，交卷時計算）；重練組卷用 `buildDrillSections`（題目與文章 id 重複時換新的）。
+  - 聽解讀音以 AI 的 `reading` 為準，本機分詞只用來把助詞改念わ／え；分詞缺讀音的詞（2時、12月）不可以跳過不念。
+  - 總評用 `runExamReview`（同一份考卷只跑一次、自己存檔），離開成績頁後不可以寫進畫面上的另一份考卷。
 - 資料庫與設定：SQLite 新增 `exams` 與 `exam_mistakes` 表，`chats` 遷移加 `ref_key` 欄位；設定頁「AI 模型」新增「模擬考模型」（`examModel`，預設 `chain` 主力模型）、「AI 用量」新增「JLPT 模擬考」（`exam`，預設 16,000）、「資料」新增「模擬考紀錄與錯題本」（`ClearOptions.exams`）。
 
 ## 7. 句中小單字卡

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, Entry, ExamRecord } from "../lib/api";
 import { ExamAudioController, ROLE_LABEL, resolveLineKana } from "../lib/examAudio";
 import { buildQuestionNumbers, formatExamCode, QTYPE_LABEL, SECTION_LABEL, SECTION_SHORT } from "../lib/examBlueprint";
-import { generateExamReview } from "../lib/examGen";
+import { runExamReview } from "../lib/examGen";
 import { scoreExam } from "../lib/examScoring";
 import type {
   DialogueTurn,
@@ -131,8 +131,11 @@ export function ExamResult({
     }
   }, [score.scaled, score.passed]);
 
+  const mounted = useRef(true);
   useEffect(() => {
+    mounted.current = true;
     return () => {
+      mounted.current = false;
       audioRef.current?.stop();
     };
   }, []);
@@ -158,10 +161,11 @@ export function ExamResult({
     setReviewBusy(true);
     setReviewErr(null);
     try {
-      const r = await generateExamReview(exam, score);
+      const r = await runExamReview(exam, score);
+      // 已經離開這份成績（可能正在考下一份）：總評已存檔，不可以交給畫面上的另一份考卷
+      if (!mounted.current) return;
       setReview(r);
       onReviewSaved(r);
-      await api.examSave({ ...exam, review: r, score });
     } catch (e: any) {
       setReviewErr(String(e?.message ?? e));
     } finally {
@@ -188,11 +192,12 @@ export function ExamResult({
       setPlayingTurn(null);
       return;
     }
-    setPlayingTurn(key);
+    // playSegments 一開始會先停掉上一句（通知 idle），所以播放中的標記要在它之後設
     audioRef.current.playSegments(
       [{ role: turn.speaker, text: turn.text, kana: resolveLineKana(turn.text, turn.reading, turn.toks), turnIndex: 0 }],
       () => setPlayingTurn(null),
     );
+    setPlayingTurn(key);
   };
 
   const toggleGrammarFav = async (q: ExamQuestion) => {
@@ -551,7 +556,7 @@ export function ExamResult({
                           );
                         })}
                         {q.spoken_question?.text && (
-                          <div className="ex-turn">
+                          <div className={`ex-turn${playingTurn === `${q.id}:sq` ? " on" : ""}`}>
                             <button
                               className="round-btn"
                               title={playingTurn === `${q.id}:sq` ? "停止" : "重聽提問"}

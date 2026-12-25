@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   buildQuestionSegments,
+  ensureQuestionToks,
   ExamAudioController,
   PlaybackState,
   ROLE_LABEL,
@@ -61,8 +62,12 @@ export function ExamAudioPlayer({
   const locked = !practice && playCount >= 1 && st.status === "idle";
   const isBusy = st.status === "playing" || st.status === "loading";
 
-  const startPlay = () => {
-    if (locked) return;
+  const startPlay = async () => {
+    const ctrl = ctrlRef.current;
+    if (locked || !ctrl) return;
+    // 情境說明和剛串流出來的題目還沒有分詞，播放前補上
+    const ready = buildQuestionSegments(await ensureQuestionToks(question));
+    if (ctrlRef.current !== ctrl) return; // 分詞時已經換題
     playedThisRun.current = false;
     const count = () => {
       if (playedThisRun.current) return;
@@ -70,7 +75,7 @@ export function ExamAudioPlayer({
       onPlayedRef.current();
     };
     // 實戰：開始出聲就算；練習：聽完才加次數
-    ctrlRef.current?.playSegments(segments, practice ? count : undefined, practice ? undefined : count);
+    ctrl.playSegments(ready, practice ? count : undefined, practice ? undefined : count);
   };
 
   return (
