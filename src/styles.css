@@ -1462,7 +1462,7 @@ b.kun { color: var(--kun); }
 .sc-tag.sc-exam-fail { background: #dc2626; color: #fff; border-color: #dc2626; }
 
 /* 模擬考匯出 PDF（與歌詞 print-lyrics 完全隔離） */
-.exam-print { display: none; }
+.exam-print { display: none; overflow-wrap: anywhere; }
 .exam-print rt { color: var(--furigana); font-size: 50%; }
 .ep-head { border-top: 4pt solid #f0727a; padding-top: 10pt; margin-bottom: 14pt; break-after: avoid; page-break-after: avoid; }
 .ep-head h1 { font-size: 19pt; margin: 0 0 4pt; line-height: 1.5; }
@@ -1486,6 +1486,7 @@ b.kun { color: var(--kun); }
 .ep-opts { margin: 4pt 0 4pt 18pt; padding: 0; }
 .ep-opts li.ans { color: #16a34a; font-weight: 700; }
 .ep-opts li.wrong { color: #dc2626; }
+.exam-print.dark .ep-mark.bad, .exam-print.dark .ep-opts li.wrong { color: #ff8a80; }
 .ep-explain { margin-top: 4pt; font-size: 9pt; color: var(--text); line-height: 1.65; }
 .ep-foot { margin-top: 18pt; padding-top: 6pt; border-top: 0.6pt solid var(--line); color: var(--muted); font-size: 8.5pt; text-align: center; break-inside: avoid; }
 .exam-print.preview {
