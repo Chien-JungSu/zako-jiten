@@ -182,18 +182,6 @@ export function ExamRunner({
     if (el && box && el.getBoundingClientRect().top < box.getBoundingClientRect().top) el.scrollIntoView({ block: "start" });
   }, [currentQ?.id]);
 
-  // 按 Esc 關掉答題卡、確認交卷視窗
-  useEffect(() => {
-    if (!sheetOpen && !confirmSubmit) return;
-    const k = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      setSheetOpen(false);
-      setConfirmSubmit(false);
-    };
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [sheetOpen, confirmSubmit]);
-
   // 離開前存檔
   useEffect(() => {
     return () => {

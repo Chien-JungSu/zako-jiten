@@ -836,11 +836,6 @@ function PdfDialog({ entryId, data, notes, onExport, onClose }: { entryId: numbe
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waiting, running.length]);
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && !waiting && onClose();
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [waiting, onClose]);
   return createPortal(
     <div className="modal-back" role="dialog" aria-modal="true" aria-labelledby="pdf-title" onMouseDown={(e) => e.target === e.currentTarget && !waiting && onClose()}>
       <div className="modal pdf-modal">

@@ -512,7 +512,7 @@ impl Store {
         let _ = conn.execute("ALTER TABLE entries ADD COLUMN in_history INTEGER NOT NULL DEFAULT 1", []);
         let _ = conn.execute("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE chats ADD COLUMN ref_key TEXT", []);
-        // 考卷刪掉後編號會被新考卷沿用：刪除時解除題目對話的關聯，新考卷的題目才不會接到舊考卷的對話
+        // 考卷編號不重用（next_exam_id），但舊版刪過的可能已經重用過；刪除時一併解除題目對話的關聯，不留指向已刪考卷的 ref_key
         conn.execute_batch(
             "CREATE TRIGGER IF NOT EXISTS chats_unlink_exam AFTER DELETE ON exams BEGIN
                UPDATE chats SET ref_key = NULL WHERE ref_key LIKE 'exam:' || OLD.id || ':%';
