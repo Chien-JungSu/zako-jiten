@@ -209,6 +209,7 @@ function useGreeting(entryId: number, word: string, open: boolean) {
     leaving,
     pause: () => {
       clear();
+      setLeaving(false); // 正在淡出時移上去：恢復顯示，不要留著看不見的泡泡擋住點擊
       left.current = Math.max(800, left.current - (Date.now() - started.current));
     },
     resume: () => run(left.current),
@@ -239,10 +240,19 @@ export function ZakoFab({
   const { right, scrolled, toTop } = useFabPlacement(fab);
   const pos = right === null ? undefined : { right };
   const [chatId, setChatId] = useState<number | null | undefined>(undefined);
+  // 每次打開都重新找：對話可能已在問ZAKO先生頁刪除（id 會被新的對話沿用）
   useEffect(() => {
+    if (!open) return;
+    let alive = true;
     setChatId(undefined);
-    api.chatForEntry(entry.id).then((c) => setChatId(c?.id ?? null)).catch(() => setChatId(null));
-  }, [entry.id]);
+    api
+      .chatForEntry(entry.id)
+      .then((c) => alive && setChatId(c?.id ?? null))
+      .catch(() => alive && setChatId(null));
+    return () => {
+      alive = false;
+    };
+  }, [entry.id, open]);
   const title = entry.title;
   const greet = useGreeting(entry.id, title, open);
   // 問候泡泡貼在浮動按鈕正上方、右緣對齊

@@ -479,6 +479,12 @@ impl Store {
         let _ = conn.execute("ALTER TABLE entries ADD COLUMN in_history INTEGER NOT NULL DEFAULT 1", []);
         let _ = conn.execute("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE chats ADD COLUMN ref_key TEXT", []);
+        // 考卷刪掉後編號會被新考卷沿用：刪除時解除題目對話的關聯，新考卷的題目才不會接到舊考卷的對話
+        conn.execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS chats_unlink_exam AFTER DELETE ON exams BEGIN
+               UPDATE chats SET ref_key = NULL WHERE ref_key LIKE 'exam:' || OLD.id || ':%';
+             END;",
+        )?;
         let _ = conn.execute("ALTER TABLE exams ADD COLUMN seq INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE exam_mistakes ADD COLUMN exam_seq INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE exam_mistakes ADD COLUMN qno INTEGER NOT NULL DEFAULT 0", []);
@@ -1488,6 +1494,23 @@ mod tests {
         s.chat_delete(o).unwrap();
         assert_eq!(s.chat_list().unwrap().len(), 1);
         assert_eq!(s.clear(&ClearOptions { chats: true, ..Default::default() }).unwrap().chats, 1);
+    }
+
+    #[test]
+    fn deleted_exam_unlinks_question_chats() {
+        let dir = std::env::temp_dir().join(format!("jpdict-unlink-{}", now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::open(&dir.join("t.db")).unwrap();
+        let chat = |v: serde_json::Value| -> Chat { serde_json::from_value(v).unwrap() };
+        s.conn
+            .execute("INSERT INTO exams (id, level, mode, title, created_at, updated_at) VALUES (1, 'N5', 'quick', '卷', 1, 1)", [])
+            .unwrap();
+        let c = s.chat_save(&chat(serde_json::json!({"title": "題", "ref_key": "exam:1:q:v1"}))).unwrap();
+        s.chat_save(&chat(serde_json::json!({"title": "別卷", "ref_key": "exam:12:q:v1"}))).unwrap();
+        s.conn.execute("DELETE FROM exams WHERE id = 1", []).unwrap();
+        assert!(s.chat_for_ref("exam:1:q:v1").unwrap().is_none());
+        assert!(s.chat_get(c).unwrap().is_some(), "對話本身保留");
+        assert!(s.chat_for_ref("exam:12:q:v1").unwrap().is_some(), "別的考卷不受影響");
     }
 
     #[test]
