@@ -37,6 +37,7 @@ import { lyricsVersion, NOTE_LABELS, NOTE_TYPES, NoteState, NoteType, refreshNot
 import { clean, jlptOf, Prose, Paragraphs, SpeakBtn, zh, Ja, wordOf, GenFailure, GenRetrying, Missing } from "./Detail";
 import { Ruby } from "./Ruby";
 import { TokenLine } from "./TokenLine";
+import { Dropdown } from "./Dropdown";
 import { Icon } from "./Icons";
 import { Dots } from "./Markdown";
 import type { ResultActions } from "./ResultView";
@@ -815,13 +816,16 @@ function PdfDialog({ entryId, data, notes, onExport, onClose }: { entryId: numbe
           <div className="pdf-opts">
             <div className="pdf-group">
               <div className="pdf-label">外觀</div>
-              <div className="seg" role="radiogroup" aria-label="外觀">
-                {(["light", "dark"] as const).map((t) => (
-                  <button key={t} role="radio" aria-checked={o.theme === t} className={`seg-btn${o.theme === t ? " on" : ""}`} onClick={() => set("theme", t)}>
-                    {t === "light" ? "亮色" : "暗色"}
-                  </button>
-                ))}
-              </div>
+              <Dropdown
+                className="pick-dd"
+                ariaLabel="外觀"
+                value={o.theme}
+                onChange={(t) => set("theme", t)}
+                options={[
+                  { value: "light", label: "亮色" },
+                  { value: "dark", label: "暗色" },
+                ]}
+              />
             </div>
             <div className="pdf-group">
               <div className="pdf-label">歌詞</div>

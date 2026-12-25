@@ -682,21 +682,14 @@ function ExportData({ sizes }: { sizes: DataSizes | null }) {
   return (
     <div className="export-block">
       <Row label="匯出格式" info="選擇備份或匯出格式；切換格式時會保留原本勾選的類別。單一檔案直接存進「下載」，多個檔案會自動打包成 .zip。">
-        <div className="seg" role="radiogroup" aria-label="匯出格式">
-          {EXPORT_FORMATS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              role="radio"
-              aria-checked={prefs.format === f.id}
-              className={`seg-btn${prefs.format === f.id ? " on" : ""}`}
-              title={f.info}
-              onClick={() => updatePrefs({ ...prefs, format: f.id })}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
+        <Dropdown
+          className="pick-dd"
+          ariaLabel="匯出格式"
+          title={EXPORT_FORMATS.find((f) => f.id === prefs.format)?.info}
+          value={prefs.format}
+          onChange={(format) => updatePrefs({ ...prefs, format })}
+          options={EXPORT_FORMATS.map((f) => ({ value: f.id, label: f.label }))}
+        />
       </Row>
       <Row label="匯出資料" info="勾選要匯出的資料類別；不支援目前格式的項目會暫時停用並保留原本的勾選狀態。此處與下方清除資料各自獨立勾選。">
         <div className="pick-list" role="group" aria-label="匯出資料">
@@ -932,34 +925,30 @@ export function useProviderReady() {
   return { ready, clis, refreshKeys, refreshCli };
 }
 
-/** AI 供應商：API／本機 CLI 分頁＋目前供應商的 key 與模型（設定頁與首次導覽共用）。 */
+/** AI 供應商：下拉選單（API／本機 CLI 分組）＋目前供應商的 key 與模型（設定頁與首次導覽共用）。 */
 export function ProviderSection({ pr }: { pr: ReturnType<typeof useProviderReady> }) {
   const s = useSettings();
   const { ready, clis, refreshKeys, refreshCli } = pr;
   const current = PROVIDERS.find((p) => p.id === s.provider) ?? PROVIDERS[0];
-  const tab = (p: (typeof PROVIDERS)[number]) => (
-    <button
-      key={p.id}
-      role="tab"
-      aria-selected={s.provider === p.id}
-      className={`seg-btn${s.provider === p.id ? " on" : ""}`}
-      onClick={() => saveSettings({ provider: p.id })}
-    >
-      <span
-        className={`dot${ready[p.id] ? " ok" : ""}`}
-        title={p.cli ? (ready[p.id] ? "已找到 CLI" : "找不到 CLI") : ready[p.id] ? "已設定 key" : "未設定 key"}
-      />
-      <span>{p.name}</span>
-      {p.vendor && <span className="seg-vendor">{p.vendor}</span>}
-    </button>
-  );
   return (
     <>
-      <Row label="API" info="使用自己的 API key，依供應商的用量計費。">
-        <div className="seg" role="tablist">{PROVIDERS.filter((p) => !p.cli).map(tab)}</div>
-      </Row>
-      <Row label="本機 CLI" info="在背景執行電腦上已登入的 CLI，用它自己的登入與額度，不需要 API key。">
-        <div className="seg" role="tablist">{PROVIDERS.filter((p) => p.cli).map(tab)}</div>
+      <Row
+        label="供應商"
+        info="API：使用自己的 API key，依供應商的用量計費。本機 CLI：在背景執行電腦上已登入的 CLI，用它自己的登入與額度，不需要 API key。綠點表示已設定 key 或已找到 CLI。"
+      >
+        <Dropdown
+          className="pick-dd provider-dd"
+          ariaLabel="供應商"
+          value={current.id}
+          onChange={(provider) => saveSettings({ provider })}
+          options={[...PROVIDERS.filter((p) => !p.cli), ...PROVIDERS.filter((p) => p.cli)].map((p) => ({
+            value: p.id,
+            label: p.name,
+            hint: p.vendor,
+            dot: !!ready[p.id],
+            group: p.cli ? "本機 CLI" : "API",
+          }))}
+        />
       </Row>
       <ProviderPanel
         id={current.id}
@@ -990,7 +979,7 @@ function LyricsModelRow() {
       label="歌詞翻譯模型"
       info="歌詞逐行翻譯、逐詞對照與整理（寓意、學習重點、重點單字、文法）用的模型。速度型模型（名稱含 flash、mini、haiku、lite 等）快很多；失敗時照使用順序備援。"
     >
-      <Dropdown value={v} options={opts} onChange={(x) => saveSettings({ lyricsModel: x })} label="歌詞翻譯模型" />
+      <Dropdown className="pick-dd auto" ariaLabel="歌詞翻譯模型" value={v} options={opts} onChange={(x) => saveSettings({ lyricsModel: x })} />
     </Row>
   );
 }
@@ -1012,7 +1001,7 @@ function ExamModelRow() {
       label="模擬考模型"
       info="JLPT 模擬考分科出題（語彙、文法、讀解、聽解）與ZAKO先生總評用的模型。預設使用主力模型以確保題目與干擾項品質；失敗時照使用順序備援。"
     >
-      <Dropdown value={v} options={opts} onChange={(x) => saveSettings({ examModel: x })} label="模擬考模型" />
+      <Dropdown className="pick-dd auto" ariaLabel="模擬考模型" value={v} options={opts} onChange={(x) => saveSettings({ examModel: x })} />
     </Row>
   );
 }
@@ -1116,19 +1105,13 @@ export function ThemeRow() {
           : "只換顏色，不改版面。「跟隨系統」會隨 Windows 的深淺色設定即時切換。"
       }
     >
-      <div className="seg" role="radiogroup" aria-label="配色">
-        {THEME_OPTIONS.map((o) => (
-          <button
-            key={o.id}
-            role="radio"
-            aria-checked={s.theme === o.id}
-            className={`seg-btn${s.theme === o.id ? " on" : ""}`}
-            onClick={() => saveSettings({ theme: o.id })}
-          >
-            {o.label}
-          </button>
-        ))}
-      </div>
+      <Dropdown
+        className="pick-dd"
+        ariaLabel="配色"
+        value={s.theme}
+        onChange={(theme) => saveSettings({ theme })}
+        options={THEME_OPTIONS.map((o) => ({ value: o.id, label: o.label }))}
+      />
     </Row>
   );
 }

@@ -117,7 +117,8 @@ export function ExamPage({
       // 還有尚未完成的考科且是進行中時自動續產
       if (ex.status === "in_progress" && ex.mode !== "mistakes") {
         const secs = (ex.data as ExamPaperData)?.sections ?? [];
-        if (secs.some((s) => s.status === "pending" || s.status === "error")) {
+        // generating：上次出題到一半就關掉 App，存下來的狀態停在出題中
+        if (secs.some((s) => s.status !== "done")) {
           startExamGeneration(ex);
         }
       }
@@ -433,65 +434,67 @@ export function ExamPage({
 
       {/* 開考設定卡片 */}
       <section className="panel ex-setup-card">
-        <div className="ex-setup-row">
-          <div className="ex-setup-label">目標等級</div>
-          <div className="seg" role="radiogroup" aria-label="目標等級">
-            {JLPT_LEVELS.map((lv) => (
-              <button key={lv} role="radio" aria-checked={level === lv} className={`seg-btn${level === lv ? " on" : ""}`} onClick={() => setLevel(lv)}>
-                {lv}
-              </button>
-            ))}
+        <div className="ex-setup-fields">
+          <div className="ex-setup-field">
+            <div className="ex-setup-label">目標等級</div>
+            <Dropdown
+              className="pick-dd"
+              ariaLabel="目標等級"
+              value={level}
+              onChange={setLevel}
+              options={JLPT_LEVELS.map((lv) => ({ value: lv, label: lv }))}
+            />
           </div>
-        </div>
 
-        <div className="ex-setup-row">
-          <div className="ex-setup-label">考試模式</div>
-          <div className="seg" role="radiogroup" aria-label="考試模式">
-            {(
-              [
-                ["full", "完整模擬考"],
-                ["section", "單科練習"],
-                ["quick", "快速測驗"],
-              ] as const
-            ).map(([m, lbl]) => (
-              <button key={m} role="radio" aria-checked={mode === m} className={`seg-btn${mode === m ? " on" : ""}`} onClick={() => setMode(m)}>
-                {lbl}
-              </button>
-            ))}
+          <div className="ex-setup-field">
+            <div className="ex-setup-label">考試模式</div>
+            <Dropdown
+              className="pick-dd"
+              ariaLabel="考試模式"
+              value={mode}
+              onChange={setMode}
+              options={[
+                { value: "full", label: "完整模擬考" },
+                { value: "section", label: "單科練習" },
+                { value: "quick", label: "快速測驗" },
+              ]}
+            />
           </div>
-        </div>
 
-        {mode === "section" && (
-          <div className="ex-setup-row">
-            <div className="ex-setup-label">練習科目</div>
-            <div className="seg" role="radiogroup" aria-label="練習科目">
-              {SECTION_ORDER.map((id) => (
-                <button key={id} role="radio" aria-checked={singleSec === id} className={`seg-btn${singleSec === id ? " on" : ""}`} onClick={() => setSingleSec(id)}>
-                  {SECTION_LABEL[id]}
-                </button>
-              ))}
+          {mode === "section" && (
+            <div className="ex-setup-field">
+              <div className="ex-setup-label">練習科目</div>
+              <Dropdown
+                className="pick-dd"
+                ariaLabel="練習科目"
+                value={singleSec}
+                onChange={setSingleSec}
+                options={SECTION_ORDER.map((id) => ({ value: id, label: SECTION_LABEL[id] }))}
+              />
             </div>
-          </div>
-        )}
+          )}
 
-        <div className="ex-setup-row">
-          <div className="ex-setup-label">
-            作答規則
-            <Info>
-              實戰模式：倒數計時（歸零自動交卷）、聽解限播 1 次、交卷才看解析、N3～N1 不標振假名。練習模式：不限時可暫停、聽解可重播調速、可手動開關非考點振假名。漢字讀音題的目標詞在任何模式都絕不標振假名。
-            </Info>
-          </div>
-          <div className="seg" role="radiogroup" aria-label="作答規則">
-            <button role="radio" aria-checked={!practice} className={`seg-btn${!practice ? " on" : ""}`} onClick={() => setPractice(false)}>
-              實戰模式
-            </button>
-            <button role="radio" aria-checked={practice} className={`seg-btn${practice ? " on" : ""}`} onClick={() => setPractice(true)}>
-              練習模式
-            </button>
+          <div className="ex-setup-field">
+            <div className="ex-setup-label">
+              作答規則
+              <Info>
+                實戰模式：倒數計時（歸零自動交卷）、聽解限播 1 次、交卷才看解析、N3～N1 不標振假名。練習模式：不限時可暫停、聽解可重播調速、可手動開關非考點振假名。漢字讀音題的目標詞在任何模式都絕不標振假名。
+              </Info>
+            </div>
+            <Dropdown
+              className="pick-dd"
+              ariaLabel="作答規則"
+              value={practice ? "practice" : "real"}
+              onChange={(v) => setPractice(v === "practice")}
+              options={[
+                { value: "real", label: "實戰模式" },
+                { value: "practice", label: "練習模式" },
+              ]}
+            />
           </div>
         </div>
 
-        <div className="ex-setup-row">
+        <div className="ex-setup-field">
           <div className="ex-setup-label">選項</div>
           <div className="ex-checks">
             {practice && (

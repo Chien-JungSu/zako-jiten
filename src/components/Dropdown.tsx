@@ -1,13 +1,17 @@
-import { ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./Icons";
 
-export interface DropOption {
-  value: string;
+export interface DropOption<T extends string = string> {
+  value: T;
   label: string;
   /** 選項右側的小字（例如供應商） */
   hint?: string;
   /** 標籤後面的小膠囊（例如 Beta） */
   badge?: string;
+  /** 標籤前面的狀態圓點（true＝綠色已就緒、false＝灰色）；不給就不顯示 */
+  dot?: boolean;
+  /** 分組標題：和前一個選項不同組時，選單裡先顯示一行組名 */
+  group?: string;
 }
 
 /** 點外面或按 Esc 關閉。 */
@@ -17,12 +21,17 @@ function useDismiss(open: boolean, close: () => void, ref: React.RefObject<HTMLE
     const onDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) close();
     };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    // 用 capture 先攔下 Esc：在彈窗裡展開選單時，按 Esc 只收起選單、不連彈窗一起關掉
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      close();
+    };
     document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
     };
   }, [open, close, ref]);
 }
@@ -64,6 +73,25 @@ function Menu({
     left = Math.max(margin, Math.min(left, window.innerWidth - w - margin));
     m.style.left = `${left - a.left}px`;
   });
+  // 展開時依可用空間調整：下方放不下就縮短清單（可捲動），太擠而上方較寬就改往上展開；
+  // 以彈窗或內容區為界，不會被彈窗下緣或底部導覽切掉
+  useLayoutEffect(() => {
+    const m = box.current;
+    const ul = list.current;
+    const anchor = m?.parentElement;
+    if (!m || !ul || !anchor || up) return;
+    const clip = (m.closest(".modal, .content") ?? document.documentElement).getBoundingClientRect();
+    const a = anchor.getBoundingClientRect();
+    const extra = m.offsetHeight - ul.offsetHeight + 14;
+    const below = Math.min(clip.bottom, window.innerHeight) - a.bottom - extra;
+    const above = a.top - Math.max(clip.top, 0) - extra;
+    const h = ul.offsetHeight;
+    if (h <= below) return;
+    const flip = below < 160 && above > below;
+    m.classList.toggle("up", flip);
+    ul.style.maxHeight = `${Math.max(80, Math.min(h, flip ? above : below))}px`;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     list.current?.querySelector<HTMLElement>(`[data-i="${active}"]`)?.scrollIntoView({ block: "nearest" });
   }, [active]);
@@ -72,8 +100,9 @@ function Menu({
       <ul ref={list} id={id} role="listbox">
         {options.length === 0 && <li className="dd-empty">{empty ?? "沒有選項"}</li>}
         {options.map((o, i) => (
+          <Fragment key={o.value}>
+          {o.group && o.group !== options[i - 1]?.group && <li className="dd-group" role="presentation">{o.group}</li>}
           <li
-            key={o.value}
             data-i={i}
             role="option"
             aria-selected={o.value === value}
@@ -82,10 +111,12 @@ function Menu({
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => pick(o.value)}
           >
+            {o.dot !== undefined && <span className={`dot${o.dot ? " ok" : ""}`} />}
             <span className="dd-label">{o.label}{o.badge && <span className="beta-badge">{o.badge}</span>}</span>
             {o.hint && <span className="dd-hint">{o.hint}</span>}
             <span className="dd-check">{o.value === value && <Icon name="check" size={15} />}</span>
           </li>
+          </Fragment>
         ))}
       </ul>
       {footer && <div className="dd-footer">{footer}</div>}
@@ -94,22 +125,25 @@ function Menu({
 }
 
 /** 圓角下拉選單（取代系統原生的 select，選單本身也是圓角）。 */
-export function Dropdown({
+export function Dropdown<T extends string = string>({
   value,
   options,
   onChange,
   label,
+  ariaLabel,
   className = "",
   up,
   title,
   footer,
   display,
 }: {
-  value: string;
-  options: DropOption[];
-  onChange: (v: string) => void;
+  value: T;
+  options: DropOption<T>[];
+  onChange: (v: T) => void;
   /** 按鈕前面的小標籤，例如「JLPT」 */
   label?: string;
+  /** 標籤寫在按鈕外面時，給螢幕報讀用的名稱 */
+  ariaLabel?: string;
   className?: string;
   /** 往上展開（放在畫面下方時） */
   up?: boolean;
@@ -129,7 +163,7 @@ export function Dropdown({
     setOpen((v) => !v);
   };
   const pick = (v: string) => {
-    onChange(v);
+    onChange(v as T);
     setOpen(false);
   };
   return (
@@ -138,6 +172,7 @@ export function Dropdown({
         type="button"
         className="dd-btn"
         title={title}
+        aria-label={ariaLabel && `${ariaLabel}：${display ?? current?.label ?? "請選擇"}`}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={id}
@@ -151,10 +186,13 @@ export function Dropdown({
           } else if (e.key === "Enter" && open && options[active]) {
             e.preventDefault();
             pick(options[active].value);
+          } else if (e.key === "Tab" && !footer) {
+            setOpen(false);
           }
         }}
       >
         {label && <span className="dd-prefix">{label}</span>}
+        {current?.dot !== undefined && <span className={`dot${current.dot ? " ok" : ""}`} />}
         <span className="dd-value">{display ?? current?.label ?? "請選擇"}{!display && current?.badge && <span className="beta-badge">{current.badge}</span>}</span>
         <Icon name="down" size={15} />
       </button>

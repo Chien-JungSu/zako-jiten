@@ -6,6 +6,7 @@ import {
   ROLE_LABEL,
 } from "../lib/examAudio";
 import type { ExamQuestion } from "../lib/examTypes";
+import { Dropdown } from "./Dropdown";
 import { Icon } from "./Icons";
 
 const RATES = [0.8, 1.0, 1.2] as const;
@@ -111,20 +112,13 @@ export function ExamAudioPlayer({
 
       <div className="ex-audio-foot">
         {practice && (
-          <div className="ex-rate-seg" role="radiogroup" aria-label="語速">
-            {RATES.map((r) => (
-              <button
-                key={r}
-                type="button"
-                role="radio"
-                aria-checked={rate === r}
-                className={`ex-rate-btn${rate === r ? " on" : ""}`}
-                onClick={() => setRate(r)}
-              >
-                {r.toFixed(1)}x
-              </button>
-            ))}
-          </div>
+          <Dropdown
+            className="rate-dd"
+            label="語速"
+            value={String(rate)}
+            onChange={(v) => setRate(Number(v))}
+            options={RATES.map((r) => ({ value: String(r), label: `${r.toFixed(1)}x` }))}
+          />
         )}
         <span className="ex-engine-note muted small">
           {st.engine === "voicevox"

@@ -202,15 +202,24 @@ export function ExamRunner({
     }
   };
 
+  // 「下一題」要去哪裡：同科還有題目＝question；這科還在出題、下一題還沒好＝wait；
+  // 後面還有考科（含排隊中、出題中、失敗的）＝section；都沒有了＝submit（整份考卷的最後一題，按鈕改成「交卷」）
+  const nextSecIdx = sections.findIndex((s, i) => i > secIdx && (s.questions.length > 0 || s.status !== "done"));
+  const nextStep: "question" | "wait" | "section" | "submit" =
+    currentSec && qIdx < currentSec.questions.length - 1
+      ? "question"
+      : currentSec?.status === "generating" || currentSec?.status === "pending"
+        ? "wait"
+        : nextSecIdx >= 0
+          ? "section"
+          : "submit";
+
   const goNext = () => {
-    if (currentSec && qIdx < currentSec.questions.length - 1) return setQIdx(qIdx + 1);
-    for (let i = secIdx + 1; i < sections.length; i++) {
-      if (sections[i].questions.length > 0 || sections[i].status === "generating" || sections[i].status === "error") {
-        setSecIdx(i);
-        setQIdx(0);
-        setZakoQ(null);
-        return;
-      }
+    if (nextStep === "question") return setQIdx(qIdx + 1);
+    if (nextStep === "section") {
+      setSecIdx(nextSecIdx);
+      setQIdx(0);
+      setZakoQ(null);
     }
   };
 
@@ -584,9 +593,16 @@ export function ExamRunner({
                 <Icon name="left" size={16} /> 上一題
               </button>
               <span className="muted small ex-kbd-hint">快捷鍵：1–4 選答・←/→ 換題・F 標記</span>
-              <button className="btn primary" onClick={goNext} disabled={secIdx === sections.length - 1 && qIdx >= currentSec.questions.length - 1}>
-                下一題 <Icon name="right" size={16} />
-              </button>
+              {nextStep === "submit" ? (
+                // 和「下一題」同一個位置，連點時可能誤按，所以一律先跳確認視窗
+                <button key="submit" className="btn primary" disabled={submitting} onClick={() => setConfirmSubmit(true)}>
+                  <Icon name="check" size={16} /> 交卷
+                </button>
+              ) : (
+                <button key="next" className="btn primary" onClick={goNext} disabled={nextStep === "wait"}>
+                  {nextStep === "wait" ? "下一題出題中…" : <>下一題 <Icon name="right" size={16} /></>}
+                </button>
+              )}
             </footer>
           </section>
         </div>

@@ -6,6 +6,7 @@ import { ROLE_LABEL } from "../lib/examAudio";
 import { buildQuestionNumbers, formatExamLabel, QTYPE_LABEL, SECTION_LABEL } from "../lib/examBlueprint";
 import type { ExamAnswerState, ExamPaperData, ExamPassage, ExamQuestion, ExamReview, ExamScore } from "../lib/examTypes";
 import { furigana } from "../lib/furigana";
+import { Dropdown } from "./Dropdown";
 import { Icon } from "./Icons";
 import { Ruby } from "./Ruby";
 import { zh } from "./Detail";
@@ -344,24 +345,29 @@ export function ExamPdfDialog({
               <div className="pdf-opts">
                 <div className="pdf-group">
                   <div className="pdf-label">外觀</div>
-                  <div className="seg" role="radiogroup" aria-label="外觀">
-                    {(["light", "dark"] as const).map((t) => (
-                      <button key={t} role="radio" aria-checked={opts.theme === t} className={`seg-btn${opts.theme === t ? " on" : ""}`} onClick={() => set("theme", t)}>
-                        {t === "light" ? "亮色" : "暗色"}
-                      </button>
-                    ))}
-                  </div>
+                  <Dropdown
+                    className="pick-dd"
+                    ariaLabel="外觀"
+                    value={opts.theme}
+                    onChange={(t) => set("theme", t)}
+                    options={[
+                      { value: "light", label: "亮色" },
+                      { value: "dark", label: "暗色" },
+                    ]}
+                  />
                 </div>
                 <div className="pdf-group">
                   <div className="pdf-label">考卷類型</div>
-                  <div className="seg" role="radiogroup" aria-label="考卷類型">
-                    <button role="radio" aria-checked={opts.sheet === "review"} className={`seg-btn${opts.sheet === "review" ? " on" : ""}`} onClick={() => set("sheet", "review")}>
-                      試題＋詳解卷
-                    </button>
-                    <button role="radio" aria-checked={opts.sheet === "blank"} className={`seg-btn${opts.sheet === "blank" ? " on" : ""}`} onClick={() => set("sheet", "blank")}>
-                      純試題卷
-                    </button>
-                  </div>
+                  <Dropdown
+                    className="pick-dd"
+                    ariaLabel="考卷類型"
+                    value={opts.sheet}
+                    onChange={(v) => set("sheet", v)}
+                    options={[
+                      { value: "review", label: "試題＋詳解卷" },
+                      { value: "blank", label: "純試題卷" },
+                    ]}
+                  />
                 </div>
                 <div className="pdf-group">
                   <div className="pdf-label">內容選項</div>

@@ -6,6 +6,7 @@ import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ExamRecord } from "../lib/api";
 import { formatExamLabel } from "../lib/examBlueprint";
 import type { ExamReview, ExamScore } from "../lib/examTypes";
+import { Dropdown } from "./Dropdown";
 import { Icon } from "./Icons";
 import { copyImage, SOCIAL, ShareTheme } from "./Share";
 
@@ -248,13 +249,16 @@ export function ExamShareDialog({
       <div className="modal share-modal">
         <div className="share-top">
           <h2 id="exam-share-title">分享成績圖片</h2>
-          <div className="seg" role="radiogroup" aria-label="內容">
-            {(["full", "brief"] as const).map((m) => (
-              <button key={m} role="radio" aria-checked={mode === m} className={`seg-btn${mode === m ? " on" : ""}`} onClick={() => setMode(m)}>
-                {m === "full" ? "完整" : "精簡"}
-              </button>
-            ))}
-          </div>
+          <Dropdown
+            className="share-dd"
+            ariaLabel="內容"
+            value={mode}
+            onChange={setMode}
+            options={[
+              { value: "full", label: "完整" },
+              { value: "brief", label: "精簡" },
+            ]}
+          />
           <button className="icon-btn" onClick={onClose} title="關閉" aria-label="關閉">
             <Icon name="x" size={18} />
           </button>

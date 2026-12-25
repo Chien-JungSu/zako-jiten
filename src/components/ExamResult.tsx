@@ -21,6 +21,7 @@ import { ExamPdfDialog } from "./ExamPdf";
 import { ExamShareDialog } from "./ExamShare";
 import { ReviewTokenText } from "./ExamText";
 import { ExamZakoPanel } from "./ExamZakoPanel";
+import { Dropdown } from "./Dropdown";
 import { Icon } from "./Icons";
 import { Dots } from "./Markdown";
 import { Zako } from "./Zako";
@@ -446,28 +447,25 @@ export function ExamResult({
       <section className="ex-detail-sec">
         <div className="ex-filter-bar">
           <h2>逐題檢討</h2>
-          <div className="seg" role="radiogroup" aria-label="篩選條件">
-            {(
-              [
-                ["all", `全部（${allQuestions.length}）`],
-                ["wrong", `只看錯題（${wrongQuestions.length}）`],
-                ["flagged", "已標記"],
-              ] as const
-            ).map(([k, label]) => (
-              <button key={k} role="radio" aria-checked={filter === k} className={`seg-btn${filter === k ? " on" : ""}`} onClick={() => setFilter(k)}>
-                {label}
-              </button>
-            ))}
-          </div>
+          <Dropdown
+            className="filter-dd"
+            label="題目"
+            value={filter === "all" ? "" : filter}
+            onChange={(v) => setFilter(v || "all")}
+            options={[
+              { value: "", label: `全部（${allQuestions.length}）` },
+              { value: "wrong", label: `只看錯題（${wrongQuestions.length}）` },
+              { value: "flagged", label: "已標記" },
+            ]}
+          />
           {data.sections.length > 1 && (
-            <div className="ex-sec-filter">
-              <button className={`chip-btn${secFilter === "all" ? " on" : ""}`} onClick={() => setSecFilter("all")}>全部科目</button>
-              {data.sections.map((s) => (
-                <button key={s.id} className={`chip-btn${secFilter === s.id ? " on" : ""}`} onClick={() => setSecFilter(s.id)}>
-                  {SECTION_SHORT[s.id]}
-                </button>
-              ))}
-            </div>
+            <Dropdown
+              className="filter-dd"
+              label="科目"
+              value={secFilter === "all" ? "" : secFilter}
+              onChange={(v) => setSecFilter(v || "all")}
+              options={[{ value: "", label: "全部" }, ...data.sections.map((s) => ({ value: s.id, label: SECTION_LABEL[s.id] }))]}
+            />
           )}
         </div>
 

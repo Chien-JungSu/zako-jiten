@@ -198,6 +198,8 @@ export function startExamGeneration(exam: ExamRecord) {
   const data: ExamPaperData = exam.data?.sections
     ? JSON.parse(JSON.stringify(exam.data))
     : { sections: [] };
+  // 沒有工作在跑卻標成出題中＝上次出到一半 App 就關了，當成還沒出完、接著補題
+  for (const s of data.sections) if (s.status === "generating") s.status = "pending";
   const job: ActiveJob = {
     examId: exam.id,
     seq: exam.seq ?? 0,
