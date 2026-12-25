@@ -7,6 +7,8 @@ mod frame;
 mod cleanup;
 mod cli;
 mod engine;
+#[cfg(windows)]
+mod enginejob;
 mod jlpt;
 mod morph;
 mod music;

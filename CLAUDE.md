@@ -194,7 +194,7 @@
 
 - 【桌面版】使用 VOICEVOX ENGINE（`http://127.0.0.1:50021`，ずんだもん・セクシー，style_id 5，可在設定更改）。
 - 【桌面版】安裝前先問（使用者 2026-12-12 改為詢問）：第一次開 App 時在首次導覽的「朗讀」步驟詢問（見 11.0.3）；導覽完成後仍沒問過且沒有引擎時，跳出對話框說明下載大小、安裝後佔用、安裝過程最多需要的空間與剩餘空間（`voicevox_install_info`，剩餘空間用 fs4），同意才下載；選「不用了」之後不再詢問（`voicevoxConsent`），可到「設定 › 朗讀」按「安裝」。本 App 下載的引擎可在設定「解除安裝」（先確認，關掉引擎後刪資料夾）；使用者自己裝的 VOICEVOX 不動。
-- 【桌面版】引擎由 App 管理（不放進安裝檔）：開 App 時若 50021 已有引擎就沿用；否則找本 App 下載過的引擎（app data 的 `voicevox-engine/`）或 VOICEVOX 主程式內附的引擎（`%LOCALAPPDATA%\Programs\VOICEVOX\vv-engine\run.exe`）並以子程序啟動（無主控台視窗、不加 `--load_all_models`）；都沒有就從官方 GitHub Releases 下載最新 `voicevox_engine-windows-cpu-*.vvpp`（zip 格式，約 1.9 GB，根目錄有 `engine_manifest.json` 與 `run.exe`），解壓後啟動。關 App 時關掉自己啟動的引擎。
+- 【桌面版】引擎由 App 管理（不放進安裝檔）：開 App 時若 50021 已有引擎就沿用；否則找本 App 下載過的引擎（app data 的 `voicevox-engine/`）或 VOICEVOX 主程式內附的引擎（`%LOCALAPPDATA%\Programs\VOICEVOX\vv-engine\run.exe`）並以子程序啟動（無主控台視窗、不加 `--load_all_models`）；都沒有就從官方 GitHub Releases 下載最新 `voicevox_engine-windows-cpu-*.vvpp`（zip 格式，約 1.9 GB，根目錄有 `engine_manifest.json` 與 `run.exe`），解壓後啟動。關 App 時關掉自己啟動的引擎；Windows 用有名字的 Job Object（`enginejob.rs`），App 被強制關閉時系統也會關掉引擎，正式版與開發版各拿一個代號，另一版還開著就留給它用，最後一個關掉才結束。
 - 引擎下載與啟動進度顯示在視窗最下方的狀態列（使用者要求放下方）；未就緒前先用 Windows 內建語音。
 - 使用 VOICEVOX 時標示「發音：VOICEVOX:ずんだもん」。
 - 助詞發音：朗讀前用 `speechKana()` 把助詞は／へ改成わ／え（句子與例句依分詞 lemma 為 null 判斷；沒分詞時只改以空格分開、單獨成詞的は／へ；單一個詞如「歯」不改），VOICEVOX 與內建語音都適用。

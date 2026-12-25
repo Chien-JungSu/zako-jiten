@@ -21,6 +21,26 @@ const DEFAULT_BIN: &str = if cfg!(windows) { "run.exe" } else { "run" };
 pub struct EngineState {
     pub child: Mutex<Option<Child>>,
     pub busy: Mutex<bool>,
+    #[cfg(windows)]
+    job: Mutex<JobState>,
+}
+
+/// 見 enginejob.rs：正式版與開發版共用，最後一個 App 結束時系統才關掉引擎。
+#[cfg(windows)]
+#[derive(Default)]
+struct JobState {
+    job: Option<crate::enginejob::EngineJob>,
+    /// 這次啟動的引擎有沒有放進去；沒有的話 App 結束時要自己關
+    attached: bool,
+}
+
+/// 開 App 就先拿著，沿用另一版啟動的引擎時，另一版先關掉也不會中斷朗讀。
+#[cfg(windows)]
+fn hold_job(st: &EngineState) {
+    let mut j = st.job.lock().unwrap();
+    if j.job.is_none() {
+        j.job = crate::enginejob::EngineJob::open();
+    }
 }
 
 #[derive(Clone, Serialize, Debug, PartialEq)]
@@ -152,11 +172,33 @@ pub fn start(app: &AppHandle, exe: &Path) -> Result<(), String> {
         }
     }
     let child = cmd.spawn().map_err(|e| format!("無法啟動 VOICEVOX 引擎：{e}"))?;
+    #[cfg(windows)]
+    {
+        hold_job(&st);
+        let mut j = st.job.lock().unwrap();
+        j.attached = j.job.as_ref().is_some_and(|job| job.attach(&child));
+    }
     *guard = Some(child);
     Ok(())
 }
 
+/// App 結束時呼叫：關掉自己啟動的引擎。Windows 上另一版 App 還開著時留給它用，等它結束再由系統關掉。
 pub fn stop(app: &AppHandle) {
+    #[cfg(windows)]
+    if let Some(st) = app.try_state::<EngineState>() {
+        let mut j = st.job.lock().unwrap();
+        let attached = std::mem::take(&mut j.attached);
+        j.job = None;
+        if attached {
+            st.child.lock().unwrap().take();
+            return;
+        }
+    }
+    kill(app);
+}
+
+/// 不管有沒有別的 App 在用，直接關掉自己啟動的引擎（解除安裝引擎時）。
+fn kill(app: &AppHandle) {
     if let Some(st) = app.try_state::<EngineState>() {
         if let Some(mut c) = st.child.lock().unwrap().take() {
             let _ = c.kill();
@@ -330,7 +372,7 @@ pub fn owned(app: &AppHandle) -> bool {
 /// 解除安裝本 App 下載的引擎：先關掉引擎，再刪資料夾。使用者自己安裝的 VOICEVOX 不動。
 pub fn uninstall(app: &AppHandle) -> Result<(), String> {
     let dir = engine_dir(app).ok_or("找不到 App 資料夾")?;
-    stop(app);
+    kill(app);
     if dir.is_dir() {
         // 上次 App 被強制關掉時留下的引擎不是這次的子程序，檔案被它占用就刪不掉
         crate::cleanup::stop_engine_in(&dir);
@@ -574,6 +616,8 @@ pub async fn ensure(app: &AppHandle, auto_download: bool) -> Result<Status, Stri
             return Ok(Status::NotInstalled);
         }
         *busy = true;
+        #[cfg(windows)]
+        hold_job(&st);
     }
     let result = async {
         match status(app).await {
