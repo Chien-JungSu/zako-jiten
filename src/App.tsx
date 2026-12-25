@@ -200,20 +200,21 @@ export default function App() {
         actions: [
           { label: "更新內容", run: () => { setTab("settings"); dismissUpdate(); } },
           { label: "前往更新", primary: true, run: installUpdate },
-          { label: "稍後再說", run: dismissUpdate },
+          { label: "稍後再說", run: () => dismissUpdate(true) },
         ],
       });
-    if (u.phase === "error" && u.info?.available && !u.dismissed && u.error)
+    // 只有下載或安裝失敗才彈（檢查失敗顯示在設定頁）；重試又失敗時錯誤相同也要再彈
+    if (u.phase === "error" && u.failures > 0 && !u.dismissed && u.error)
       push({
-        id: `update-error:${u.error}`,
+        id: `update-error:${u.failures}`,
         icon: "alert",
         tone: "warn",
         title: "更新失敗",
         body: <p>{u.error}</p>,
-        actions: [{ label: "重試", primary: true, run: installUpdate }, { label: "稍後再說", run: dismissUpdate }],
+        actions: [{ label: "重試", primary: true, run: installUpdate }, { label: "稍後再說", run: () => dismissUpdate() }],
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [u.phase, u.dismissed, u.info?.version, u.error]);
+  }, [u.phase, u.dismissed, u.info?.version, u.error, u.failures]);
   // 開 App：已安裝就啟動；同意過安裝但還沒裝好就繼續安裝；從沒問過且沒有引擎時跳出詢問
   const [askVoicevox, setAskVoicevox] = useState(false);
   // 首次啟動導覽（含 VOICEVOX 安裝詢問）；設定頁「重新開啟導覽」也打開它

@@ -17,7 +17,8 @@ jobs:
     name: 檢查（型別、單元測試）
     runs-on: ubuntu-latest
     steps:
-      # 公開 repo 是 SHA-256 格式的 git repo，actions/checkout 取不到，改用 git 指令自己取（兩種格式都適用）
+      # 公開 repo 是 SHA-256 格式的 git repo，actions/checkout 取不到，改用 git 指令自己取（兩種格式都適用）。
+      # 取 GITHUB_SHA 而不是分支：檢查跑完前又推了新 commit 時，安裝檔才不會和檔名上的 commit 不同
       - name: 取出程式碼
         shell: bash
         env:
@@ -25,7 +26,7 @@ jobs:
         run: |
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
           git -c http.extraheader="$auth" clone --quiet --no-checkout --depth 1 "https://github.com/$GITHUB_REPOSITORY" .
-          git -c http.extraheader="$auth" fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git -c http.extraheader="$auth" fetch --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet FETCH_HEAD
           git log -1 --format='%H %s'
       - uses: actions/setup-node@v4
@@ -74,7 +75,8 @@ jobs:
             target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
     steps:
-      # 公開 repo 是 SHA-256 格式的 git repo，actions/checkout 取不到，改用 git 指令自己取（兩種格式都適用）
+      # 公開 repo 是 SHA-256 格式的 git repo，actions/checkout 取不到，改用 git 指令自己取（兩種格式都適用）。
+      # 取 GITHUB_SHA 而不是分支：檢查跑完前又推了新 commit 時，安裝檔才不會和檔名上的 commit 不同
       - name: 取出程式碼
         shell: bash
         env:
@@ -82,7 +84,7 @@ jobs:
         run: |
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
           git -c http.extraheader="$auth" clone --quiet --no-checkout --depth 1 "https://github.com/$GITHUB_REPOSITORY" .
-          git -c http.extraheader="$auth" fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git -c http.extraheader="$auth" fetch --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet FETCH_HEAD
           git log -1 --format='%H %s'
       - uses: actions/setup-node@v4
@@ -305,7 +307,8 @@ jobs:
             elf_machine: AArch64
     runs-on: ${{ matrix.runner }}
     steps:
-      # 公開 repo 是 SHA-256 格式的 git repo，actions/checkout 取不到，改用 git 指令自己取（兩種格式都適用）
+      # 公開 repo 是 SHA-256 格式的 git repo，actions/checkout 取不到，改用 git 指令自己取（兩種格式都適用）。
+      # 取 GITHUB_SHA 而不是分支：檢查跑完前又推了新 commit 時，安裝檔才不會和檔名上的 commit 不同
       - name: 取出程式碼
         shell: bash
         env:
@@ -313,7 +316,7 @@ jobs:
         run: |
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
           git -c http.extraheader="$auth" clone --quiet --no-checkout --depth 1 "https://github.com/$GITHUB_REPOSITORY" .
-          git -c http.extraheader="$auth" fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git -c http.extraheader="$auth" fetch --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet FETCH_HEAD
           git log -1 --format='%H %s'
       - name: 安裝 Linux 建置與打包相依套件
@@ -446,14 +449,16 @@ jobs:
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
           git -c http.extraheader="$auth" clone --quiet --no-checkout --depth 1 "https://github.com/$GITHUB_REPOSITORY" src
           cd src
-          git -c http.extraheader="$auth" fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git -c http.extraheader="$auth" fetch --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet FETCH_HEAD
       - name: 產生 latest.json（App 內更新）與 SHA256SUMS.txt
         env:
           REQUIRE_LINUX: "1"
+          # 私人 repo 的草稿是 (dev) 版：沒有簽章與 App 內更新，只產生 Release 說明
+          DEV_DRAFT: ${{ github.event.repository.private && '1' || '' }}
         run: |
           (cd src && node scripts/make-latest-json.mjs "$GITHUB_REF_NAME" ../dist)
-          cd dist && sha256sum *.zip *-setup.exe *.deb *.rpm *.AppImage | tee SHA256SUMS.txt
+          cd dist && shopt -s nullglob && sha256sum *.zip *-setup.exe *.deb *.rpm *.AppImage | tee SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           draft: true

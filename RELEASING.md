@@ -52,6 +52,7 @@ ZAKO辞典 在私人 repo 開發，正式版從公開 repo `Chien-JungSu/zako-ji
    git push origin v0.4.0
    ```
 
+   被打 tag 的 commit 訊息不能有 `[skip ci]`：GitHub 連 tag 的 push 也會略過，不會建置（合併進來的舊 commit 有這個標記沒關係，只看打 tag 的那一個）。
 4. CI 會：
    - 檢查 tag 和三個檔案的版本號一致（`scripts/check-version.mjs`），不一致就失敗。
    - Windows：在 x64（`windows-latest`）與 ARM64（`windows-11-arm`）原生建置，確認執行檔 PE 架構。
