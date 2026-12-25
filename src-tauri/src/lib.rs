@@ -708,6 +708,18 @@ fn format_linux_os_version(os_release: Option<&str>, session_type: Option<&str>,
     }
 }
 
+/// `ver` 的輸出只取版本號：中文 Windows 印的是「[版本 10.0…]」（Big5），直接當 UTF-8 會變成亂碼。
+#[cfg(any(windows, test))]
+fn windows_version(ver: &str) -> String {
+    let num = ver
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .find(|t| t.contains('.') && t.starts_with(|c: char| c.is_ascii_digit()));
+    match num {
+        Some(n) => format!("Microsoft Windows {n}"),
+        None => ver.trim().to_string(),
+    }
+}
+
 #[tauri::command]
 fn sys_info() -> SysInfo {
     #[cfg(windows)]
@@ -718,7 +730,7 @@ fn sys_info() -> SysInfo {
             .args(["/c", "ver"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .map(|o| windows_version(&String::from_utf8_lossy(&o.stdout)))
             .unwrap_or_default()
     };
     #[cfg(target_os = "linux")]
@@ -1092,6 +1104,15 @@ pub fn run() {
 #[cfg(test)]
 mod share_tests {
     use super::*;
+
+    #[test]
+    fn windows_version_from_any_language() {
+        assert_eq!(windows_version("\r\nMicrosoft Windows [Version 10.0.26100.2605]\r\n"), "Microsoft Windows 10.0.26100.2605");
+        // 繁中 Windows：「版本」是 Big5
+        let big5 = String::from_utf8_lossy(b"\r\nMicrosoft Windows [\xAA\xA9\xA5\xBB 10.0.22631.4602]\r\n").into_owned();
+        assert_eq!(windows_version(&big5), "Microsoft Windows 10.0.22631.4602");
+        assert_eq!(windows_version("unknown"), "unknown");
+    }
 
     #[test]
     fn share_file_name() {

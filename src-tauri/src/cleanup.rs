@@ -29,13 +29,14 @@ fn hand_over_engine(roaming: &Path, identifier: &str) -> Option<PathBuf> {
     if !own.is_dir() {
         return None;
     }
+    // 不管要搬走還是留給解除安裝程式刪，引擎還在跑的話執行檔被占用，資料夾都動不了
+    stop_engine_in(&own);
     let other = if identifier == RELEASE_ID { DEV_ID } else { RELEASE_ID };
     let other_dir = roaming.join(other);
     let target = other_dir.join("voicevox-engine");
     if !other_dir.is_dir() || target.exists() {
         return None;
     }
-    stop_engine_in(&own);
     for _ in 0..10 {
         if std::fs::rename(&own, &target).is_ok() {
             return Some(target);
@@ -51,7 +52,7 @@ fn stop_engine_in(dir: &Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let prefix = dir.display().to_string().replace('\'', "''");
-    let script = format!("Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith('{prefix}', 'OrdinalIgnoreCase') }} | Stop-Process -Force");
+    let script = format!("Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith('{prefix}', 'OrdinalIgnoreCase') }} | Stop-Process -Force -PassThru | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue");
     let _ = std::process::Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW)

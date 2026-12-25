@@ -3,6 +3,7 @@
 // 資料夾裡要有 zako-jiten-<版本>-x64-setup.exe(.sig) 與 -arm64-setup.exe(.sig)，
 // 若有 Linux AppImage（zako-jiten-<版本>-linux-<arch>.AppImage(.sig)）也會一併寫入；
 // 設環境變數 REQUIRE_LINUX=1 時，缺少任一 Linux 架構的 AppImage 會直接報錯。
+// 設 DEV_DRAFT=1（私人 repo 的開發版草稿，沒有簽章）時不產生 latest.json，只寫 release-notes.md。
 // 更新內容取自 CHANGELOG.md 該版本的段落；同時在資料夾外寫 release-notes.md 給 Release 草稿當說明。
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -19,6 +20,18 @@ function notesFor(v) {
   const rest = text.slice(start).split("\n").slice(1).join("\n");
   const end = rest.search(/^## \[/m);
   return (end < 0 ? rest : rest.slice(0, end)).replace(/^\[.*\]:.*$/gm, "").trim();
+}
+
+if (process.env.DEV_DRAFT === "1") {
+  const text = `${notesFor(version) || "（這一版沒有更新紀錄）"}
+
+---
+
+開發版（dev）：和正式版分開安裝，不支援 App 內更新。檔案的 SHA-256 列在 \`SHA256SUMS.txt\`。
+`;
+  writeFileSync(join(dir, "..", "release-notes.md"), text);
+  console.log("開發版草稿：只產生 release-notes.md");
+  process.exit(0);
 }
 
 const files = readdirSync(dir);
