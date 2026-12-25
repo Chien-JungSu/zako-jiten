@@ -14,23 +14,25 @@ export interface DropOption<T extends string = string> {
   group?: string;
 }
 
-/** 點外面或按 Esc 關閉。 */
-function useDismiss(open: boolean, close: () => void, ref: React.RefObject<HTMLElement | null>) {
+/** 點外面、按 Esc 或焦點移到外面時關閉（下拉選單、句中小單字卡共用）。 */
+export function useDismiss(open: boolean, close: () => void, ref: React.RefObject<HTMLElement | null>) {
   useEffect(() => {
     if (!open) return;
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: Event) => {
       if (ref.current && !ref.current.contains(e.target as Node)) close();
     };
     // 用 capture 先攔下 Esc：在彈窗裡展開選單時，按 Esc 只收起選單、不連彈窗一起關掉
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.isComposing) return;
       e.stopPropagation();
       close();
     };
     document.addEventListener("mousedown", onDown);
+    document.addEventListener("focusin", onDown);
     document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("focusin", onDown);
       document.removeEventListener("keydown", onKey, true);
     };
   }, [open, close, ref]);
@@ -97,7 +99,7 @@ function Menu({
   }, [active]);
   return (
     <div ref={box} className={`dd-menu${up ? " up" : ""}`}>
-      <ul ref={list} id={id} role="listbox">
+      <ul ref={list} id={id} role="listbox" tabIndex={-1}>
         {options.length === 0 && <li className="dd-empty">{empty ?? "沒有選項"}</li>}
         {options.map((o, i) => (
           <Fragment key={o.value}>
@@ -183,7 +185,7 @@ export function Dropdown<T extends string = string>({
             if (!open) return toggle();
             const d = e.key === "ArrowDown" ? 1 : -1;
             setActive((a) => (a + d + options.length) % Math.max(options.length, 1));
-          } else if (e.key === "Enter" && open && options[active]) {
+          } else if ((e.key === "Enter" || e.key === " ") && open && options[active]) {
             e.preventDefault();
             pick(options[active].value);
           } else if (e.key === "Tab" && !footer) {

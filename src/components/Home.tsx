@@ -6,6 +6,7 @@ import { Dropdown } from "./Dropdown";
 import { RECOMMEND_SYSTEM } from "../lib/prompts";
 import { Dots } from "./Markdown";
 import { ResultView, toggleGrammarEntry } from "./ResultView";
+import { rowKeys } from "../lib/modal";
 import { Icon } from "./Icons";
 import { toTrad } from "../lib/zh";
 import { tokenLimit } from "../lib/settings";
@@ -421,7 +422,7 @@ export function EntryList({
   return (
     <ul className="entry-list">
       {entries.map((e) => (
-        <li key={e.id} onClick={() => onOpen(e)}>
+        <li key={e.id} onClick={() => onOpen(e)} {...rowKeys(() => onOpen(e))}>
           {/* JLPT 等級固定在最左側、同寬，沒有等級也留空位，各列才對齊 */}
           <span className="jlpt-slot">{jlptOf(e) && <span className="jlpt-mini">{jlptOf(e)}</span>}</span>
           <div className="entry-main">

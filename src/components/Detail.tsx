@@ -7,6 +7,7 @@ import { alignTokens, tokensCover } from "../lib/coreShape";
 import { TokenLine } from "./TokenLine";
 import { speak, speechKana } from "../lib/tts";
 import { Dots } from "./Markdown";
+import { rowKeys } from "../lib/modal";
 import { Icon } from "./Icons";
 import { Ruby, useReadingsVersion } from "./Ruby";
 import { dropRepeated, toTrad } from "../lib/zh";
@@ -233,7 +234,7 @@ function WordCards({ items, onLookup, terms }: { items: any[]; onLookup: (w: str
         if (!word) return null;
         const kana = /^[\u3040-\u30ffー\s]+$/.test(String(it.reading ?? "")) ? String(it.reading) : "";
         return (
-          <div key={i} className="word-card" onClick={() => onLookup(word)} title="查這個詞">
+          <div key={i} className="word-card" onClick={() => onLookup(word)} {...rowKeys(() => onLookup(word))} title="查這個詞">
             <div className="wc-head">
               <span className="wc-word jp">{latin ? word : <Ja text={word} reading={it.reading} />}</span>
               {!latin && kana && <span className="romaji">{romaji(kana)}</span>}
@@ -427,7 +428,7 @@ export function WordDetail(p: DetailProps) {
           <Block key={type} label="相近與相反的句型" state={st}>
             <div className="word-cards">
               {arr(s?.items).map((it, i) => (
-                <div key={i} className="word-card" onClick={() => it.pattern && p.onGrammar(clean(it.pattern))} title="查這個句型">
+                <div key={i} className="word-card" onClick={() => it.pattern && p.onGrammar(clean(it.pattern))} {...rowKeys(() => it.pattern && p.onGrammar(clean(it.pattern)))} title="查這個句型">
                   <div className="wc-head">
                     <span className="wc-word jp"><Ja text={it.pattern} reading={String(it.reading ?? "").replace(/\s+/g, "")} /></span>
                     <span className="spacer" />

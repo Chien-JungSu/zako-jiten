@@ -335,6 +335,14 @@ export async function systemVoices(): Promise<SpeechSynthesisVoice[]> {
   return get();
 }
 
+/** 沒有 VOICEVOX、系統也沒有日文語音，按了朗讀卻不會有聲音時通知畫面（App 顯示說明）。 */
+const VOICE_MISSING = "voice-missing";
+const voiceMissing = () => window.dispatchEvent(new Event(VOICE_MISSING));
+export function onVoiceMissing(f: () => void): () => void {
+  window.addEventListener(VOICE_MISSING, f);
+  return () => window.removeEventListener(VOICE_MISSING, f);
+}
+
 /**
  * 用已知的假名讀音朗讀（不讓引擎猜漢字讀音）。
  * VOICEVOX 沒開時改用系統內建日文語音，不支援 speechSynthesis 時安全略過。
@@ -366,7 +374,9 @@ export async function speak(kana: string, accent: number | null = null) {
   }
   if (my !== playSeq) return;
   const voices = await systemVoices();
-  if (my !== playSeq || !hasSpeechSynthesis()) return;
+  if (my !== playSeq) return;
+  if (!voices.some((v) => v.lang.startsWith("ja"))) voiceMissing();
+  if (!hasSpeechSynthesis()) return;
   try {
     const u = new SpeechSynthesisUtterance(kana);
     u.lang = "ja-JP";
@@ -472,6 +482,7 @@ export async function speakAll(parts: string[], onDone?: () => void): Promise<vo
   }
   const voices = await systemVoices();
   if (my !== playSeq) return;
+  if (list.length && !voices.some((v) => v.lang.startsWith("ja"))) voiceMissing();
   // 內建語音：整串排進佇列；無 speechSynthesis 或無可用語音時立即結束，並加逾時避免卡住
   await new Promise<void>((res) => {
     if (!list.length || !voices.length) return res();

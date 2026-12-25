@@ -49,7 +49,7 @@ export function VoicevoxDialog({ firstRun, onClose }: { firstRun: boolean; onClo
   }, []);
   const short = spaceShort(info);
   return (
-    <div className="modal-back" role="dialog" aria-modal="true" aria-labelledby="vv-title">
+    <div className="modal-back" role="dialog" aria-modal="true" aria-labelledby="vv-title" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal">
         <h2 id="vv-title">要安裝 VOICEVOX 語音朗讀嗎？</h2>
         <p>

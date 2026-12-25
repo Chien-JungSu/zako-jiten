@@ -6,6 +6,7 @@ import { toTrad } from "../lib/zh";
 import { AskSamples, ChatView } from "./ChatView";
 import { Icon } from "./Icons";
 import { Zako } from "./Zako";
+import { useEscape } from "../lib/modal";
 import { getSettings } from "../lib/settings";
 
 export const LABELS: Record<string, string> = {
@@ -231,6 +232,7 @@ export function ZakoFab({
   /** 從「問ZAKO先生」入口帶進來、要填進輸入框的詢問範例 */
   prefill?: { text: string; n: number } | null;
 }) {
+  useEscape(open, () => setOpen(false));
   const [fill, setFill] = useState<{ text: string; n: number } | null>(null);
   useEffect(() => {
     if (prefill) setFill(prefill);

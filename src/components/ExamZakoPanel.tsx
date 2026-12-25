@@ -5,6 +5,7 @@ import type { ExamAnswerState, ExamPassage, ExamQuestion } from "../lib/examType
 import { AskSamples, ChatView } from "./ChatView";
 import { Icon } from "./Icons";
 import { Zako } from "./Zako";
+import { useEscape } from "../lib/modal";
 
 function buildQuestionContext(
   examLabel: string,
@@ -62,6 +63,7 @@ export function ExamZakoPanel({
   answerState?: ExamAnswerState;
   onClose: () => void;
 }) {
+  useEscape(true, onClose);
   const refKey = `exam:${examId}:q:${question.id}`;
   const [chatId, setChatId] = useState<number | null | undefined>(undefined);
   const [fill, setFill] = useState<{ text: string; n: number } | null>(null);
