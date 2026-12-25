@@ -13,7 +13,7 @@ const RATES = [0.8, 1.0, 1.2] as const;
 
 /**
  * 聽解音訊播放器：
- * - 實戰模式：限播 1 次（播完鎖定，切題自動停止）
+ * - 實戰模式：限播 1 次（開始出聲就算一次，中途停止或切題也不能重播；沒出聲不算）
  * - 練習模式：不限重播，支援 0.8x / 1.0x / 1.2x 語速調整與暫停
  * - 考中隱藏原文稿，只顯示目前說話角色標籤（旁白／男性／女性）與聲波指示
  */
@@ -64,12 +64,13 @@ export function ExamAudioPlayer({
   const startPlay = () => {
     if (locked) return;
     playedThisRun.current = false;
-    ctrlRef.current?.playSegments(segments, () => {
-      if (!playedThisRun.current) {
-        playedThisRun.current = true;
-        onPlayedRef.current();
-      }
-    });
+    const count = () => {
+      if (playedThisRun.current) return;
+      playedThisRun.current = true;
+      onPlayedRef.current();
+    };
+    // 實戰：開始出聲就算；練習：聽完才加次數
+    ctrlRef.current?.playSegments(segments, practice ? count : undefined, practice ? undefined : count);
   };
 
   return (
@@ -109,7 +110,7 @@ export function ExamAudioPlayer({
           {st.status === "idle" && st.error && <span className="error-text small">{st.error}</span>}
           {st.status === "idle" && !st.error && !locked && (
             <span className="muted small">
-              {practice ? `不限重播（已聽 ${playCount} 次）` : "實戰模式僅播放 1 次，請專心聆聽"}
+              {practice ? `不限重播（已聽 ${playCount} 次）` : "實戰模式只播放 1 次，中途停止也算，請專心聆聽"}
             </span>
           )}
         </div>

@@ -162,6 +162,7 @@ export interface PlaybackState {
 
 const IDLE: PlaybackState = { status: "idle", role: null, turnIndex: -1, segmentIndex: -1, engine: null };
 export const NO_VOICE = "這台電腦沒有可用的日文語音，沒有播出聲音（不計入播放次數）。請到「設定 › 朗讀」安裝或啟動 VOICEVOX 後再播放。";
+const CUT_SHORT = "後面的句子無法合成，這台電腦也沒有日文語音可以代替，所以播到一半就停了。請到「設定 › 朗讀」確認 VOICEVOX。";
 
 const ROLE_PITCH: Record<SpeakerRole, number> = {
   narrator: 1.0,
@@ -266,10 +267,17 @@ export class ExamAudioController {
     }
   }
 
-  async playSegments(segs: AudioSegment[], onComplete?: () => void) {
+  /** onStart 在第一次真的出聲時呼叫一次；合成或播放失敗、還沒出聲就停止都不會呼叫。 */
+  async playSegments(segs: AudioSegment[], onComplete?: () => void, onStart?: () => void) {
     this.silence();
     claimPlayback(this.interrupted);
     const my = this.seq;
+    let sounded = false;
+    const started = () => {
+      if (sounded || my !== this.seq) return;
+      sounded = true;
+      onStart?.();
+    };
     if (!segs.length) {
       releasePlayback(this.interrupted);
       this.emit(IDLE);
@@ -314,6 +322,7 @@ export class ExamAudioController {
         this.audio = a;
         this.emit({ status: "playing", ...at, engine });
         await new Promise<void>((resolve) => {
+          a.onplaying = started;
           a.onended = () => resolve();
           a.onerror = () => resolve();
           // 剛開始播就按暫停也會走到這裡，那時要留著等「繼續播放」
@@ -325,12 +334,12 @@ export class ExamAudioController {
         this.audio = null;
       } else {
         engine = "webspeech";
-        const ok = await this.playWebSpeech(seg, i, my);
+        const ok = await this.playWebSpeech(seg, i, my, started);
         if (my !== this.seq) return;
         if (!ok) {
           releasePlayback(this.interrupted);
           this.silence();
-          this.emit({ ...IDLE, error: NO_VOICE });
+          this.emit({ ...IDLE, error: sounded ? CUT_SHORT : NO_VOICE });
           return;
         }
       }
@@ -348,7 +357,7 @@ export class ExamAudioController {
   }
 
   /** 用系統內建語音念一句；沒有日文語音時回傳 false。 */
-  private async playWebSpeech(seg: AudioSegment, idx: number, my: number): Promise<boolean> {
+  private async playWebSpeech(seg: AudioSegment, idx: number, my: number, started: () => void): Promise<boolean> {
     const voices = (await systemVoices()).filter((v) => v.lang.startsWith("ja"));
     await this.whilePaused(my);
     if (my !== this.seq) return true;
@@ -377,6 +386,7 @@ export class ExamAudioController {
             finish();
           }
         }, 250);
+        u.onstart = started;
         u.onend = finish;
         u.onerror = finish;
         speechSynthesis.speak(u);
