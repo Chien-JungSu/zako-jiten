@@ -201,6 +201,8 @@ type IdResult = {
   title_reading?: string;
   artist?: string;
   alt_titles?: string[];
+  /** 演唱者的其他寫法（官方英文、羅馬拼音名）：LRCLIB 常用英文名收錄 */
+  artist_alts?: string[];
   title_zh?: string;
   title_source?: LyricsCore["title_source"];
   note?: string;
@@ -323,6 +325,13 @@ export function lookupLyrics(query: string, onSearch?: (q: string) => void, onSt
     };
     // LRCLIB 上對得上歌名、卻只有羅馬拼音或英文版（使用者 2026-12-15 規格：不默默採用，找不到日文版要說明）
     let nonJa = null as LyricsScript | null;
+    // 連線失敗不等於沒有收錄：記下來，最後不能說「沒有收錄」，也不能記進負快取
+    let netErr = null as string | null;
+    const fetchLyrics = (track: string, artist: string) =>
+      lyricsGet(track, artist).catch((e) => {
+        netErr = String(e?.message ?? e);
+        return null;
+      });
     const note = (l: Lyrics | null) => {
       if (l && (l.script ?? "ja") !== "ja" && !nonJa) nonJa = l.script;
     };
@@ -332,7 +341,7 @@ export function lookupLyrics(query: string, onSearch?: (q: string) => void, onSt
     const it = await itunesP;
     if (it) {
       onStatus?.(`步驟 2/3：正在從 LRCLIB 取得歌詞：${it.track}／${it.artist}`);
-      const lyr = await lyricsGet(it.track, it.artist).catch(() => null);
+      const lyr = await fetchLyrics(it.track, it.artist);
       if (lyr && normTitle(lyr.track) === normTitle(it.track)) {
         note(lyr);
         if (isJa(lyr)) return save(lyr, {}, false, true, await localReading(lyr.track));
@@ -353,16 +362,22 @@ export function lookupLyrics(query: string, onSearch?: (q: string) => void, onSt
     if (!title || id.found === false) throw new Error(`找不到「${q}」這首歌。可以試試日文原名，或在歌名後面加上演唱者。`);
     onStatus?.(`步驟 2/3：正在從 LRCLIB 取得歌詞：${title}${artist ? `／${artist}` : ""}`);
     // AI 查到的原名先查；沒有再把其他寫法同時查，照優先順序取第一個有結果的
-    const tries = [title, ...(id.alt_titles ?? []).map((t) => String(t ?? "").trim()), jq, q].filter((t, i, a) => t && a.indexOf(t) === i);
-    let lyr: Lyrics | null = await lyricsGet(tries[0], artist).catch(() => null);
+    const strs = (v: unknown) => (Array.isArray(v) ? v : []).map((t) => String(t ?? "").trim());
+    const tries = [title, ...strs(id.alt_titles), jq, q].filter((t, i, a) => t && a.indexOf(t) === i);
+    const artistAlts = artist ? strs(id.artist_alts).filter((t, i, a) => t && t !== artist && a.indexOf(t) === i).slice(0, 2) : [];
+    // 前面 iTunes 那次連線失敗不影響這裡的結論（這裡會重查）
+    netErr = null;
+    let lyr: Lyrics | null = await fetchLyrics(tries[0], artist);
     note(lyr);
-    if (!isJa(lyr) && tries.length > 1) {
-      const all = await Promise.all(tries.slice(1).map((t) => lyricsGet(t, artist).catch(() => null)));
+    const rest: [string, string][] = [...artistAlts.map((a): [string, string] => [title, a]), ...tries.slice(1).map((t): [string, string] => [t, artist])];
+    if (!isJa(lyr) && rest.length) {
+      const all = await Promise.all(rest.map(([t, a]) => fetchLyrics(t, a)));
       all.forEach(note);
       lyr = all.find(isJa) ?? null;
     }
     if (!isJa(lyr)) {
       const who = `「${title}」${artist ? `（${artist}）` : ""}`;
+      if (netErr) throw new Error(`連不上歌詞資料庫 LRCLIB，沒辦法確認有沒有收錄${who}的歌詞。請確認網路連線，過一下再試一次。\n（原始訊息：${netErr}）`);
       const msg = nonJa
         ? `LRCLIB 上${who}只有${nonJa === "romaji" ? "羅馬拼音" : "英文或其他語言"}版本，找不到日文原文歌詞。羅馬拼音沒辦法標振假名、分詞與查單字，所以不顯示。`
         : `LRCLIB 沒有收錄${who}的歌詞。可以試試換個寫法，或加上演唱者。`;
@@ -382,15 +397,47 @@ export function lookupLyrics(query: string, onSearch?: (q: string) => void, onSt
  * 回傳 null＝這份歌詞是日文，照常顯示。
  */
 const CHECKED = new Set<number>();
+
+/**
+ * 這次開 App 期間，每個條目編號是哪一份歌詞（建立時間＋LRCLIB 編號）。刪掉紀錄後資料庫會重用編號，
+ * 以編號為鍵的背景工作、改過的讀音、逐詞對照都可能是舊歌的：不是同一份就全部丟掉。
+ */
+const OWNER = new Map<number, string>();
+const ownerOf = (e: Entry) => `${e.created_at}:${(e.core as LyricsCore | null)?.lrclib_id}`;
+function claimEntry(entry: Entry) {
+  const o = ownerOf(entry);
+  const old = OWNER.get(entry.id);
+  OWNER.set(entry.id, o);
+  if (old !== undefined && old !== o) forget(entry.id);
+}
+/** 丟掉這個編號在記憶體裡的一切：背景工作、改過的讀音、逐詞對照 */
+function forget(id: number) {
+  USER_YOMI.delete(id);
+  EXTRA.delete(id);
+  ALIGNED.delete(id);
+  for (const k of aligning.keys()) if (k.startsWith(`${id}:`)) aligning.delete(k);
+  CHECKED.delete(id);
+  dropJob(`lyrics:${id}`);
+  dropNotes(id);
+}
+/** 資料庫裡這個編號還是不是同一份歌詞（被刪掉、編號被別的條目用掉、或歌詞換了版本就不是） */
+const sameEntry = (entry: Entry, fresh: Entry | null) => !!fresh && (fresh.kind as string) === "lyrics" && ownerOf(fresh) === ownerOf(entry);
+
 export async function fixRomajiEntry(entry: Entry): Promise<{ entry: Entry } | { error: string } | null> {
   const c = entry.core as LyricsCore;
+  claimEntry(entry);
   if (CHECKED.has(entry.id)) return null;
   const script = await lyricsScript(c.lines.join("\n"));
   if (script === "ja") {
     CHECKED.add(entry.id);
     return null;
   }
-  const lyr = await lyricsGet(c.title, c.artist).catch(() => null);
+  let netErr = null as string | null;
+  const lyr = await lyricsGet(c.title, c.artist).catch((e) => {
+    netErr = String(e?.message ?? e);
+    return null;
+  });
+  if (netErr) return { error: `這份歌詞不是日文原文（之前查詢時存下的），要重新向 LRCLIB 查日文版，但是現在連不上。請確認網路連線後按「重新查詢」。\n（原始訊息：${netErr}）` };
   if (!isJa(lyr)) {
     return {
       error: `這份歌詞是${script === "romaji" || script === "mixed" ? "羅馬拼音" : "英文或其他語言"}版本（之前查詢時存下的）。LRCLIB 目前找不到「${c.title}」的日文原文歌詞，羅馬拼音沒辦法標振假名、分詞與查單字，所以不顯示。`,
@@ -399,9 +446,8 @@ export async function fixRomajiEntry(entry: Entry): Promise<{ entry: Entry } | {
   const next: LyricsCore = { ...c, lines: splitLyrics(lyr.plain), lrclib_id: lyr.id, synced: lyr.synced, album: c.album || lyr.album };
   await invoke("entry_update_core", { id: entry.id, summary: entry.summary, core: next });
   await api.saveDetail(entry.id, "");
-  USER_YOMI.delete(entry.id);
-  dropJob(`lyrics:${entry.id}`);
-  dropNotes(entry.id);
+  forget(entry.id);
+  claimEntry({ ...entry, core: next });
   CHECKED.add(entry.id);
   const fresh = await api.get(entry.id);
   return fresh ? { entry: fresh } : null;
@@ -418,6 +464,41 @@ export interface ParsedLyrics {
   current: string | null;
 }
 
+/**
+ * 歌詞內容逐行解析：多批同時翻譯時，某一批可能停在寫到一半的行，後面接著別批的完整內容；
+ * 整份一起掃描括號會被那一行帶歪，後面全部讀不到。所以能單獨解析的行直接採用，剩下的（多行物件、圍欄…）
+ * 才交給容錯解析，而且只取兩個完整行之間的那一段。partial 只看最後一段。
+ */
+function parseRows(text: string, complete: boolean): { objects: any[]; partial: any | null } {
+  const objects: any[] = [];
+  let buf: string[] = [];
+  const flush = (last: boolean) => {
+    const src = buf.join("\n");
+    buf = [];
+    if (!src.includes("{")) return null;
+    const r = parseJsonLines(src, complete || !last);
+    objects.push(...r.objects);
+    return r.partial;
+  };
+  for (const row of text.replace("<!--partial-->", "").split("\n")) {
+    // 包成陣列時每行前後的括號與逗號不影響
+    const t = row.trim().replace(/^\[\s*(?=\{)/, "").replace(/(\})\s*[,\]]\s*$/, "$1");
+    let o: any = null;
+    if (t.startsWith("{") && t.endsWith("}")) {
+      try {
+        o = JSON.parse(t);
+      } catch {
+        /* 交給容錯解析 */
+      }
+    }
+    if (o?.type) {
+      flush(false);
+      objects.push(o);
+    } else buf.push(row);
+  }
+  return { objects, partial: flush(true) };
+}
+
 /** 解析歌詞的詳細內容（JSON Lines）：逐行翻譯（type = line）、逐詞對照（align）與整理（summary、vocab、grammar）。 */
 export function parseLyrics(text: string, complete = false): ParsedLyrics {
   const lines = new Map<number, LyricsLine>();
@@ -426,7 +507,7 @@ export function parseLyrics(text: string, complete = false): ParsedLyrics {
   const uy: UserYomi[] = [];
   let current: string | null = null;
   // 容錯解析（jsonfix.ts）：多行物件、圍欄、說明文字、包成陣列都照樣取出；最後寫到一半的物件寬鬆解析
-  const { objects, partial } = parseJsonLines(text, complete);
+  const { objects, partial } = parseRows(text, complete);
   if (partial?.type) current = partial.type === "line" ? `line:${partial.i}` : partial.type;
   for (const obj of partial ? [...objects, partial] : objects) {
     if (!obj?.type) continue;
@@ -560,18 +641,11 @@ const PARALLEL = 4;
 /** 每批附上前後各 2 行當上下文（不再送整首歌詞）。 */
 const CONTEXT = 2;
 
-/** 完整的那幾行原文（只留 JSON 解析得了的行，串流到一半斷掉的最後一行丟掉）。 */
-function keepComplete(text: string): string {
-  return text
-    .replace("<!--partial-->", "")
-    .split("\n")
-    .filter((r) => {
-      try {
-        return !!JSON.parse(r.trim())?.type;
-      } catch {
-        return false;
-      }
-    })
+/** 只留完整的物件、整理成一行一個（串流到一半斷掉的那行丟掉，多行或包成陣列的攤平）。 */
+export function keepComplete(text: string): string {
+  return parseRows(text, true)
+    .objects.filter((o) => o?.type)
+    .map((o) => JSON.stringify(o))
     .join("\n");
 }
 
@@ -581,7 +655,8 @@ export interface LyricsProgress {
   total: number;
 }
 
-const isRateLimit = (e: any) => /速率限制|太頻繁|429|rate.?limit|too many requests/i.test(String(e?.message ?? e));
+/** 等一下再送就可能成功的錯誤：速率限制、伺服器忙或過載 */
+const isBusy = (e: any) => /速率限制|太頻繁|429|rate.?limit|too many requests|過載|忙碌|overload|529|503|high demand|unavailable/i.test(String(e?.message ?? e));
 const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((res, rej) => {
     const t = setTimeout(res, ms);
@@ -593,7 +668,7 @@ const sleep = (ms: number, signal?: AbortSignal) =>
 
 /**
  * 逐行翻譯（每批 16 行、最多同時 4 批，邊串流邊顯示）。整理（寓意等）不在這裡，見 lyricsNotes.ts。
- * 重複的行只翻一次；遇到速率限制時降低同時批數、等一下再重試那一批，不讓整首失敗。
+ * 重複的行只翻一次；遇到速率限制或伺服器忙時降低同時批數、等一下再重試那一批，不讓整首失敗。
  * 中斷時已翻好的行保留（存成 partial），重試只補還沒翻的部分。
  */
 /** 正在翻譯的歌詞條目；逐詞對照在翻譯途中產生時先放 EXTRA，由翻譯流程併進內容一起存（避免互相覆蓋） */
@@ -606,6 +681,15 @@ export async function streamLyrics(entry: Entry, onText: (full: string) => void,
     return await streamLyricsInner(entry, onText, partial, signal);
   } finally {
     RUNNING.delete(entry.id);
+    // 最後一次存檔途中才改的讀音、才產生的對照：翻譯流程不會再存了，直接寫進資料庫
+    const late = EXTRA.get(entry.id);
+    EXTRA.delete(entry.id);
+    if (late?.length)
+      await patchDetail(entry.id, (raw, fresh) => {
+        if (!sameEntry(entry, fresh)) return null;
+        const mark = raw.includes("<!--partial-->") ? "<!--partial-->" : "";
+        return `${raw.replace("<!--partial-->", "").replace(/\n*$/, "\n")}${late.join("\n")}\n${mark}`;
+      }).catch(() => {});
   }
 }
 
@@ -629,7 +713,11 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
   // 同時進行的串流各自累積，畫面上依開始順序接在已完成內容後面
   const live = new Map<number, string>();
   let seq = 0;
-  const full = () => base + [...live.values()].join("");
+  const full = () => base + [...live.values()].join("\n");
+  // 翻譯途中條目可能被刪掉、編號被別的詞條用掉，或歌詞換了版本：不是同一份就不寫
+  const store = async (text: string) => {
+    if (sameEntry(entry, await api.get(entry.id))) await api.saveDetail(entry.id, text);
+  };
   onText(full());
   const head = `歌名：${c.title}（演唱：${c.artist}）`;
   // 存檔排隊，避免同時寫入時舊內容蓋掉新內容
@@ -641,11 +729,10 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
       EXTRA.delete(entry.id);
     }
   };
-  const save = (t: string) => {
-    const before = base;
+  const savePartial = () => {
     drain();
-    const text = base !== before ? t.replace(before, base) : t;
-    return (saving = saving.then(() => api.saveDetail(entry.id, text)).catch(() => {}));
+    const text = base + "<!--partial-->";
+    return (saving = saving.then(() => store(text)).catch(() => {}));
   };
   const prefer = lyricsPrefer();
   const run = async (system: string, content: string, maxTokens: number, fast: boolean) => {
@@ -665,15 +752,15 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
         },
       });
     } finally {
-      // 完成（或失敗）的部分併進 base；失敗時打到一半的行由 keepComplete 在重試時丟掉
-      const out = live.get(k)!;
+      // 完成（或失敗）的部分併進 base；失敗時打到一半的行丟掉，不能夾在中間影響後面的內容
+      const out = keepComplete(live.get(k)!);
       live.delete(k);
-      base += out.endsWith("\n") || !out ? out : out + "\n";
+      if (out) base += out + "\n";
       onText(full());
     }
-    await save(base + "<!--partial-->");
+    await savePartial();
   };
-  /** 最多 limit 個同時跑；速率限制時降一個、等一下重排那一批（每批最多重試 3 次） */
+  /** 最多 limit 個同時跑；速率限制或伺服器忙時降一個、等 2、4、8 秒重排那一批（每批最多重試 3 次） */
   const pool = async (jobs: (() => Promise<void>)[]) => {
     let limit = Math.min(PARALLEL, jobs.length);
     let active = 0;
@@ -689,10 +776,10 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
           job
             .run()
             .catch(async (e) => {
-              if (e?.name !== "AbortError" && isRateLimit(e) && job.tries < 3) {
-                job.tries++;
+              if (e?.name !== "AbortError" && isBusy(e) && job.tries < 3) {
+                const wait = 2000 * 2 ** job.tries++;
                 limit = Math.max(1, limit - 1);
-                await sleep(2000 * 2 ** job.tries, signal).catch(() => {});
+                await sleep(wait, signal).catch(() => {});
                 if (!signal?.aborted) queue.unshift(job);
                 else failed ??= e;
               } else failed ??= e;
@@ -758,14 +845,14 @@ async function streamLyricsInner(entry: Entry, onText: (full: string) => void, p
   } catch (e) {
     await saving;
     drain();
-    if (base.trim()) await api.saveDetail(entry.id, base + "<!--partial-->");
+    if (base.trim()) await store(base + "<!--partial-->");
     throw e;
   }
   await saving;
   drain();
   // 錯位的行最多重翻兩輪；仍一樣就接受（標記起來，打開時不再重翻）
   base = base.replace(DUP_CHECKED, "").replace(/\n*$/, "\n") + DUP_CHECKED;
-  await api.saveDetail(entry.id, base);
+  await store(base);
   // 從頭翻完整首的時間（中斷後接續的不算，避免拉低平均）；整理另記 lyrics_notes
   if (!partial.trim()) recordTiming("lyrics_all", performance.now() - t0);
   return base;
@@ -783,10 +870,15 @@ export function lyricsProgress(c: LyricsCore, text: string): LyricsProgress {
  * 回傳每個詞在譯文裡的對應片段；存檔時以第一次出現的行號存，重複的行共用。
  */
 const aligning = new Map<string, Promise<LyricsAlign>>();
+/** 這次開 App 之後產生的逐詞對照（已完成的翻譯工作保留的是舊內容，離開再回來要從這裡補） */
+const ALIGNED = new Map<number, Map<number, LyricsAlign>>();
+export const newAligns = (entryId: number): ReadonlyMap<number, LyricsAlign> => ALIGNED.get(entryId) ?? new Map();
+/** 對照是不是這句譯文的：重新翻譯後，舊對照的片段在新譯文裡找不到，就當作沒有對照（可以再按一次） */
+export const alignFits = (a: LyricsAlign | undefined, zh: string): a is LyricsAlign => !!a && a.map.every((m) => !m.zh || !!highlightRange(toTrad(zh), m.zh));
 export function alignLine(entry: Entry, i: number, tokens: { t: string }[], zh: string): Promise<LyricsAlign> {
   const c = entry.core as LyricsCore;
   const at = canonIndex(c)[i];
-  const key = `${entry.id}:${at}`;
+  const key = `${entry.id}:${at}:${zh}`;
   let p = aligning.get(key);
   if (p) return p;
   p = (async () => {
@@ -812,11 +904,14 @@ export function alignLine(entry: Entry, i: number, tokens: { t: string }[], zh: 
         return { t: t.t, zh: z && highlightRange(toTrad(zh), z) ? z : null };
       }),
     };
+    if (!ALIGNED.has(entry.id)) ALIGNED.set(entry.id, new Map());
+    ALIGNED.get(entry.id)!.set(at, al);
     if (RUNNING.has(entry.id)) {
       // 翻譯還在跑：交給翻譯流程下次存檔時一起存
       EXTRA.set(entry.id, [...(EXTRA.get(entry.id) ?? []), JSON.stringify(al)]);
     } else {
-      await patchDetail(entry.id, (raw) => {
+      await patchDetail(entry.id, (raw, fresh) => {
+        if (!sameEntry(entry, fresh)) return null;
         const partialMark = raw.includes("<!--partial-->");
         const body = raw.replace("<!--partial-->", "").replace(/\n*$/, "\n");
         return `${body}${JSON.stringify(al)}\n${partialMark ? "<!--partial-->" : ""}`;
@@ -869,12 +964,14 @@ export function lyricsContext(entry: Entry): string {
   const parsed = parseLyrics((entry.detail ?? "").replace("<!--partial-->", ""));
   const { sections } = parsed;
   const { lines } = resolveLines(c, parsed);
-  const out = [`歌曲：${c.title}（演唱：${c.artist}${c.title_zh ? `，中文歌名：${c.title_zh}` : ""}）`, "歌詞與翻譯："];
+  const out = [`歌曲：${c.title}（演唱：${c.artist}${c.title_zh ? `，中文歌名：${c.title_zh}` : ""}）`];
+  // 寓意放前面：歌詞長時後面會被截掉
+  const s = sections.get("summary");
+  if (s?.text) out.push(`寓意：${toTrad(String(s.text))}`);
+  out.push("歌詞與翻譯：");
   c.lines.forEach((l, i) => {
     if (l) out.push(lines.get(i)?.zh ? `${l}（${toTrad(lines.get(i)!.zh)}）` : l);
   });
-  const s = sections.get("summary");
-  if (s?.text) out.push(`寓意：${toTrad(String(s.text))}`);
   const text = out.join("\n");
   return text.length > 6000 ? `${text.slice(0, 6000)}…` : text;
 }

@@ -6,6 +6,7 @@ import { api, Entry } from "../lib/api";
 import { Core, lookupCore, SentenceToken } from "../lib/lookup";
 import {
   alignLine,
+  canonIndex,
   highlightRange,
   isInterjectionWord,
   isLyricsComplete,
@@ -25,6 +26,8 @@ import {
   isKanaReading,
   lineKey,
   editedYomi,
+  newAligns,
+  alignFits,
   mergeUserYomi,
   saveUserYomi,
 } from "../lib/lyrics";
@@ -200,10 +203,10 @@ function ZhLine({ text, mark }: { text: string; mark: string | null }) {
   );
 }
 
-/** AI 在這行回報的歌唱讀音（沒有就 null） */
-function yomiFromAi(raw: string, line: LyricsLine | undefined, t: string): string | null {
-  const y = yomiMap(raw, line, undefined).get(t);
-  return y ? y.r : null;
+/** 第 i 個詞照 AI 標的歌唱讀音念什麼（和辭典讀音相同或沒標就 null；合併過的詞只標其中一部分也算） */
+function yomiFromAi(raw: string, line: LyricsLine | undefined, local: LocalTok[] | undefined, i: number): string | null {
+  const k = rowTokens(raw, line, local)?.tokens[i];
+  return k?.yomi === "ai" ? k.reading : null;
 }
 
 /**
@@ -249,14 +252,22 @@ function YomiEditor({
       setBusy(false);
     }
   };
-  /** 拿掉改過的讀音：整首歌的與這一行的都拿掉（勾「整首歌」時）；只改這一行時只拿掉這一行的 */
-  const resetList = (): UserYomi[] => [{ type: "uyomi", t, r: "", ln }, ...(all ? [{ type: "uyomi" as const, t, r: "" }] : [])];
+  const origin = aiReading ?? base;
+  /**
+   * 拿掉改過的讀音：整首歌的與這一行的都拿掉（勾「整首歌」時）；只改這一行時只拿掉這一行的。
+   * 整首歌另外改過時，這一行要明確記成原本的讀音，不然還是會套用整首歌的。
+   */
+  const resetList = (): UserYomi[] => {
+    if (all) return [{ type: "uyomi", t, r: "", ln }, { type: "uyomi", t, r: "" }];
+    const whole = user.some((u) => u.t === t && !u.ln);
+    return [{ type: "uyomi", t, r: whole && isKanaReading(origin) ? origin : "", ln }];
+  };
   const save = () => {
     const r = val.replace(/[\s　]+/g, "");
     if (!r) return setErr("請輸入讀音。");
     if (!isKanaReading(r)) return setErr("讀音只能用平假名或片假名（例如 あたし）。");
-    // 改回辭典讀音、AI 也沒標特殊讀音：等於還原，不必存
-    if (hira(r) === hira(base) && !aiReading) return run(resetList());
+    // 和沒改過時的讀音（AI 標的，沒有就是辭典的）一樣：等於還原
+    if (hira(r) === hira(origin)) return run(resetList());
     // 整首歌：存整首的，並拿掉這一行另外改的（不然這一行還是舊的）
     run(all ? [{ type: "uyomi", t, r: "", ln }, { type: "uyomi", t, r }] : [{ type: "uyomi", t, r, ln }]);
   };
@@ -372,7 +383,7 @@ function LyricRow({
           raw={raw}
           token={row.tokens[edit]}
           base={baseReading(edit)}
-          aiReading={yomiFromAi(raw, line, row.tokens[edit].text)}
+          aiReading={yomiFromAi(raw, line, local, edit)}
           user={user ?? []}
           onSave={onSaveYomi}
           onClose={() => setEdit(null)}
@@ -996,20 +1007,18 @@ function LyricsBody({ entry, ...a }: { entry: Entry } & ResultActions) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entry.id]);
-  // 這次開著時新產生的逐詞對照（存檔在背景進行）
-  const [aligned, setAligned] = useState<Map<number, LyricsAlign>>(new Map());
-  useEffect(() => setAligned(new Map()), [entry.id]);
-  const alignOf = (i: number) => aligned.get(i) ?? resolved.aligns.get(i);
+  // 這次開 App 新產生的逐詞對照優先，再用存著的；重複的行共用第一次出現那行的
+  const [, setAlignVer] = useState(0);
+  const canon = useMemo(() => canonIndex(c), [c]);
+  const alignOf = (i: number) => {
+    const t = lines.get(i)?.zh ?? "";
+    return [newAligns(entry.id).get(canon[i]), resolved.aligns.get(i)].find((x) => alignFits(x, t));
+  };
   const doAlign = async (i: number, tokens: SentenceToken[]) => {
     const ln = lines.get(i);
     if (!ln?.zh) return;
-    const al = await alignLine(entry, i, tokens.map((t) => ({ t: t.text })), ln.zh);
-    setAligned((m) => {
-      const n = new Map(m);
-      // 重複的行共用
-      c.lines.forEach((l, k) => l && l === c.lines[i] && n.set(k, al));
-      return n;
-    });
+    await alignLine(entry, i, tokens.map((t) => ({ t: t.text })), ln.zh);
+    setAlignVer((n) => n + 1);
   };
   const [fav, setFav] = useState(entry.favorite);
   // 使用者改的讀音：存著的＋這次開 App 之後改的（已完成的翻譯工作保留的是舊內容）
