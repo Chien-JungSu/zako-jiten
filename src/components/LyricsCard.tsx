@@ -32,6 +32,7 @@ import {
   saveUserYomi,
 } from "../lib/lyrics";
 import { retryJob, runJob, useJob } from "../lib/jobs";
+import { claimPlayback, releasePlayback } from "../lib/tts";
 import { fitSize } from "../lib/kana";
 import { furigana, Term } from "../lib/furigana";
 import { lineRomaji } from "../lib/lineRomaji";
@@ -438,6 +439,10 @@ function Listen({ core }: { core: LyricsCore }) {
         setP(null);
       });
   }, [core.title, core.artist]);
+  // 試聽和朗讀不同時出聲：開始試聽就停掉朗讀，之後有朗讀開始就暫停試聽
+  const player = useRef<HTMLAudioElement>(null);
+  const [interrupted] = useState(() => () => player.current?.pause());
+  useEffect(() => () => releasePlayback(interrupted), [interrupted]);
   const q = encodeURIComponent(`${core.title} ${core.artist}`.trim());
   return (
     <section className="ly-listen">
@@ -449,7 +454,15 @@ function Listen({ core }: { core: LyricsCore }) {
           {p.artwork && <img className="ly-art" src={p.artwork} alt="" width={64} height={64} />}
           <div className="ly-player-main">
             <div className="ly-player-title">{p.track}<span className="muted">　{p.artist}</span></div>
-            <audio controls preload="none" src={p.preview_url} className="ly-audio" />
+            <audio
+              ref={player}
+              controls
+              preload="none"
+              src={p.preview_url}
+              className="ly-audio"
+              onPlay={() => claimPlayback(interrupted)}
+              onPause={() => releasePlayback(interrupted)}
+            />
             <div className="muted small">30 秒試聽由 iTunes 提供（provided courtesy of iTunes）</div>
           </div>
         </div>

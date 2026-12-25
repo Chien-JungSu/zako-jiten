@@ -49,6 +49,10 @@ export function toHiragana(s: string): string {
  * strict：用在說明文字（annotate）。只有單一漢字段時也檢查讀音開頭，且每個漢字都必須是日文常用／人名用漢字，
  * 避免把「」裡的中文句子（例如「直到你死之前都想談戀愛」）當成日文標上讀音。
  */
+/** 整段都是數字的念法（含音便與和語數詞的詞幹） */
+const NUMBER_KANA =
+  /^(?:ぜろ|れい|いち|いっ|に|さん|よん|よ|し|ご|ろく|ろっ|なな|しち|はち|はっ|きゅう|く|じゅう|じゅっ|じっ|[ひびぴ]ゃ[くっ]|[せぜ]ん|まん|てん|ひと|ふた|みっ|よっ|いつ|むっ|やっ|ここの)+$/;
+
 export function furigana(surface: string, reading: string | null | undefined, strict: boolean | "check" = false): RubyPart[] {
   if (!surface) return [];
   if (!reading || ![...surface].some(isKanji)) return [{ t: surface }];
@@ -80,7 +84,10 @@ export function furigana(surface: string, reading: string | null | undefined, st
       // 後面必須接著漢字段（才有讀音可以分），且整段至少一拍、最多每位數 6 拍
       const max = Math.min([...r.t].length * 6, rd.length - pos);
       const d = DIGIT_INITIALS[toHalf([...r.t][0])] ?? "";
-      for (let len = max; len >= 1; len--) {
+      // 先試剛好是數字念法的長度（8月 はちがつ 是 はち｜がつ，不是 はちが｜つ），都不行才試其他長度
+      const lens = Array.from({ length: Math.max(0, max) }, (_, k) => max - k);
+      const isNum = (len: number) => NUMBER_KANA.test(rd.slice(pos, pos + len));
+      for (const len of [...lens.filter(isNum), ...lens.filter((n) => !isNum(n))]) {
         if (!d.includes(rd[pos])) break;
         const rest = solve(i + 1, pos + len);
         if (rest) return [rd.slice(pos, pos + len), ...rest];
